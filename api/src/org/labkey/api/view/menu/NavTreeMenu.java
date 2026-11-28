@@ -17,11 +17,14 @@
 package org.labkey.api.view.menu;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
 import org.labkey.api.portal.ProjectUrls;
 import org.labkey.api.util.DOM;
+import org.labkey.api.util.DOM.Attribute;
+import org.labkey.api.util.LinkBuilder;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.Collapsible;
@@ -32,15 +35,22 @@ import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.WebPartView;
 import org.labkey.api.writer.HtmlWriter;
 
-import java.io.PrintWriter;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
+import java.util.function.Predicate;
 
+import static org.labkey.api.util.DOM.Attribute.height;
+import static org.labkey.api.util.DOM.Attribute.src;
+import static org.labkey.api.util.DOM.Attribute.style;
+import static org.labkey.api.util.DOM.Attribute.width;
+import static org.labkey.api.util.DOM.DIV;
+import static org.labkey.api.util.DOM.IMG;
 import static org.labkey.api.util.DOM.TABLE;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TR;
+import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.DOM.cl;
-import static org.labkey.api.util.PageFlowUtil.filter;
 
 public class NavTreeMenu extends WebPartView<Object> implements Collapsible
 {
@@ -135,133 +145,131 @@ public class NavTreeMenu extends WebPartView<Object> implements Collapsible
     {
         if (_elements != null)
         {
-            boolean indentForExpansionGifs = false;
-
-            for (NavTree element : _elements)
-            {
-                if (element.hasChildren())
-                    indentForExpansionGifs = true;
-            }
-
-            boolean indent = indentForExpansionGifs;
+            boolean indent = _elements.stream().anyMatch(NavTree::hasChildren);
+            Predicate<String> isSelected = getSelectionMatcher();
 
             TABLE(
                 cl("labkey-nav-tree"),
                 (DOM.Renderable) ret -> {
                     for (NavTree element : _elements)
-                        renderLinks(element, 0, "", element.getId(), getViewContext(), out, indent);
+                        renderLinks(element, 0, "", element.getId(), indent, isSelected, ret);
                     return ret;
                 }
             ).appendTo(out);
         }
     }
 
-    private void renderLinks(NavTree nav, int level, String pathToHere, String rootId,
-                             ViewContext context, HtmlWriter out, boolean indentForExpansionGifs)
+    private Predicate<String> getSelectionMatcher()
     {
-        var config = HttpView.currentPageConfig();
+        if (!_highlightSelection)
+            return _ -> false;
 
-        Container c = context.getContainer();
-        ActionURL currentUrl = context.getActionURL();
+        Container c = getViewContext().getContainer();
+        ActionURL currentUrl = getViewContext().getActionURL();
         if (!c.isInFolderNav())
         {
             currentUrl = currentUrl.clone();
             currentUrl.setParsedPath(currentUrl.getParsedPath().getParent());
-        }
-        if (!c.isInFolderNav())
             c = c.getParent();
-        ActionURL startURL = Objects.requireNonNull(PageFlowUtil.urlProvider(ProjectUrls.class)).getStartURL(c);
-        String pattern = startURL.getLocalURIString();
+        }
+        String pattern = PageFlowUtil.urlProvider(ProjectUrls.class).getStartURL(c).getLocalURIString();
+        ActionURL url = currentUrl;
 
-        String link = nav.getHref();
-        String onClickScript = (null != nav.getScript()) ? PageFlowUtil.filter(nav.getScript()) : null;
-        boolean selected = _highlightSelection && null != link && matchPath(link, currentUrl, pattern);
-        if (level == 0 && null != nav.getText())
-            level = 1;
+        return link -> null != link && matchPath(link, url, pattern);
+    }
+
+    private void renderLinks(NavTree nav, int level, String pathToHere, String rootId, boolean indentForExpansionGifs,
+                             Predicate<String> isSelected, Appendable out)
+    {
+        String text = nav.getText();
+        if (null != text)
+        {
+            if (level == 0)
+                level = 1;
+            // Escaped key so embedded '/' characters aren't confused with path separators when the expanded path is posted
+            pathToHere = pathToHere + "/" + nav.getEscapedKey();
+        }
 
         boolean hasChildren = nav.hasChildren();
-        if (null != nav.getText())
-            //When we post the expanded path, we need to use the escaped key so that embedded
-            // '/' characters in the key are not confused with path separators
-            pathToHere = pathToHere + "/" + nav.getEscapedKey();
-
         boolean collapsed = nav.isCollapsed();
-        String id;
-
-        PrintWriter oldWriter = new PrintWriter(out.unwrap());
 
         if (level > 0)
         {
-            oldWriter.print("<tr class=\"labkey-nav-tree-row labkey-header\">");
-
-            oldWriter.print("<td class=\"labkey-nav-tree-node\">\n");
-
-            if (hasChildren)
-            {
-                ActionURL expandCollapseUrl = Objects.requireNonNull(PageFlowUtil.urlProvider(ProjectUrls.class)).getExpandCollapseURL(getViewContext().getContainer(), pathToHere, rootId);
-
-                String image = collapsed ? "plus.gif" : "minus.gif";
-                String altPrefix = collapsed ? "Expand" : "Collapse";
-                id = config.makeId("navtree");
-                oldWriter.printf("<a id=\"%s\" href=\"%s\">", id, filter(expandCollapseUrl));
-                config.addHandler(id, "click", "return LABKEY.Utils.toggleLink(this,true);");
-                oldWriter.printf("<img src=\"%s/_images/%s\" width=9 height=9 alt=\"%s %s\"></a>", filter(context.getContextPath()), filter(image), filter(altPrefix), filter(nav.getText()));
-            }
-            else if (indentForExpansionGifs)
-                oldWriter.printf("<div class=\"labkey-nav-tree-indenter\"></div>");
-
-            id = config.makeId("navtree");
-            oldWriter.printf("</td><td id=\"%s\" class=\"labkey-nav-tree-text\"", id);
-            config.addHandler(id, "click", onClickScript);
-            oldWriter.println(">");
-
-            if (null == link)
-                oldWriter.print(filter(nav.getText()));
-            else
-            {
-                if (!StringUtils.isEmpty(nav.getId()))
-                    oldWriter.printf("<a id=\"%s\" href=\"%s\"", filter(nav.getId()), filter(link));
-                else
-                    oldWriter.printf("<a href=\"%s\"", filter(link));
-
-                if (nav.isNoFollow())
-                    oldWriter.print(" rel=\"nofollow\"");
-
-                // always open links to external sites in a new window or tab
-                if (null != nav.getTarget())
-                    oldWriter.print(" target=\"" + nav.getTarget() + "\"");
-                else if ((link.indexOf("http://") == 0) || (link.indexOf("https://") == 0))
-                    oldWriter.print(" target=\"_blank\"");
-
-                if (selected)
-                {
-                    oldWriter.print(" class=\"nav-tree-selected\"");
-                }
-                if (null != nav.getScript())
-                {
-                    config.addHandler(nav.getId(), "click", nav.getScript());
-                }
-                oldWriter.print(">");
-                oldWriter.print(filter(nav.getText()));
-                oldWriter.print("</a>");
-            }
-
-            oldWriter.print("</td></tr>");
+            TR(cl("labkey-nav-tree-row", "labkey-header"),
+                TD(cl("labkey-nav-tree-node"),
+                    hasChildren ? renderExpandCollapse(text, collapsed, pathToHere, rootId) :
+                        indentForExpansionGifs ? DIV(cl("labkey-nav-tree-indenter")) : null
+                ),
+                renderText(nav, isSelected)
+            ).appendTo(out);
         }
 
-        //Render children as nested table in a row...
+        // Render children as nested table in a row
         if (hasChildren)
         {
-            for (NavTree element : nav.getChildren())
-            {
-                if (element.hasChildren())
-                    indentForExpansionGifs = true;
-            }
-            oldWriter.printf("<tr%s>\n<td></td><td>\n<table class=\"labkey-nav-tree-child\">", collapsed ? " style=display:none" : "");
-            for (NavTree child : nav.getChildren())
-                renderLinks(child, level + 1, pathToHere, rootId, context, out, indentForExpansionGifs);
-            oldWriter.println("</table>\n</td></tr>");
+            boolean childIndent = indentForExpansionGifs || nav.getChildren().stream().anyMatch(NavTree::hasChildren);
+            int childLevel = level + 1;
+            String childPath = pathToHere;
+
+            TR(at(collapsed, style, "display:none"),
+                TD(),
+                TD(
+                    TABLE(cl("labkey-nav-tree-child"),
+                        (DOM.Renderable) ret -> {
+                            for (NavTree child : nav.getChildren())
+                                renderLinks(child, childLevel, childPath, rootId, childIndent, isSelected, ret);
+                            return ret;
+                        }
+                    )
+                )
+            ).appendTo(out);
         }
+    }
+
+    private LinkBuilder renderExpandCollapse(@Nullable String text, boolean collapsed, String pathToHere, String rootId)
+    {
+        ViewContext context = getViewContext();
+        ActionURL expandCollapseUrl = PageFlowUtil.urlProvider(ProjectUrls.class).getExpandCollapseURL(context.getContainer(), pathToHere, rootId);
+        String image = context.getContextPath() + "/_images/" + (collapsed ? "plus.gif" : "minus.gif");
+        String alt = (collapsed ? "Expand " : "Collapse ") + StringUtils.defaultString(text);
+
+        return LinkBuilder.simpleLink(IMG(at(src, image, width, 9, height, 9, Attribute.alt, alt)), expandCollapseUrl)
+            .onClick("return LABKEY.Utils.toggleLink(this,true);");
+    }
+
+    private DOM.Renderable renderText(NavTree nav, Predicate<String> isSelected)
+    {
+        String text = StringUtils.defaultString(nav.getText());
+        String link = nav.getHref();
+        String script = nav.getScript();
+
+        if (null == link)
+        {
+            String id = null;
+            if (StringUtils.isNotBlank(script))
+            {
+                var config = HttpView.currentPageConfig();
+                id = config.makeId("navtree");
+                config.addHandler(id, "click", script);
+            }
+            return TD(at(Attribute.id, id).cl("labkey-nav-tree-text"), text);
+        }
+
+        // Always open links to external sites in a new window or tab
+        String target = null != nav.getTarget() ? nav.getTarget() :
+            Strings.CI.startsWithAny(link, "http://", "https://") ? "_blank" : null;
+        String rel = StringUtils.trimToNull(
+            (nav.isNoFollow() ? "nofollow " : "") + ("_blank".equals(target) ? "noopener noreferrer" : ""));
+
+        LinkBuilder lb = LinkBuilder.simpleLink(text, link)
+            .id(nav.getId())
+            .target(target)
+            .rel(rel)
+            .onClick(script);
+        if (isSelected.test(link))
+            lb.addClass("nav-tree-selected");
+
+        return TD(cl("labkey-nav-tree-text"), lb);
     }
 
     protected boolean matchPath(String link, ActionURL currentUrl, String pattern)
