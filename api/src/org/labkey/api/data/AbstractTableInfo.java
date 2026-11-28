@@ -74,6 +74,7 @@ import org.labkey.api.util.Pair;
 import org.labkey.api.util.SimpleNamedObject;
 import org.labkey.api.util.StringExpression;
 import org.labkey.api.util.StringExpressionFactory;
+import org.labkey.api.util.ValueUtil;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.ViewContext;
@@ -95,7 +96,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -2085,7 +2085,7 @@ abstract public class AbstractTableInfo implements TableInfo, AuditConfigurable,
                     if (storedRow != null)
                     {
                         DeltaTrackingMap<Object> row = trackedRow;
-                        added.removeIf(col -> isStoredValue(storedRow, col, row.get(col)));
+                        added.removeIf(col -> storedRow.containsKey(col) && ValueUtil.valuesEqual(storedRow.get(col), row.get(col)));
                     }
 
                     if (!added.isEmpty() || !removed.isEmpty())
@@ -2128,21 +2128,6 @@ abstract public class AbstractTableInfo implements TableInfo, AuditConfigurable,
 
         if (errors.hasErrors())
             throw errors;
-    }
-
-    private static boolean isStoredValue(Map<String, Object> storedRow, String col, Object value)
-    {
-        if (!storedRow.containsKey(col))
-            return false;
-        Object stored = storedRow.get(col);
-        if (Objects.equals(stored, value))
-            return true;
-        // Script triggers hand values back converted, e.g. an integer as a double
-        if (stored instanceof Number a && value instanceof Number b)
-            return a.doubleValue() == b.doubleValue();
-        if (stored instanceof Date a && value instanceof Date b)
-            return a.getTime() == b.getTime();
-        return false;
     }
 
     public void checkLocked()

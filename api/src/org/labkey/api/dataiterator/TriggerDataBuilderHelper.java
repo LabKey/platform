@@ -311,11 +311,11 @@ public class TriggerDataBuilderHelper
                 int rowNumber = asInteger(getInput().get(0));
                 _currentRow = getInput().getMap();
                 Map<String, Object> existingRecord = getExistingRecord();
-                carryForward(existingRecord);
-                if (_routeMerge && existingRecord != null && !existingRecord.isEmpty())
-                    _routedExistingRecords.put(rowNumber, existingRecord);
                 try
                 {
+                    carryForward(existingRecord);
+                    if (_routeMerge && existingRecord != null && !existingRecord.isEmpty())
+                        _routedExistingRecords.put(rowNumber, existingRecord);
                     _target.fireRowTrigger(_c, _user, triggerType, _context.getInsertOption(), true, rowNumber, _currentRow, getOldRow(), _extraContext, existingRecord);
                     return true;
                 }
@@ -329,7 +329,7 @@ public class TriggerDataBuilderHelper
             return false;
         }
 
-        private void carryForward(@Nullable Map<String, Object> existingRecord)
+        private void carryForward(@Nullable Map<String, Object> existingRecord) throws ValidationException
         {
             if (_carryForwardColumns.isEmpty() || existingRecord == null || existingRecord.isEmpty())
                 return;
@@ -337,9 +337,9 @@ public class TriggerDataBuilderHelper
             Map<String, Object> existing = new CaseInsensitiveHashMap<>(existingRecord);
             for (String col : _carryForwardColumns)
             {
-                assert existing.containsKey(col) : "Existing record lacks " + col + ", so MERGE would null it";
-                if (existing.containsKey(col))
-                    _currentRow.put(col, existing.get(col));
+                if (!existing.containsKey(col))
+                    throw new ValidationException("Can't keep the stored value of omitted column " + col + "; include it in the input");
+                _currentRow.put(col, existing.get(col));
             }
         }
 

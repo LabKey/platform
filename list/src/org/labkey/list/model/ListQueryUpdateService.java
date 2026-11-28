@@ -54,7 +54,6 @@ import org.labkey.api.dataiterator.DataIteratorBuilder;
 import org.labkey.api.dataiterator.DataIteratorContext;
 import org.labkey.api.dataiterator.DetailedAuditLogDataIterator;
 import org.labkey.api.dataiterator.ImportProgress;
-import org.labkey.api.dataiterator.MapDataIterator;
 import org.labkey.api.exceptions.OptimisticConflictException;
 import org.labkey.api.exp.ObjectProperty;
 import org.labkey.api.exp.PropertyType;
@@ -1860,29 +1859,15 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             QueryUpdateServiceTestUtil.insert(listTable(), _user, _container, List.of(CaseInsensitiveHashMap.of(KEY_NAME, key, INT_FIELD, 1, TEXT_FIELD, "x")));
         }
 
-        private void mergeIntField(TableInfo table, int... keys) throws Exception
+        /** Writes the int field only, for each key */
+        private void mergeIntField(TableInfo table, Integer... keys) throws Exception
         {
-            load(table, InsertOption.MERGE, keys);
+            assertEquals(keys.length, QueryUpdateServiceTestUtil.merge(table, _user, _container, rowsWithKeys(keys)));
         }
 
-        /** Writes the int field only, for each key */
-        private void load(TableInfo table, InsertOption option, int... keys) throws Exception
+        private void replaceIntField(TableInfo table, Integer... keys) throws Exception
         {
-            List<Map<String, Object>> rows = new ArrayList<>();
-            for (int key : keys)
-                rows.add(CaseInsensitiveHashMap.of(KEY_NAME, key, INT_FIELD, 2));
-
-            BatchValidationException errors = new BatchValidationException();
-            DataIteratorContext context = new DataIteratorContext(errors);
-            context.setInsertOption(option);
-            try (DbScope.Transaction tx = table.getSchema().getScope().ensureTransaction())
-            {
-                int count = QueryUpdateServiceTestUtil.getUpdateService(table).loadRows(_user, _container, MapDataIterator.of(rows), context, null);
-                if (errors.hasErrors())
-                    throw errors;
-                assertEquals(keys.length, count);
-                tx.commit();
-            }
+            assertEquals(keys.length, QueryUpdateServiceTestUtil.load(table, _user, _container, rowsWithKeys(keys), InsertOption.REPLACE));
         }
 
         private Map<String, Object> getRow(int key)
@@ -1915,61 +1900,37 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             assertOmittedFieldKept(2);
         }
 
-        @Test
-        public void mergeRoutesExistingRowsToUpdateHooks() throws Exception
-        {
-            insertRow(3);
-            RecordingTrigger trigger = recordingTrigger(true, false);
-            mergeIntField(tableWithTrigger(trigger), 3, 4);
-
-            trigger.assertEvents("beforeUpdate 3 old x", "beforeInsert 4", "afterUpdate 3", "afterInsert 4");
-            assertOmittedFieldKept(3);
-        }
+        /** @param events with %1$d for the existing row's key and %2$d for the new row's */
+        record HookCase(String name, InsertOption option, boolean routed, boolean managesText, @Nullable String existingText, @Nullable String newText, String... events) {}
 
         @Test
-        public void mergeWithoutRoutingFiresInsertHooks() throws Exception
+        public void loadFiresHooksAndKeepsColumns() throws Exception
         {
-            insertRow(5);
-            RecordingTrigger trigger = recordingTrigger(false, false);
-            mergeIntField(tableWithTrigger(trigger), 5, 6);
+            String[] routedEvents = {"beforeUpdate %1$d old x", "beforeInsert %2$d", "afterUpdate %1$d", "afterInsert %2$d"};
+            int key = 3;
+            for (HookCase c : List.of(
+                    new HookCase("MERGE, routed", InsertOption.MERGE, true, false, "x", null, routedEvents),
+                    new HookCase("MERGE, not routed", InsertOption.MERGE, false, false, "x", null, "beforeInsert %1$d", "beforeInsert %2$d", "afterInsert %1$d", "afterInsert %2$d"),
+                    new HookCase("MERGE, routed, managed", InsertOption.MERGE, true, true, "x", RecordingTrigger.COMPUTED, routedEvents),
+                    new HookCase("REPLACE, routed", InsertOption.REPLACE, true, false, null, null, routedEvents),
+                    new HookCase("REPLACE, routed, managed", InsertOption.REPLACE, true, true, "x", RecordingTrigger.COMPUTED, routedEvents)))
+            {
+                int existingKey = key, newKey = key + 1;
+                insertRow(existingKey);
+                RecordingTrigger trigger = recordingTrigger(c.routed(), c.managesText());
+                TableInfo table = tableWithTrigger(trigger);
+                if (c.option() == InsertOption.MERGE)
+                    mergeIntField(table, existingKey, newKey);
+                else
+                    replaceIntField(table, existingKey, newKey);
 
-            trigger.assertEvents("beforeInsert 5", "beforeInsert 6", "afterInsert 5", "afterInsert 6");
-            assertOmittedFieldKept(5);
-        }
-
-        @Test
-        public void mergeKeepsInsertManagedColumnOnUpdatedRows() throws Exception
-        {
-            insertRow(7);
-            RecordingTrigger trigger = recordingTrigger(true, true);
-            mergeIntField(tableWithTrigger(trigger), 7, 8);
-
-            trigger.assertEvents("beforeUpdate 7 old x", "beforeInsert 8", "afterUpdate 7", "afterInsert 8");
-            assertOmittedFieldKept(7);
-            assertEquals(RecordingTrigger.COMPUTED, getRow(8).get(TEXT_FIELD));
-        }
-
-        @Test
-        public void replaceRoutesExistingRowsToUpdateHooks() throws Exception
-        {
-            insertRow(9);
-            RecordingTrigger trigger = recordingTrigger(true, false);
-            load(tableWithTrigger(trigger), InsertOption.REPLACE, 9, 10);
-
-            trigger.assertEvents("beforeUpdate 9 old x", "beforeInsert 10", "afterUpdate 9", "afterInsert 10");
-            assertNull("REPLACE keeps a column it was not given", getRow(9).get(TEXT_FIELD));
-        }
-
-        @Test
-        public void replaceKeepsInsertManagedColumnOnUpdatedRows() throws Exception
-        {
-            insertRow(11);
-            RecordingTrigger trigger = recordingTrigger(true, true);
-            load(tableWithTrigger(trigger), InsertOption.REPLACE, 11, 12);
-
-            trigger.assertEvents("beforeUpdate 11 old x", "beforeInsert 12", "afterUpdate 11", "afterInsert 12");
-            assertEquals("REPLACE nulled a trigger-managed column", "x", getRow(11).get(TEXT_FIELD));
-            assertEquals(RecordingTrigger.COMPUTED, getRow(12).get(TEXT_FIELD));
+                trigger.assertEvents(Arrays.stream(c.events()).map(e -> e.formatted(existingKey, newKey)).toArray(String[]::new));
+                Map<String, Object> existing = getRow(existingKey);
+                assertEquals(c.name(), 2, ((Number) existing.get(INT_FIELD)).intValue());
+                assertEquals(c.name() + ": existing row", c.existingText(), existing.get(TEXT_FIELD));
+                assertEquals(c.name() + ": new row", c.newText(), getRow(newKey).get(TEXT_FIELD));
+                key += 2;
+            }
         }
 
         @Test
@@ -2047,26 +2008,7 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             return rows;
         }
 
-        /** Merges the rows and returns the row error message, or the exception if MERGE threw */
-        private String mergeOutcome(TableInfo table, List<Map<String, Object>> rows)
-        {
-            BatchValidationException errors = new BatchValidationException();
-            DataIteratorContext context = new DataIteratorContext(errors);
-            context.setInsertOption(InsertOption.MERGE);
-            try (DbScope.Transaction _ = table.getSchema().getScope().ensureTransaction())
-            {
-                QueryUpdateServiceTestUtil.getUpdateService(table).loadRows(_user, _container, MapDataIterator.of(rows), context, null);
-            }
-            catch (Exception e)
-            {
-                return "threw " + e;
-            }
-            assertTrue("Expected a row error", errors.hasErrors());
-            // ValidatorIterator leaves an empty error on a later row whose field error it already reported, depending on read-ahead
-            return errors.getRowErrors().stream().filter(ValidationException::hasErrors).map(ValidationException::getMessage).collect(Collectors.joining("\n"));
-        }
-
-        /** @param omitsColumn MERGE pads the missing column with null for the triggers, so import reports a missing value rather than a missing column */
+        /** @param omitsColumn see {@link QueryUpdateServiceTestUtil#assertSameMergeOutcome} */
         record InvalidKeyCase(String name, List<Map<String, Object>> rows, boolean omitsColumn) {}
 
         // A routing-only lookup must leave these to the import, which handles them the same way with or without triggers
@@ -2078,15 +2020,7 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
                     new InvalidKeyCase("duplicate keys", rowsWithKeys(15, 15), false),
                     new InvalidKeyCase("every key blank", rowsWithKeys(null, null), false),
                     new InvalidKeyCase("no key column", List.of(CaseInsensitiveHashMap.of(INT_FIELD, 2)), true)))
-            {
-                String withoutTrigger = mergeOutcome(listTable(), c.rows());
-                String withTrigger = mergeOutcome(tableWithTrigger(recordingTrigger(true, false)), c.rows());
-                assertFalse(c.name() + ": " + withoutTrigger, withoutTrigger.startsWith("threw "));
-                if (c.omitsColumn())
-                    assertFalse(c.name() + ": " + withTrigger, withTrigger.startsWith("threw "));
-                else
-                    assertEquals(c.name(), withoutTrigger, withTrigger);
-            }
+                QueryUpdateServiceTestUtil.assertSameMergeOutcome(c.name(), listTable(), tableWithTrigger(recordingTrigger(true, false)), _user, _container, c.rows(), c.omitsColumn());
         }
     }
 }

@@ -1153,24 +1153,7 @@ public class DatasetUpdateService extends DefaultQueryUpdateService
             assertEquals("MERGE nulled a column it was not given", "x", s1.get("Field1"));
         }
 
-        /** Merges the rows and returns the row error message, or the exception if MERGE threw */
-        private String mergeOutcome(TableInfo table, List<Map<String, Object>> rows)
-        {
-            QueryUpdateService qus = QueryUpdateServiceTestUtil.getUpdateService(table);
-            BatchValidationException errors = new BatchValidationException();
-            try (DbScope.Transaction _ = table.getSchema().getScope().ensureTransaction())
-            {
-                qus.mergeRows(_user, _container, MapDataIterator.of(rows), errors, null, null);
-            }
-            catch (Exception e)
-            {
-                return "threw " + e;
-            }
-            assertTrue("Expected a row error", errors.hasErrors());
-            return errors.getMessage();
-        }
-
-        /** @param omitsColumn MERGE pads the missing column with null for the triggers, so import reports a missing value rather than a missing column */
+        /** @param omitsColumn see {@link QueryUpdateServiceTestUtil#assertSameMergeOutcome} */
         record UnkeyableCase(String name, Map<String, Object> row, boolean omitsColumn) {}
 
         // Rows the routing lookup can't key must reach the import, which handles them the same way with or without triggers
@@ -1187,14 +1170,8 @@ public class DatasetUpdateService extends DefaultQueryUpdateService
                     new UnkeyableCase("blank subject", CaseInsensitiveHashMap.of(SUBJECT_COLUMN_NAME, null, "SequenceNum", "1.2345", "Value1", "2.0"), false),
                     new UnkeyableCase("unparseable SequenceNum", Map.of(SUBJECT_COLUMN_NAME, "S1", "SequenceNum", "not a number", "Value1", "2.0"), false)))
             {
-                String withoutTrigger = mergeOutcome(schema.getTable(DATASET_NAME), List.of(c.row()));
                 RecordingTrigger trigger = recordingTrigger();
-                String withTrigger = mergeOutcome(tableWithRoutedTrigger(trigger), List.of(c.row()));
-                assertFalse(c.name() + ": " + withoutTrigger, withoutTrigger.startsWith("threw "));
-                if (c.omitsColumn())
-                    assertFalse(c.name() + ": " + withTrigger, withTrigger.startsWith("threw "));
-                else
-                    assertEquals(c.name(), withoutTrigger, withTrigger);
+                QueryUpdateServiceTestUtil.assertSameMergeOutcome(c.name(), schema.getTable(DATASET_NAME), tableWithRoutedTrigger(trigger), _user, _container, List.of(c.row()), c.omitsColumn());
                 assertFalse(c.name() + ": an unkeyable row was routed to update: " + trigger.getRecorded(), trigger.getRecorded().stream().anyMatch(e -> e.startsWith("beforeUpdate")));
             }
         }
