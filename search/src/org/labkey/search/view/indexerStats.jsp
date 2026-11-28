@@ -35,8 +35,8 @@ if (ss == SearchService.NO_OP)
 else
 {
     Map<String, Object> stats = new LinkedHashMap<>();
-    if (ss instanceof AbstractSearchService)
-        stats.putAll(((AbstractSearchService) ss).getIndexerStats());
+    if (ss instanceof AbstractSearchService a)
+        stats.putAll(a.getIndexerStats());
     stats.putAll(DavCrawler.getInstance().getStats());
     %><table><%
     for (Map.Entry<String, Object> e : stats.entrySet())

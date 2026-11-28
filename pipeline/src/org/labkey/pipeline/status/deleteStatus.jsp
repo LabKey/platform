@@ -56,7 +56,7 @@
         Container c = file.lookupContainer();
         PipelineStatusUrls provider = urlProvider(PipelineStatusUrls.class);
         ActionURL detailsURL = provider.urlDetails(c, file.getRowId());
-        htmlBuilder.unsafeAppend("<span>job: <a href='").append(h(detailsURL)).unsafeAppend("'>").append(h(file.getDescription())).unsafeAppend("</a></span>");
+        htmlBuilder.unsafeAppend("<span>job: ").append(simpleLink(file.getDescription(), detailsURL)).unsafeAppend("</span>");
 
         // Directory that will be deleted if they aren't any usages
         Path statusFile = FileUtil.getPath(getContainer(), FileUtil.createUri(file.getFilePath()));
@@ -66,9 +66,8 @@
             String relativePath = root.relativePath(analysisDir);
             if (relativePath != null)
             {
-                htmlBuilder.unsafeAppend("<br>");
-                htmlBuilder.unsafeAppend("&nbsp;&nbsp;");
-                htmlBuilder.unsafeAppend("<span>Analysis directory '").append(h(relativePath)).unsafeAppend("' will be deleted if no runs or datas are in the directory.");
+                htmlBuilder.append(HtmlString.BR).append(HtmlString.NBSP).append(HtmlString.NBSP)
+                    .unsafeAppend("<span>Analysis directory '").append(h(relativePath)).unsafeAppend("' will be deleted if no runs or datas are in the directory.</span>");
             }
         }
 
@@ -78,9 +77,9 @@
         {
             for (ExpRun run : runs)
             {
-                htmlBuilder.unsafeAppend("<br>");
-                htmlBuilder.unsafeAppend("&nbsp;&nbsp;");
-                htmlBuilder.unsafeAppend("<span class='exp-run labkey-disabled'>run: <a href='").append(h(run.detailsURL())).unsafeAppend("'>").append(h(run.getName())).unsafeAppend("</a></span>");
+                // detailsURL() is @Nullable on ExpObject, but never null for runs
+                htmlBuilder.append(HtmlString.BR).append(HtmlString.NBSP).append(HtmlString.NBSP)
+                    .unsafeAppend("<span class='exp-run labkey-disabled'>run: ").append(simpleLink(run.getName(), run.detailsURL())).unsafeAppend("</span>");
             }
             allRuns.addAll(runs);
         }
