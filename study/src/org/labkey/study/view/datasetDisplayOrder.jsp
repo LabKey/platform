@@ -16,6 +16,10 @@
  */
 %>
 <%@ page import="org.labkey.api.study.Dataset"%>
+<%@ page import="org.labkey.api.util.HtmlString"%>
+<%@ page import="org.labkey.api.util.HtmlStringBuilder"%>
+<%@ page import="org.labkey.api.util.OptionBuilder"%>
+<%@ page import="org.labkey.api.util.SelectBuilder"%>
 <%@ page import="org.labkey.study.controllers.StudyController.DatasetDisplayOrderAction"%>
 <%@ page import="org.labkey.study.controllers.StudyController.ManageTypesAction" %>
 <%@ page import="org.labkey.study.model.DatasetDefinition" %>
@@ -78,33 +82,29 @@ function moveDatasetItem(action) {
             <td>
                 <%
                     List<DatasetDefinition> defs = getDatasets();
+                    SelectBuilder select = select()
+                        .name("items")
+                        .className(null)
+                        .addStyle("width: 400px")
+                        .size(Math.clamp(defs.size(), 10, 25));
                     boolean first = true;
-                %>
-                <select name="items" style="width: 400px;" size="<%=Math.min(Math.max(defs.size(), 10), 25)%>">
-                <%
-                for (Dataset def: defs)
-                {
-                    StringBuilder desc = new StringBuilder();
-                    desc.append(def.getDatasetId());
-                    if (def.getLabel() != null)
-                        desc.append(": ").append(h(def.getLabel()));
-                    if (def.getViewCategory() != null)
-                        desc.append(" (").append(h(def.getViewCategory().getLabel())).append(")");
-                    StringBuilder padding = new StringBuilder();
-                    if (first)
+
+                    for (Dataset def: defs)
                     {
-                        // we'll pad the first entry to give our select box reasonable width
-                        int padSize = 30 - desc.length();
-                        while (padSize-- > 0)
-                            padding.append("&nbsp;");
-                        first = false;
+                        String text = def.getDatasetId()
+                            + (def.getLabel() != null ? ": " + def.getLabel() : "")
+                            + (def.getViewCategory() != null ? " (" + def.getViewCategory().getLabel() + ")" : "");
+                        HtmlStringBuilder desc = HtmlStringBuilder.of(text);
+                        if (first)
+                        {
+                            // we'll pad the first entry to give our select box reasonable width
+                            desc.append(HtmlStringBuilder.repeat(HtmlString.NBSP, 30 - text.length()));
+                            first = false;
+                        }
+                        select.addOption(new OptionBuilder().label(desc.getHtmlString()).value(def.getDatasetId()));
                     }
-                    %>
-                    <option value="<%= def.getDatasetId() %>"><%=h(desc.toString())%><%=unsafe(padding.toString())%></option>
-                    <%
-                }
                 %>
-                </select>
+                <%=select%>
             </td>
             <td align="center" valign="center" style="padding-left: 10px;">
                 <%= button("Move Up").addClass("button-reordering").onClick("return moveDatasetItem('up')") %><br>
