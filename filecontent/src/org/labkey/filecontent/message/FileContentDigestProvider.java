@@ -66,13 +66,9 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
-/**
- * User: klum
- * Date: Jan 14, 2011
- * Time: 12:17:20 PM
- */
 public class FileContentDigestProvider implements MessageDigest.Provider
 {
     private static final Logger _log = LogManager.getLogger(FileContentDigestProvider.class);
@@ -212,7 +208,7 @@ public class FileContentDigestProvider implements MessageDigest.Provider
             {
                 User user = event.getCreatedBy();
                 sb.append("    ").append(DateUtil.formatDateTime(c, event.getCreated())).append(", ")
-                    .append(user.getDisplayName(user)).append(", ").append(event.getComment()).append("\n");
+                    .append(user.getDisplayName(user)).append(", ").append(Objects.toString(event.getComment(), "")).append("\n");
             }
         }
 
