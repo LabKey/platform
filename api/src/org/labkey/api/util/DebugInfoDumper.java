@@ -23,6 +23,7 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.data.ConnectionWrapper;
 import org.labkey.api.data.DbScope;
+import org.labkey.api.data.RuntimeSQLException;
 import org.labkey.api.data.TransactionFilter;
 import org.labkey.api.data.dialect.BasePostgreSqlDialect;
 import org.labkey.api.files.FileSystemDirectoryListener;
@@ -49,7 +50,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardWatchEventKinds;
 import java.sql.Connection;
 import java.sql.ResultSet;
-import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.text.DecimalFormat;
@@ -504,27 +504,16 @@ public class DebugInfoDumper
 
     private static void writeQuery(LoggerWriter logWriter, Connection conn, String sql, String header)
     {
-        StringBuilder tsv = new StringBuilder();
+        StringBuilder tsv;
         try (Statement stmt = conn.createStatement())
         {
             stmt.setQueryTimeout(5);
             try (ResultSet rs = stmt.executeQuery(sql))
             {
-                ResultSetMetaData md = rs.getMetaData();
-                List<String> values = new ArrayList<>();
-                for (int i = 1; i <= md.getColumnCount(); i++)
-                    values.add(md.getColumnLabel(i));
-                tsv.append(String.join("\t", values)).append('\n');
-                while (rs.next())
-                {
-                    values.clear();
-                    for (int i = 1; i <= md.getColumnCount(); i++)
-                        values.add(Objects.toString(rs.getString(i), "").replaceAll("\\s", " "));
-                    tsv.append(String.join("\t", values)).append('\n');
-                }
+                tsv = ResultSetUtil.getData(rs);
             }
         }
-        catch (SQLException e)
+        catch (SQLException | RuntimeSQLException e)
         {
             logWriter.debug("Failed to write " + header + ": " + e);
             return;
@@ -532,7 +521,7 @@ public class DebugInfoDumper
 
         logWriter.debug("Starting dump of " + header);
         logWriter.debug("*********************************************");
-        logWriter.debug("\n" + tsv);
+        logWriter.debug(tsv.toString());
         logWriter.debug("*********************************************");
         logWriter.debug("Completed dump of " + header);
         logWriter.debug("*********************************************");
@@ -724,6 +713,27 @@ public class DebugInfoDumper
                 DUMP_LOCK.unlock();
             }
             assertEquals(List.of(SKIPPED_DUMP_MESSAGE), lines);
+        }
+
+        @Test
+        public void testPostgresStateDump()
+        {
+            List<String> lines = new ArrayList<>();
+            LoggerWriter capturing = new SimpleLoggerWriter(LOG)
+            {
+                @Override
+                public void debug(String message)
+                {
+                    lines.add(message);
+                }
+            };
+
+            dumpPostgresState(capturing);
+
+            // dumpPostgresState swallows every failure, so a broken connection or query only shows up as a missing section
+            assertTrue(lines.toString(), lines.contains("Starting dump of Postgres locks"));
+            assertTrue(lines.toString(), lines.contains("Starting dump of Postgres activity"));
+            assertTrue(lines.toString(), lines.stream().noneMatch(line -> line.startsWith("Failed to write")));
         }
     }
 }

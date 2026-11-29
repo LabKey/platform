@@ -83,7 +83,7 @@ public abstract class BasePostgreSqlDialect extends SqlDialect
             SELECT
               *,
               CAST(pg_blocking_pids(pid) AS VARCHAR) AS blocked_by,
-              CASE WHEN (state = 'idle' OR state IS NULL) THEN NULL ELSE GREATEST(EXTRACT(MILLISECONDS FROM AGE(NOW(), query_start)), 0) END AS running_time_ms
+              CASE WHEN (state = 'idle' OR state IS NULL) THEN NULL ELSE GREATEST(EXTRACT(EPOCH FROM (NOW() - query_start)) * 1000, 0) END AS running_time_ms
             FROM pg_stat_activity""";
 
     private HtmlString _adminWarning = null;
