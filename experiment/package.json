@@ -13,11 +13,11 @@
     "test-integration": "cross-env NODE_ENV=test jest --ci --runInBand -c test/js/jest.config.integration.js"
   },
   "dependencies": {
-    "@labkey/components": "7.78.1-fb-eslint-plugin-diff.1"
+    "@labkey/components": "7.78.1-fb-eslint-plugin-diff.2"
   },
   "devDependencies": {
     "@labkey/build": "10.1.5",
-    "@labkey/eslint-config": "1.2.7-fb-eslint-plugin-diff.2",
+    "@labkey/eslint-config": "1.2.7-fb-eslint-plugin-diff.3",
     "@labkey/test": "1.14.7",
     "@types/jest": "30.0.0",
     "@types/react": "18.3.31",
