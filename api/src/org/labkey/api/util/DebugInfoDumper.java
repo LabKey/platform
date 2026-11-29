@@ -484,8 +484,6 @@ public class DebugInfoDumper
     private static void dumpPostgresState(LoggerWriter logWriter)
     {
         DbScope scope = DbScope.getLabKeyScope();
-        if (!scope.getSqlDialect().isPostgreSQL())
-            return;
 
         // pgjdbc waits forever to log in by default
         Properties props = new Properties();
