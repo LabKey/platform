@@ -19,7 +19,7 @@
   },
   "devDependencies": {
     "@labkey/build": "10.1.5",
-    "@labkey/eslint-config": "1.2.6",
+    "@labkey/eslint-config": "1.2.7-fb-eslint-plugin-diff.2",
     "@types/jest": "30.0.0",
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
