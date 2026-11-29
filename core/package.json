@@ -13,11 +13,7 @@
     "start-link": "cross-env LINK=true npm run start",
     "test": "cross-env NODE_ENV=test jest",
     "lint": "eslint",
-    "lint-fix": "eslint --fix",
-    "lint-precommit": "node lint.diff.mjs",
-    "lint-precommit-fix": "node lint.diff.mjs --fix",
-    "lint-branch": "node lint.diff.mjs --currentBranch",
-    "lint-branch-fix": "node lint.diff.mjs --currentBranch --fix"
+    "lint-fix": "eslint --fix"
   },
   "dependencies": {
     "@labkey/components": "7.78.1-fb-eslint-plugin-diff.1",
@@ -29,7 +25,6 @@
     "@types/jest": "30.0.0",
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
-    "execa": "10.2.1",
     "fs-extra": "11.4.1",
     "jest": "30.5.2",
     "jest-cli": "30.5.2",
