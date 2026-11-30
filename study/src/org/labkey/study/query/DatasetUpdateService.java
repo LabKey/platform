@@ -53,6 +53,8 @@ import org.labkey.api.exp.MvFieldWrapper;
 import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.gwt.client.AuditBehaviorType;
+import org.labkey.api.qc.DataState;
+import org.labkey.api.qc.QCStateManager;
 import org.labkey.api.query.BatchValidationException;
 import org.labkey.api.query.DefaultQueryUpdateService;
 import org.labkey.api.query.DefaultSchema;
@@ -1151,6 +1153,28 @@ public class DatasetUpdateService extends DefaultQueryUpdateService
             assertNotNull(s1);
             assertEquals(2.0d, s1.get("Value1"));
             assertEquals("MERGE nulled a column it was not given", "x", s1.get("Field1"));
+        }
+
+        // Import reads QCStateLabel only when the input has no QCState column, so triggers mustn't pad QCState
+        @Test
+        public void triggerImportSetsQCStateFromLabel() throws Exception
+        {
+            createDataset();
+            TableInfo plain = studySchema().getTable(DATASET_NAME);
+            QueryUpdateServiceTestUtil.insert(plain, _user, _container, List.of(Map.of(SUBJECT_COLUMN_NAME, "S1", "SequenceNum", "1.2345", "Field1", "x", DatasetTableImpl.QCSTATE_LABEL_COLNAME, "Before")));
+
+            for (QueryUpdateService.InsertOption option : List.of(QueryUpdateService.InsertOption.MERGE, QueryUpdateService.InsertOption.REPLACE))
+            {
+                String label = "After " + option;
+                QueryUpdateServiceTestUtil.load(tableWithRoutedTrigger(recordingTrigger()), _user, _container,
+                        List.of(Map.of(SUBJECT_COLUMN_NAME, "S1", "SequenceNum", "1.2345", DatasetTableImpl.QCSTATE_LABEL_COLNAME, label)), option);
+
+                Number stored = new TableSelector(plain, PageFlowUtil.set(DatasetTableImpl.QCSTATE_ID_COLNAME), new SimpleFilter(FieldKey.fromParts(SUBJECT_COLUMN_NAME), "S1"), null).getObject(Long.class);
+                DataState expected = QCStateManager.getInstance().getStateForLabel(_container, label);
+                assertNotNull(option + ": QC state not created", expected);
+                assertNotNull(option + ": QC state not stored", stored);
+                assertEquals(option + ": QCStateLabel ignored", expected.getRowId(), stored.longValue());
+            }
         }
 
         /** @param omitsColumn see {@link QueryUpdateServiceTestUtil#assertSameMergeOutcome} */
