@@ -21,10 +21,24 @@ import org.labkey.api.security.User;
 import org.springframework.validation.Errors;
 
 import javax.script.ScriptEngine;
+import java.util.Map;
 
 /** Builds script engines for one language and engine kind; see {@link ScriptEngineProviderRegistry}. */
 public interface ScriptEngineProvider
 {
+    /**
+     * How the admin page offers this kind of engine.
+     * @param runsOn label for where engines of this kind run, such as "This server"
+     * @param editor name of the admin page's form section for this kind
+     * @param unavailableReason why the Add menu entry is disabled, or null when it is available
+     * @param template property values a new engine of this kind starts from
+     */
+    record Description(@NotNull String menuLabel, @NotNull String runsOn, @NotNull String editor, @Nullable String unavailableReason, @NotNull Map<String, Object> template)
+    {
+    }
+
+    @NotNull Description describe();
+
     boolean isAvailable();
 
     /** Throws when this kind can't run on this server; never falls back to another kind. */
@@ -36,6 +50,11 @@ public interface ScriptEngineProvider
     default boolean supportsContext(@NotNull ExternalScriptEngineDefinition def, @NotNull LabKeyScriptEngineManager.EngineContext context)
     {
         return true;
+    }
+
+    /** Adds this kind's own settings to the admin page's record for def; shared settings are already there. */
+    default void toJSON(@NotNull ExternalScriptEngineDefinition def, @NotNull Map<String, Object> record)
+    {
     }
 
     default void validate(@NotNull ExternalScriptEngineDefinition def, @NotNull Errors errors)

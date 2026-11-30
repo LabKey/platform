@@ -81,6 +81,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -958,6 +959,42 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                     }
                 }
             }
+        }
+
+        @Test
+        public void testProvidersDescribeTheirKind()
+        {
+            List<ScriptEngineProviderRegistry.Registration> registrations = ScriptEngineProviderRegistry.get().getRegistrations();
+            Set<String> menuLabels = new HashSet<>();
+            for (ScriptEngineProviderRegistry.Registration registration : registrations)
+            {
+                ScriptEngineProvider.Description description = registration.provider().describe();
+                String key = registration.type() + " " + registration.kind();
+                assertTrue("Duplicate Add menu label for " + key, menuLabels.add(description.menuLabel()));
+                assertEquals(key, registration.type().name(), description.template().get("type"));
+                assertEquals(key, registration.kind().name(), description.template().get("kind"));
+                assertFalse(key, description.runsOn().isBlank());
+                assertFalse(key, description.editor().isBlank());
+            }
+            assertEquals(EngineKind.LOCAL, registrations.getFirst().kind());
+            assertEquals(ExternalScriptEngineDefinition.Type.R, registrations.getFirst().type());
+        }
+
+        @Test
+        public void testProviderSerialization()
+        {
+            ExternalScriptEngineDefinitionImpl rserve = testDefinition("Serialization Test", ExternalScriptEngineDefinition.Type.R, "r");
+            rserve.setKind(EngineKind.RSERVE);
+            rserve.setMachine("rserve.example");
+            rserve.setPassword("secret");
+            Map<String, Object> record = new HashMap<>();
+            Objects.requireNonNull(ScriptEngineProviderRegistry.get().get(ExternalScriptEngineDefinition.Type.R, EngineKind.RSERVE)).toJSON(rserve, record);
+            assertEquals("rserve.example", record.get("machine"));
+            assertFalse("The Rserve password must not reach the admin page", record.containsKey("password"));
+
+            Map<String, Object> local = new HashMap<>();
+            Objects.requireNonNull(ScriptEngineProviderRegistry.get().get(ExternalScriptEngineDefinition.Type.R, EngineKind.LOCAL)).toJSON(testDefinition("Serialization Test", ExternalScriptEngineDefinition.Type.R, "r"), local);
+            assertTrue(local.isEmpty());
         }
 
         @Test

@@ -20,8 +20,10 @@ import org.jetbrains.annotations.Nullable;
 import org.labkey.api.reports.ExternalScriptEngineDefinition.EngineKind;
 import org.labkey.api.reports.ExternalScriptEngineDefinition.Type;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Script engine providers keyed by language and kind, since LOCAL and REMOTE exist for several languages. */
 public final class ScriptEngineProviderRegistry
@@ -30,7 +32,10 @@ public final class ScriptEngineProviderRegistry
 
     private record Key(Type type, EngineKind kind) {}
 
+    public record Registration(@NotNull Type type, @NotNull EngineKind kind, @NotNull ScriptEngineProvider provider) {}
+
     private final Map<Key, ScriptEngineProvider> _providers = new ConcurrentHashMap<>();
+    private final List<Registration> _registrations = new CopyOnWriteArrayList<>();
 
     private ScriptEngineProviderRegistry()
     {
@@ -45,6 +50,13 @@ public final class ScriptEngineProviderRegistry
     {
         if (_providers.putIfAbsent(new Key(type, kind), provider) != null)
             throw new IllegalStateException("A script engine provider is already registered for " + type + " " + kind);
+        _registrations.add(new Registration(type, kind, provider));
+    }
+
+    /** In registration order, which is the admin page's Add menu order. */
+    public @NotNull List<Registration> getRegistrations()
+    {
+        return List.copyOf(_registrations);
     }
 
     public @Nullable ScriptEngineProvider get(@NotNull Type type, @NotNull EngineKind kind)

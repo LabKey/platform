@@ -92,8 +92,6 @@ import org.labkey.api.module.ModuleProperty;
 import org.labkey.api.module.Summary;
 import org.labkey.api.pipeline.PipeRoot;
 import org.labkey.api.pipeline.PipelineService;
-import org.labkey.api.pipeline.file.PathMapper;
-import org.labkey.api.premium.PremiumService;
 import org.labkey.api.qc.AbstractDeleteDataStateAction;
 import org.labkey.api.qc.AbstractManageDataStatesForm;
 import org.labkey.api.qc.AbstractManageQCStatesAction;
@@ -2207,6 +2205,33 @@ public class CoreController extends SpringActionController
         }
     }
 
+    /** The engine kinds the admin page can add, in Add menu order */
+    @AdminConsoleAction(AdminOperationsPermission.class)
+    public static class ScriptEngineKindsAction extends ReadOnlyApiAction<Object>
+    {
+        @Override
+        public ApiResponse execute(Object o, BindException errors)
+        {
+            List<Map<String, Object>> kinds = ScriptEngineProviderRegistry.get().getRegistrations().stream()
+                    .map(registration -> {
+                        ScriptEngineProvider.Description description = registration.provider().describe();
+                        Map<String, Object> kind = new LinkedHashMap<>();
+                        kind.put("type", registration.type().name());
+                        kind.put("kind", registration.kind().name());
+                        kind.put("menuLabel", description.menuLabel());
+                        kind.put("runsOn", description.runsOn());
+                        kind.put("editor", description.editor());
+                        kind.put("available", description.unavailableReason() == null);
+                        kind.put("unavailableReason", description.unavailableReason());
+                        kind.put("template", description.template());
+                        return kind;
+                    })
+                    .toList();
+
+            return new ApiSimpleResponse("kinds", kinds);
+        }
+    }
+
     @AdminConsoleAction(AdminOperationsPermission.class)
     public static class ScriptEnginesSummaryAction extends ReadOnlyApiAction<Object>
     {
@@ -2221,49 +2246,36 @@ public class CoreController extends SpringActionController
             {
                 Map<String, Object> record = getScriptEngineBaseProperties(factory);
 
-                if (factory instanceof ExternalScriptEngineFactory)
+                if (factory instanceof ExternalScriptEngineFactory externalFactory)
                 {
-                    // extra metadata for external engines
-                    ExternalScriptEngineDefinition def = ((ExternalScriptEngineFactory)factory).getDefinition();
-
-                    //Skip remote engines if Premium module isn't available.   //TODO: should this be further qualified with engine type?
-                    if (def.isRemote() && !PremiumService.get().isRemoteREnabled())
-                        continue;
+                    ExternalScriptEngineDefinition def = externalFactory.getDefinition();
+                    ScriptEngineProvider provider = ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind());
 
                     record.put("rowId", def.getRowId());
-                    if (def.getType() != null)
-                        record.put("type", def.getType().name());
+                    record.put("type", def.getType().name());
+                    record.put("kind", def.getKind().name());
+                    ScriptEngineProvider.Description description = provider != null ? provider.describe() : null;
+                    record.put("runsOn", description != null ? description.runsOn() : def.getKind().name());
+                    record.put("editor", description != null ? description.editor() : null);
+                    record.put("available", provider != null && provider.isAvailable());
+
+                    // The admin page's field logic still keys on these until it uses editors
                     record.put("remote", def.isRemote());
+                    record.put("docker", String.valueOf(def.isDocker()));
 
                     record.put("exePath", def.getExePath());
                     record.put("exeCommand", def.getExeCommand());
                     record.put("outputFileName", def.getOutputFileName());
                     record.put("pandocEnabled", String.valueOf(def.isPandocEnabled()));
-                    record.put("docker", String.valueOf(def.isDocker()));
-                    record.put("dockerImageRowId", def.getDockerImageRowId());
-                    record.put("dockerImageConfig", def.getDockerImageConfig());
-                    record.put("default", String.valueOf(def.isDefault()));
                     record.put("sandboxed", String.valueOf(def.isSandboxed()));
+                    record.put("default", String.valueOf(def.isDefault()));
+                    record.put("defaultContexts", Arrays.stream(LabKeyScriptEngineManager.EngineContext.values())
+                            .filter(context -> ScriptEngineManagerImpl.isSiteDefault(def, context))
+                            .map(Enum::name)
+                            .toList());
 
-                    if (def.isRemote())
-                    {
-                        record.put("machine", def.getMachine());
-                        record.put("port", String.valueOf(def.getPort()));
-                        record.put("fileExchange", def.getFileExchange());
-
-                        PathMapper pathMap = def.getPathMap();
-                        if (pathMap != null)
-                            record.put("pathMap", pathMap.toJSON());
-                        else
-                            record.put("pathMap", null);
-
-                        record.put("user", def.getUser());
-
-                        if (def.getRemoteUrl() != null)
-                            record.put("remoteUrl", def.getRemoteUrl());
-                        // don't send down password
-                        //record.put("password", def.getPassword());
-                    }
+                    if (provider != null)
+                        provider.toJSON(def, record);
                 }
                 views.add(record);
             }

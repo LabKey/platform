@@ -15,20 +15,10 @@
  * limitations under the License.
  */
 %>
-<%@ page import="org.apache.commons.lang3.StringUtils"%>
-<%@ page import="org.labkey.api.docker.DockerService"%>
-<%@ page import="org.labkey.api.files.FileContentService"%>
 <%@ page import="org.labkey.api.premium.PremiumService" %>
-<%@ page import="org.labkey.api.reports.ExternalScriptEngine" %>
 <%@ page import="org.labkey.api.reports.ExternalScriptEngineDefinition" %>
-<%@ page import="org.labkey.api.reports.report.ExternalScriptEngineReport" %>
-<%@ page import="org.labkey.api.reports.report.r.RReport" %>
-<%@ page import="org.labkey.api.reports.report.ScriptEngineReport" %>
-<%@ page import="org.labkey.api.rstudio.RStudioService" %>
 <%@ page import="org.labkey.api.security.permissions.AdminOperationsPermission" %>
 <%@ page import="org.labkey.api.settings.AppProps" %>
-<%@ page import="org.labkey.api.settings.OptionalFeatureService" %>
-<%@ page import="org.labkey.api.util.FileUtil" %>
 <%@ page import="org.labkey.api.util.HtmlString" %>
 <%@ page import="org.labkey.api.view.template.ClientDependencies" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
@@ -42,14 +32,6 @@
 %>
 <%
     boolean isRemoteEnabled = PremiumService.get().isRemoteREnabled();
-    boolean isRDockerAvailable = false;
-    boolean isPremiumServiceAvailable = PremiumService.get().isEnabled();
-    if (OptionalFeatureService.get().isFeatureEnabled(RStudioService.R_DOCKER_SANDBOX))
-    {
-        DockerService ds = DockerService.get();
-        if (null != ds)
-            isRDockerAvailable = ds.isDockerEnabled();
-    }
     boolean hasAdminOpsPerms = getContainer().hasPermission(getUser(), AdminOperationsPermission.class);
     boolean baseServerUrlSet = !AppProps.getInstance().getBaseServerUrl().contains("localhost");
 %>
@@ -72,11 +54,6 @@
         Ext4.QuickTips.init();
 
         var R_EXTENSIONS = 'R,r';
-        var PERL_EXTENSIONS = 'pl';
-        var R_ENGINE_NAME = 'R Scripting Engine';
-        var REMOTE_R_ENGINE_NAME = 'Remote R Scripting Engine';
-        var R_DOCKER_ENGINE_NAME = 'R Docker Scripting Engine';
-        var JUPYTER_SERVICE_REPORT_NAME = 'Jupyter Report Engine';
 
         // Rserve file sharing constants (these should map to RserveScriptEngine.ModusOperandi enums
         var FILE_EXCHANGE_CLOUD = 'Cloud';
@@ -85,13 +62,11 @@
 
         var defaultR, countR = 0;
         let grid;
-        let remoteEnabled = <%=isRemoteEnabled%>;
-        let premiumServiceEnabled = <%=isPremiumServiceAvailable%>;
-        let rDockerEnabled = <%=isRDockerAvailable%>;
+        let addMenu;
 
         var DockerImageFields = {
-            imageName: {label: 'Docker Image Name', defaultVal: 'labkey/rsandbox', description: "Enter the Docker image name to use for R. Default is &apos;labkey/rsandbox&apos;, which includes Rlabkey.", allowBlank: false},
-            mount: {label: 'Home Directory', defaultVal: '/home/docker', description: "Enter the volume (image directory) inside the Docker container to mount as the docker R user&apos;s home directory. Default is &apos;/home/rdocker&apos;."},
+            imageName: {label: 'Docker Image Name', description: "Enter the Docker image name to use for R. Default is &apos;labkey/rsandbox&apos;, which includes Rlabkey.", allowBlank: false},
+            mount: {label: 'Home Directory', description: "Enter the volume (image directory) inside the Docker container to mount as the docker R user&apos;s home directory. Default is &apos;/home/rdocker&apos;."},
             hostReadOnlyMount: {label: 'Mount (ro): host directory', description: "Additional mount: host directory (read-only). Optional read-only mount point"},
             containerReadOnlyMount: {label: 'Mount (ro): container directory', description: "Additional mount: container directory (read-only). Optional read-only mount point"},
             hostReadWriteMount: {label: 'Mount (rw): host directory', description: "Additional mount: host directory (read and write). Optional read/write mount point"},
@@ -136,7 +111,7 @@
             if (record.extensions === R_EXTENSIONS) {
                 var isCurrentDefault = record.default && record.rowId;
 
-                if (record.docker) {
+                if (record.editor === 'docker') {
                     items = items.concat([{
                         name: 'pandocEnabled',
                         xtype: 'hidden',
@@ -164,7 +139,7 @@
                     checked: record.sandboxed
                 });
 
-                if (!record.docker) {
+                if (record.editor !== 'docker') {
                     items.push({
                         fieldLabel: 'Use pandoc & rmarkdown',
                         name: 'pandocEnabled',
@@ -175,8 +150,7 @@
                     });
                 }
             }
-            else if (record.type === <%=q(ExternalScriptEngineDefinition.Type.Jupyter.name())%>) {
-
+            else if (record.editor === 'jupyter') {
                 items.push({
                     fieldLabel: 'Remote URL',
                     name: 'remoteUrl',
@@ -191,10 +165,6 @@
         // adds docker engine specific config form items
         var getDockerConfigItems = function(items, record, imageFields) {
             items = items.concat([{
-                name: 'docker',
-                xtype: 'hidden',
-                value: record.docker
-            },{
                 name: 'dockerImageRowId',
                 xtype: 'hidden',
                 value: record.dockerImageRowId
@@ -231,7 +201,7 @@
                     labelWidth: 200,
                     width: 500,
                     allowBlank: val.allowBlank !== undefined ? val.allowBlank : true,
-                    value: record.dockerImageConfig ? dockerConfig[key] : val.defaultVal
+                    value: dockerConfig[key]
                 };
                 if (val.hidden)
                     config.hidden = true;
@@ -310,7 +280,7 @@
                 title: 'Edit Engine Configuration',
                 layout:'form',
                 border: false,
-                width: record.remote ? 600 : 475,
+                width: (record.editor === 'rserve' || record.editor === 'docker') ? 600 : 475,
                 autoHeight : true,
                 closeAction:'destroy',
                 modal: true,
@@ -321,7 +291,7 @@
                     id: 'btn_submit',
                     hidden: <%=!hasAdminOpsPerms%>,
                     disabled: saveDisabled(record),
-                    handler: function(){submitForm(win, formPanel, grid);}
+                    handler: function(){submitForm(win, formPanel, grid, record);}
                 },{
                     text: <%=q(!hasAdminOpsPerms ? "Close" : "Cancel")%>,
                     id: 'btn_cancel',
@@ -550,7 +520,7 @@
                 value: record.outputFileName,
                 labelAttrTpl: " data-qtitle='Output File Name' data-qtip='If the console output is written to a file, the name should be specified here. The substitution syntax \\${scriptName} will be replaced with the name (minus the extension) of the script being executed.'",
                 disabled: !record.external,
-                readOnly: record.docker
+                readOnly: record.editor === 'docker'
             }];
 
             // engine specific fields
@@ -577,16 +547,17 @@
                 xtype: 'hidden',
                 value: record.type
             },{
-                name: 'remote',
+                name: 'kind',
                 xtype: 'hidden',
-                value: record.remote
+                value: record.kind
             }]);
 
             return fields;
         };
 
         var getFieldsForRecord = function(record) {
-            var isJupyterReport = record.type === <%=q(ExternalScriptEngineDefinition.Type.Jupyter.name())%>;
+            // JVM engines have no provider, so they show the local fields
+            var editor = record.editor || 'local';
             var items = [];
 
             Ext4.each(getAllFields(record), function(rec){
@@ -597,15 +568,15 @@
                     case 'changePassword':
                     case 'user':
                     case 'password':
-                        if (!record.docker && record.remote && !isJupyterReport)
+                        if (editor === 'rserve')
                             items.push(rec);
                         break;
                     case 'exePath':
-                        if (!record.docker && !record.remote)
+                        if (editor === 'local')
                             items.push(rec);
                         break;
                     case 'exeCommand':
-                        if (!record.docker && !isJupyterReport)
+                        if (editor === 'local' || editor === 'rserve')
                             items.push(rec);
                         break;
                     default:
@@ -627,11 +598,11 @@
                         break;
                     case 'languageName':
                     case 'extensions':
-                        if (!isJupyterReport)
-                            item.readOnly = (!record.external || record.docker);
+                        if (editor !== 'jupyter')
+                            item.readOnly = (!record.external || editor === 'docker');
                         break;
                     case 'outputFileName':
-                        item.hidden = isJupyterReport;
+                        item.hidden = editor === 'jupyter';
                         break;
                 }
             });
@@ -640,14 +611,12 @@
         };
 
         var saveDisabled = function(record) {
-            if (record.docker) {
-                if (record.type !== <%=q(ExternalScriptEngineDefinition.Type.Jupyter.name())%>)
-                    return <%=(!baseServerUrlSet)%>
-            }
+            if (record.editor === 'docker')
+                return <%=(!baseServerUrlSet)%>;
             return false;
         };
 
-        var submitForm = function(win, panel, grid) {
+        var submitForm = function(win, panel, grid, record) {
             // client side validation
             var form = panel.getForm();
             if (form && !form.isValid())
@@ -699,7 +668,7 @@
                 }
             }
 
-            if (values.docker) {
+            if (record.editor === 'docker') {
                 var imageConfig = {};
                 Ext4.iterate(DockerImageFields, function(key, val) {
                     var field = panel.items.get('dockerimage-' + key);
@@ -764,40 +733,29 @@
                 autoLoad: true,
                 listeners: {
                     load: function (store, records, options) {
-                        var perlMenuItem = Ext4.getCmp('add_perlEngine');
-                        var dockerMenuItem = Ext4.getCmp('add_DockerReportImage');
                         defaultR = null;
                         countR = 0;
-                        perlMenuItem.enable();
-                        if (dockerMenuItem)
-                            dockerMenuItem.enable();
-
                         Ext4.each(records, function (rec) {
-                            if (rec.data) {
-                                var data = rec.data;
-                                if (data.extensions === R_EXTENSIONS) {
-                                    if (data.default)
-                                        defaultR = rec.data;
-                                    countR++;
-                                }
-
-                                if (rec.data.extensions === PERL_EXTENSIONS)
-                                    perlMenuItem.disable();
-                                else if (dockerMenuItem && rec.data.type === <%=q(ExternalScriptEngineDefinition.Type.Jupyter.name())%>)
-                                    dockerMenuItem.disable();
+                            if (rec.data && rec.data.extensions === R_EXTENSIONS) {
+                                if (rec.data.default)
+                                    defaultR = rec.data;
+                                countR++;
                             }
                         });
+
+                        // Availability can depend on the configured engines, such as the single Perl engine
+                        loadEngineKinds();
                     }
                 },
                 sorters: [{property: 'languageName', direction: "ASC"},
                     {property: 'name', direction: "ASC"}]
             });
 
-            var menu = {
+            addMenu = Ext4.create('Ext.menu.Menu', {
                 id: 'mainMenu',
-                cls:'extContainer',
-                items : getEngineTemplates()
-            };
+                cls: 'extContainer',
+                items: []
+            });
 
             grid = new Ext4.grid.Panel({
                 el:'enginesGrid',
@@ -826,7 +784,7 @@
                 ],
                 forceFit: true,
                 buttons: [
-                    {text:'Add', id: 'btn_addEngine', menu: menu, hidden: <%=!hasAdminOpsPerms%>},
+                    {text:'Add', id: 'btn_addEngine', menu: addMenu, hidden: <%=!hasAdminOpsPerms%>},
                     {text:'Delete', id: 'btn_deleteEngine', listeners:{click:function(button, event) {deleteSelected(grid);}}, hidden: <%=!hasAdminOpsPerms%>},
                     {text:'Edit', id: 'btn_editEngine', listeners:{click:function(button, event) {editSelected(button, grid);}}, hidden: <%=!hasAdminOpsPerms%>},
                     {text:'Done', id: 'btn_done', listeners:{click:function(button, event) {window.location = LABKEY.ActionURL.buildURL('admin', 'showAdmin');}}}
@@ -836,188 +794,43 @@
             grid.render();
         };
 
-        /**
-         * Returns the set of pre-configured engine templates
-         */
-        var getEngineTemplates = function() {
-            let items = [{
-                id: 'add_rEngine',
-                text: 'New R Engine',
-                listeners: {
-                    click: function (button) {
-                        var record = {
-                            name: R_ENGINE_NAME,
-                            extensions: R_EXTENSIONS,
-                            exeCommand: <%=q(RReport.DEFAULT_R_CMD)%>,
-                            <% if (!StringUtils.isEmpty(RReport.getDefaultRPath())) { %>
-                            exePath: <%=q(RReport.getDefaultRPath())%>,
-                            <% } %>
-                            outputFileName: <%= q(ExternalScriptEngine.SCRIPT_NAME_REPLACEMENT + ".Rout") %>,
-                            'default': !defaultR,
-                            external: true,
-                            enabled: true,
-                            remote: false,
-                            languageName: 'R',
-                            type: <%=q(ExternalScriptEngineDefinition.Type.R.name())%>
-                        };
-                        if (countR > 0 && !defaultR) {
-                            Ext4.Msg.confirm('Site default missing', "None of the existing R engine(s) has been set as 'Site Default'. A site default must be specified in order to add additional R engines. Continue?", function (btn, text) {
-                                if (btn === 'yes')
-                                    editRecord(button, grid, record);
-                            });
-                        }
-                        else
-                            editRecord(button, grid, record);
-                    }
-                }
-            }];
-
-            // rserve engine
-            if (remoteEnabled) {
-                items.push({
-                    id: 'add_rserveEngine',
-                    text: 'New Remote R Engine',
-                    listeners: {
-                        click: function (button) {
-                            var record = {
-                                name: REMOTE_R_ENGINE_NAME,
-                                extensions: R_EXTENSIONS,
-                                machine: <%=q(RReport.DEFAULT_R_MACHINE)%>,
-                                port:<%=RReport.DEFAULT_R_PORT%>,
-                                exeCommand: <%=q(RReport.DEFAULT_RSERVE_CMD)%>,
-                                outputFileName: <%= q(ExternalScriptEngine.SCRIPT_NAME_REPLACEMENT + ".Rout") %>,
-                                'default': !defaultR,
-                                external: true,
-                                enabled: true,
-                                remote: true,
-                                languageName: 'R',
-                                type: <%=q(ExternalScriptEngineDefinition.Type.R.name())%>
-                            };
-
-                            record['pathMap'] = {
-                                localIgnoreCase: <%= FileUtil.isCaseInsensitiveFileSystem() %>,
-                                remoteIgnoreCase: false,
-                                paths: [
-                                    {
-                                        localURI: <%=q(ScriptEngineReport.getDefaultTempRoot().toURI().toString())%>,
-                                        remoteURI: ''
-                                    }
-                                    <% if (null != FileContentService.get()) { %>
-                                    , {
-                                        localURI: <%=q(FileContentService.get().getSiteDefaultRoot().toURI().toString())%>,
-                                        remoteURI: ''
-                                    }
-                                    <% } %>
-                                ]
-                            };
-                            if (countR > 0 && !defaultR) {
-                                Ext4.Msg.confirm('Site default missing', "None of the existing R engine(s) has been set as 'Site Default'. A site default must be specified in order to add additional R engines. Continue?", function (btn, text) {
-                                    if (btn === 'yes')
-                                        editRecord(button, grid, record);
-                                });
-                            }
-                            else
-                                editRecord(button, grid, record);
-                        }
-                    }
-                });
-            }
-
-            // jupyter nbconvert microservice
-            if (premiumServiceEnabled) {
-                items.push({
-                    id: 'add_JupyterReportImage',
-                    text: 'New Jupyter Report Engine',
-                    listeners: {
-                        click: function (button) {
-                            var record = {
-                                name: JUPYTER_SERVICE_REPORT_NAME,
-                                languageName: 'Python',
-                                extensions: 'ipynb',
-                                external: true,
-                                enabled: true,
-                                docker: false,
-                                remote: true,
-                                sandboxed: true,
-                                type: <%=q(ExternalScriptEngineDefinition.Type.Jupyter.name())%>
-                            };
-                            editRecord(button, grid, record);
-                        }
-                    }
-                });
-            }
-
-            // docker R engine
-            if (rDockerEnabled) {
-                items.push({
-                    id: 'add_rDockerEngine',
-                    text: 'New R Docker Engine',
-                    listeners: {
-                        click: function (button, event) {
-                            var record = {
-                                name: R_DOCKER_ENGINE_NAME,
-                                extensions: R_EXTENSIONS,
-                                external: true,
-                                outputFileName: <%= q(ExternalScriptEngine.SCRIPT_NAME_REPLACEMENT + ".Rout") %>,
-                                enabled: true,
-                                'default': !defaultR,
-                                docker: true,
-                                sandboxed: true,
-                                remote: true,
-                                languageName: 'R',
-                                type: <%=q(ExternalScriptEngineDefinition.Type.R.name())%>
-                            };
-                            if (countR > 0 && !defaultR) {
-                                Ext4.Msg.confirm('Site default missing', "None of the existing R engine(s) has been set as 'Site Default'. A site default must be specified in order to add additional R engines.  Continue?", function (btn, text) {
-                                    if (btn === 'yes')
-                                        editRecord(button, grid, record);
-                                });
-                            }
-                            else
-                                editRecord(button, grid, record);
-                        }
-                    }
-                });
-            }
-
-            // perl engine
-            items.push({
-                id: 'add_perlEngine',
-                text: 'New Perl Engine',
-                listeners: {
-                    click: function (button, event) {
-                        editRecord(button, grid, {
-                            name: 'Perl Scripting Engine',
-                            extensions: PERL_EXTENSIONS,
-                            external: true,
-                            <% if (!StringUtils.isEmpty(ExternalScriptEngineReport.getDefaultPerlPath())) { %>
-                            exePath: <%=q(ExternalScriptEngineReport.getDefaultPerlPath())%>,
-                            <% } %>
-                            enabled: true,
-                            remote: false,
-                            type: <%=q(ExternalScriptEngineDefinition.Type.Perl.name())%>,
-                            languageName: 'Perl'
+        // Builds the Add menu from the engine kinds the server offers
+        var loadEngineKinds = function() {
+            Ext4.Ajax.request({
+                url: LABKEY.ActionURL.buildURL('core', 'scriptEngineKinds'),
+                method: 'GET',
+                success: function(resp) {
+                    var kinds = Ext4.decode(resp.responseText).kinds;
+                    addMenu.removeAll();
+                    Ext4.each(kinds, function(kind) {
+                        var text = Ext4.htmlEncode(kind.menuLabel);
+                        if (!kind.available)
+                            text += '<br><span class="labkey-disabled">' + Ext4.htmlEncode(kind.unavailableReason) + '</span>';
+                        addMenu.add({
+                            id: 'add_' + kind.type + '_' + kind.kind,
+                            text: text,
+                            disabled: !kind.available,
+                            handler: function(item) { addEngine(item, kind); }
                         });
-                    }
-                }
+                    });
+                },
+                failure: handleFailure
             });
+        };
 
-            // external engine
-            items.push({
-                id: 'add_externalEngine',
-                text: 'New External Engine',
-                listeners: {
-                    click: function (button, event) {
-                        editRecord(button, grid, {
-                            name: "External",
-                            enabled: true,
-                            type: <%=q(ExternalScriptEngineDefinition.Type.External.name())%>,
-                            external: true
-                        });
-                    }
+        var addEngine = function(button, kind) {
+            var record = Ext4.apply({editor: kind.editor}, Ext4.clone(kind.template));
+            if (record.type === <%=q(ExternalScriptEngineDefinition.Type.R.name())%>) {
+                record['default'] = !defaultR;
+                if (countR > 0 && !defaultR) {
+                    Ext4.Msg.confirm('Site default missing', "None of the existing R engine(s) has been set as 'Site Default'. A site default must be specified in order to add additional R engines. Continue?", function (btn) {
+                        if (btn === 'yes')
+                            editRecord(button, grid, record);
+                    });
+                    return;
                 }
-            });
-            return items;
+            }
+            editRecord(button, grid, record);
         };
 
         var init = function() {
@@ -1044,6 +857,11 @@
                     {name:'enabled', type:'boolean'},
                     {name:'external', type:'boolean'},
                     {name:'remote', type:'boolean'},
+                    {name:'kind'},
+                    {name:'editor'},
+                    {name:'runsOn'},
+                    {name:'available', type:'boolean'},
+                    {name:'defaultContexts'},
                     {name:'docker', type:'boolean'},
                     {name:'dockerImageRowId'},
                     {name:'dockerImageConfig'},
