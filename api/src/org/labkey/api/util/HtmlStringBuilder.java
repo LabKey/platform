@@ -15,6 +15,7 @@
  */
 package org.labkey.api.util;
 
+import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.regex.Pattern;
@@ -56,6 +57,14 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
         return new HtmlStringBuilder().append(hhs);
     }
 
+    // Create a new HtmlStringBuilder initialized with an HtmlString repeated count times
+    public static HtmlStringBuilder repeat(HtmlString hs, int count)
+    {
+        HtmlStringBuilder builder = new HtmlStringBuilder();
+        builder._sb.append(StringUtils.repeat(hs.toString(), count));
+        return builder;
+    }
+
     public HtmlStringBuilder append(String s)
     {
         _sb.append(h(s));
@@ -93,6 +102,12 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
     public HtmlStringBuilder append(HasHtmlString hhs)
     {
         _sb.append(hhs.getHtmlString());
+        return this;
+    }
+
+    public HtmlStringBuilder append(HtmlStringBuilder hsb)
+    {
+        _sb.append(hsb._sb);
         return this;
     }
 

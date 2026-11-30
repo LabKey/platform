@@ -20,7 +20,6 @@ import org.antlr.runtime.tree.CommonTree;
 import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
-import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
@@ -70,7 +69,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.Callable;
 
 import static org.labkey.query.sql.Method.TimestampDiffInterval.SQL_TSI_FRAC_SECOND;
@@ -2245,9 +2243,6 @@ public abstract class Method
         public void testJsonOperators()
         {
             SqlDialect d = CoreSchema.getInstance().getSqlDialect();
-            if (!d.isPostgreSQL())
-                return;
-
             record Case(String json, String operator, String operand, String expected) {}
             List<Case> cases = List.of(
                 new Case("{\"a\":1}", "->", "a", "1"),
