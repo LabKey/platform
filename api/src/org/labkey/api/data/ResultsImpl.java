@@ -78,7 +78,10 @@ public class ResultsImpl implements Results, DataIterator
             {
                 String label = rsmd.getColumnLabel(i);
                 var col = new BaseColumnInfo(rsmd, i);
-                col.setAlias(SqlDialect.makeDatabaseIdentifier(label,new SQLFragment().appendIdentifier(label)));
+                // JDBC labels needn't be legal identifiers (e.g. Postgres "?column?"), so appendIdentifier() would reject them
+                SQLFragment aliasSql = new SQLFragment();
+                aliasSql.setSqlUnsafe(label);
+                col.setAlias(SqlDialect.makeDatabaseIdentifier(label, aliasSql));
                 _fieldMap.put(col.getFieldKey(), col);
                 _fieldIndexMap.put(col.getFieldKey(), i);
                 _columnInfoList.add(col);
