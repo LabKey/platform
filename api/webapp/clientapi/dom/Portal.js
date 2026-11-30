@@ -37,6 +37,8 @@
         var TOGGLE_FRAME_ACTION = 'toggle_frame';
         var MOVE_UP = 0;
         var MOVE_DOWN = 1;
+        var MOVE_TOP = 2;
+        var MOVE_BOTTOM = 3;
         var MOVE_LEFT = 0;
         var MOVE_RIGHT = 1;
 
@@ -51,106 +53,77 @@
             }
         }
 
+        // Must match the icon classes Portal.java assigns to the web part menu's move items
+        var MOVE_BUTTONS = [
+            { iconCls: 'fa-angle-double-up', method: 'moveWebPartToTop', up: true },
+            { iconCls: 'fa-angle-up', method: 'moveWebPartUp', up: true },
+            { iconCls: 'fa-angle-down', method: 'moveWebPartDown', up: false },
+            { iconCls: 'fa-angle-double-down', method: 'moveWebPartToBottom', up: false }
+        ];
+        var DISABLED_CLS = 'labkey-btn-default-toolbar-small-disabled';
+
         function updateDOM(webparts, action, webPartId, direction)
         {
-            var targetTable = document.getElementById('webpart_' + webPartId);
+            var target = document.getElementById('webpart_' + webPartId);
+            if (!target)
+                return;
 
-            if (targetTable)
+            var parentEl = target.parentNode;
+            var siblings = getSiblingWebparts(parentEl);
+            var position = siblings.indexOf(target);
+
+            if (action === MOVE_ACTION)
             {
-                if (action === MOVE_ACTION)
-                {
-                    var swapTable;
-                    swapTable = direction === MOVE_UP ?
-                            getAdjacentWebparts(targetTable).above :
-                            getAdjacentWebparts(targetTable).below;
-
-                    if (swapTable)
-                    {
-                        var parentEl = targetTable.parentNode;
-                        var insertPoint = swapTable.nextSibling;
-                        var swapPoint = targetTable.nextSibling;
-
-                        // Need to make sure the element is actually a child before trying to remove
-                        for (var node = 0; node < parentEl.childNodes.length; node++) {
-                            if (parentEl.childNodes[node] === swapTable) {
-                                parentEl.removeChild(targetTable);
-                                parentEl.removeChild(swapTable);
-                                parentEl.insertBefore(targetTable, insertPoint);
-                                parentEl.insertBefore(swapTable, swapPoint);
-                                break;
-                            }
-                        }
-
-                        var targetUpButtonClass = getUpDownButtons(targetTable).upButton.className;
-                        var targetDownButtonClass= getUpDownButtons(targetTable).downButton.className;
-                        updateUpDownButtons(targetTable, getUpDownButtons(swapTable).upButton.className, getUpDownButtons(swapTable).downButton.className);
-                        updateUpDownButtons(swapTable, targetUpButtonClass, targetDownButtonClass);
-                    }
-                }
-                else if (action === REMOVE_ACTION)
-                {
-                    var adjacentWebparts = getAdjacentWebparts(targetTable);
-
-                    if (adjacentWebparts.below)
-                    {
-                        updateUpDownButtons(adjacentWebparts.below, getUpDownButtons(targetTable).upButton.className, undefined);
-                    }
-
-                    if (adjacentWebparts.above)
-                    {
-                        updateUpDownButtons(adjacentWebparts.above, undefined, getUpDownButtons(targetTable).downButton.className);
-                    }
-
-                    targetTable.parentNode.removeChild(targetTable);
-                }
+                if (direction === MOVE_UP && position > 0)
+                    parentEl.insertBefore(target, siblings[position - 1]);
+                else if (direction === MOVE_TOP && position > 0)
+                    parentEl.insertBefore(target, siblings[0]);
+                else if (direction === MOVE_DOWN && position < siblings.length - 1)
+                    parentEl.insertBefore(target, siblings[position + 1].nextSibling);
+                else if (direction === MOVE_BOTTOM && position < siblings.length - 1)
+                    parentEl.insertBefore(target, siblings[siblings.length - 1].nextSibling);
             }
-        }
-
-        function getAdjacentWebparts(webpart)
-        {
-            var above = webpart.previousElementSibling;
-            var below = webpart.nextElementSibling;
-
-            return {
-                above: above && above.getAttribute("name") === "webpart" ? above : undefined,
-                below: below && below.getAttribute("name") === "webpart" ? below : undefined
-            }
-        }
-
-        function getUpDownButtons(webpart)
-        {
-            var moveUpImage = 'fa fa-caret-square-o-up labkey-fa-portal-nav';
-            var moveUpDisabledImage = 'fa fa-caret-square-o-up labkey-btn-default-toolbar-small-disabled labkey-fa-portal-nav';
-            var moveDownImage = 'fa fa-caret-square-o-down labkey-fa-portal-nav';
-            var moveDownDisabledImage = 'fa fa-caret-square-o-down labkey-btn-default-toolbar-small-disabled labkey-fa-portal-nav';
-
-            var getImageEl = function(webpart, imgClass)
+            else if (action === REMOVE_ACTION)
             {
-                if (webpart){
-                    var imgChildren = webpart.getElementsByClassName('labkey-fa-portal-nav');
-                    for (var imageIndex = 0; imageIndex < imgChildren.length; imageIndex++)
-                    {
-                        if (imgChildren[imageIndex].className.indexOf(imgClass) >= 0)
-                        {
-                            return imgChildren[imageIndex];
-                        }
-                    }
-                }
-            };
-
-            return {
-                upButton: getImageEl(webpart, moveUpImage) || getImageEl(webpart, moveUpDisabledImage),
-                downButton: getImageEl(webpart, moveDownImage) || getImageEl(webpart, moveDownDisabledImage)
+                parentEl.removeChild(target);
             }
+
+            refreshMoveButtons(parentEl);
         }
 
-
-        function updateUpDownButtons(webpart, upButtonClass, downButtonClass)
+        function getSiblingWebparts(parentEl)
         {
-            if (upButtonClass)
-                getUpDownButtons(webpart).upButton.className = upButtonClass;
-            if (downButtonClass)
-                getUpDownButtons(webpart).downButton.className = downButtonClass;
+            return Array.prototype.filter.call(parentEl.children, function(el) {
+                return el.getAttribute('name') === 'webpart';
+            });
+        }
+
+        // Server omits onclick on disabled items, so handlers must follow the enabled state as web parts change position
+        function refreshMoveButtons(parentEl)
+        {
+            var siblings = getSiblingWebparts(parentEl);
+
+            siblings.forEach(function(webpart, position) {
+                var webPartId = webpart.id.replace('webpart_', '');
+
+                MOVE_BUTTONS.forEach(function(button) {
+                    var icon = webpart.querySelector('.labkey-fa-portal-nav.' + button.iconCls);
+                    if (!icon)
+                        return;
+
+                    var enabled = button.up ? position > 0 : position < siblings.length - 1;
+                    icon.classList.toggle(DISABLED_CLS, !enabled);
+
+                    var anchor = icon.closest('a');
+                    if (anchor)
+                    {
+                        anchor.onclick = enabled ? function() {
+                            LABKEY.Portal[button.method]({ webPartId: webPartId, updateDOM: true });
+                            return false;
+                        } : null;
+                    }
+                });
+            });
         }
 
         function wrapErrorCallback(userErrorCallback)
@@ -177,7 +150,7 @@
                 scope: false
             });
 
-            if (direction == MOVE_UP || direction == MOVE_DOWN)
+            if (action === MOVE_ACTION)
                 params.direction = direction;
 
             // These layered callbacks are confusing.  The outermost (second wrapper, below) de-JSONs the response, passing
@@ -202,6 +175,18 @@
                 success: successCallback,
                 error: errorCallback
             };
+        }
+
+        function moveWebPart(config, direction)
+        {
+            var callConfig = mapIndexConfigParameters(config, MOVE_ACTION, direction);
+            LABKEY.Ajax.request({
+                url: LABKEY.ActionURL.buildURL('project', 'moveWebPartAsync.api', config.containerPath),
+                method : 'POST',
+                success: LABKEY.Utils.getOnSuccess(callConfig),
+                failure: LABKEY.Utils.getCallbackWrapper(LABKEY.Utils.getOnFailure(callConfig), callConfig.scope, true),
+                params: callConfig.params
+            });
         }
 
         // TODO: This should be considered 'Native UI' and be migrated away from ExtJS
@@ -376,14 +361,7 @@
              */
             moveWebPartUp : function(config)
             {
-                var callConfig = mapIndexConfigParameters(config, MOVE_ACTION, MOVE_UP);
-                LABKEY.Ajax.request({
-                    url: LABKEY.ActionURL.buildURL('project', 'moveWebPartAsync.api', config.containerPath),
-                    method : 'POST',
-                    success: LABKEY.Utils.getOnSuccess(callConfig),
-                    failure: LABKEY.Utils.getCallbackWrapper(LABKEY.Utils.getOnFailure(callConfig), callConfig.scope, true),
-                    params: callConfig.params
-                });
+                moveWebPart(config, MOVE_UP);
             },
 
 
@@ -424,15 +402,25 @@
              */
             moveWebPartDown : function(config)
             {
-                var callConfig = mapIndexConfigParameters(config, MOVE_ACTION, MOVE_DOWN);
-                LABKEY.Ajax.request({
-                    url: LABKEY.ActionURL.buildURL('project', 'moveWebPartAsync.api', config.containerPath),
-                    method : 'POST',
-                    success: LABKEY.Utils.getOnSuccess(callConfig),
-                    failure: LABKEY.Utils.getCallbackWrapper(LABKEY.Utils.getOnFailure(callConfig), callConfig.scope, true),
-                    params: callConfig.params
-                });
+                moveWebPart(config, MOVE_DOWN);
             },
+
+            /**
+             * Move an existing web part to the top of its page region. Takes the same configuration as {@link LABKEY.Portal.moveWebPartUp}.
+             */
+            moveWebPartToTop : function(config)
+            {
+                moveWebPart(config, MOVE_TOP);
+            },
+
+            /**
+             * Move an existing web part to the bottom of its page region. Takes the same configuration as {@link LABKEY.Portal.moveWebPartUp}.
+             */
+            moveWebPartToBottom : function(config)
+            {
+                moveWebPart(config, MOVE_BOTTOM);
+            },
+
             /**
              * Remove an existing web part within its portal page.
              * @param config An object which contains the following configuration properties.
