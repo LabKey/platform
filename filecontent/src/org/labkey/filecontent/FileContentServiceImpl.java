@@ -1615,7 +1615,7 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
             }
 
             if (file == null)
-                return;
+                continue;
 
             try (var ignore = SpringActionController.ignoreSqlUpdates())
             {
@@ -1627,7 +1627,11 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
                             .filter(path -> !Files.isSymbolicLink(path) && path.compareTo(rootPath) != 0) // exclude symlink & root
                             .forEach(path -> {
                                 if (!containsUrlOrVariation(existingDataFileUrls, path))
-                                    rows.add(new CaseInsensitiveHashMap<>(Collections.singletonMap("DataFileUrl", path.toUri().toString())));
+                                {
+                                    String url = path.toUri().toString();
+                                    rows.add(new CaseInsensitiveHashMap<>(Collections.singletonMap("DataFileUrl", url)));
+                                    existingDataFileUrls.add(url); // roots can overlap, e.g. a fileset under @files
+                                }
                             });
                 }
                 _log.debug("Inserting {} rows into {}", rows.size(), table);
