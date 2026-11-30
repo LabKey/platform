@@ -4828,6 +4828,7 @@ public class StudyController extends BaseStudyController
         private boolean _useCustomView;
         private boolean _reshow;
         private boolean _editable = true;
+        private String _previewScript = DEFAULT_PARTICIPANT_VIEW_SOURCE;
 
         public boolean isEditable()
         {
@@ -4847,6 +4848,17 @@ public class StudyController extends BaseStudyController
         public String getDefaultScript()
         {
             return DEFAULT_PARTICIPANT_VIEW_SOURCE;
+        }
+
+        // Not a bean setter, so request parameters can't reach the unencoded preview
+        public void initPreview(@Nullable CustomParticipantView view)
+        {
+            _previewScript = view != null && view.isActive() ? view.getBody() : DEFAULT_PARTICIPANT_VIEW_SOURCE;
+        }
+
+        public HtmlString getPreviewHtml()
+        {
+            return HtmlString.unsafe(_previewScript);
         }
 
         public void setCustomScript(String customScript)
@@ -4898,6 +4910,7 @@ public class StudyController extends BaseStudyController
         {
             Study study = getStudyRedirectIfNull();
             CustomParticipantView view = StudyManager.getInstance().getCustomParticipantView(study);
+            form.initPreview(view);
             if (view != null)
             {
                 form.setCustomScript(view.getBody());
