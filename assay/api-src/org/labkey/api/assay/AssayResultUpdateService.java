@@ -47,7 +47,6 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.FilteredTable;
 import org.labkey.api.query.InvalidKeyException;
 import org.labkey.api.query.QueryUpdateServiceException;
-import org.labkey.api.query.RuntimeValidationException;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.DeletePermission;
@@ -336,12 +335,12 @@ public class AssayResultUpdateService extends DefaultQueryUpdateService
         Map<String, Object> oldRowMap,
         @Nullable Map<Enum, Object> configParameters,
         @Nullable Map<String, Object> extraScriptContext
-    ) throws InvalidKeyException, QueryUpdateServiceException, SQLException
+    ) throws InvalidKeyException, ValidationException, QueryUpdateServiceException, SQLException
     {
         ExpRun run = getRun(oldRowMap, user, DeletePermission.class);
 
         if (!container.allowRowMutationForContainer(run.getContainer()))
-            throw new RuntimeValidationException("Assay results being deleted are from a different container.");
+            throw new ValidationException("Assay results being deleted are from a different container.");
 
         AssayService.get().onBeforeAssayResultDelete(container, user, run, oldRowMap);
 
