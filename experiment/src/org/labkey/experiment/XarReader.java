@@ -919,7 +919,7 @@ public class XarReader extends AbstractXarImporter
             if (existingProtocol != null)
             {
                 // First make sure it isn't in use by some run that's not part of this file
-                if (ExperimentService.get().getExpProtocolApplicationsForProtocolLSID(protocolLSID).isEmpty() &&
+                if (!new TableSelector(ExperimentServiceImpl.get().getTinfoProtocolApplication(), new SimpleFilter(FieldKey.fromParts("ProtocolLSID"), protocolLSID), null).exists() &&
                     ExperimentService.get().getExpRunsForProtocolIds(false, existingProtocol.getRowId()).isEmpty())
                 {
                     getLog().debug("Deleting existing action set with parent protocol LSID '{}' so that the protocol specified in the file can be uploaded", protocolLSID);
