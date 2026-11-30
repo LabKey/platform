@@ -1569,7 +1569,7 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
         {
             throw new IllegalArgumentException("getUpdateServer() returned null from " + table);
         }
-        List<String> existingDataFileUrls = getDataFileUrls(container);
+        Set<String> existingDataFileUrls = getDataFileUrls(container);
         Collection<AttachmentDirectory> filesets = getRegisteredDirectories(container);
         Set<Map<String, Object>> children = getNodes(false, null, container);
         String filesRoot = null; // the path for @files
@@ -1661,12 +1661,14 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
         return registeredPatterns;
     }
 
-    public List<String> getDataFileUrls(Container container)
+    // Probed up to four times per file in a full walk of the file root, so a List here is O(files x rows)
+    public Set<String> getDataFileUrls(Container container)
     {
         SimpleFilter filter = SimpleFilter.createContainerFilter(container);
         filter.addCondition(FieldKey.fromParts("DataFileUrl"), null, CompareType.NONBLANK);
-        TableSelector selector = new TableSelector(ExperimentService.get().getTinfoData(), Collections.singleton("DataFileUrl"), filter, null);
-        return selector.getArrayList(String.class);
+        Set<String> urls = new HashSet<>();
+        new TableSelector(ExperimentService.get().getTinfoData(), Collections.singleton("DataFileUrl"), filter, null).forEach(String.class, urls::add);
+        return urls;
     }
 
     public Path getPath(String uri)
@@ -1706,7 +1708,7 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
         }
     }
 
-    private boolean containsUrlOrVariation(List<String> existingUrls, java.nio.file.Path path)
+    private boolean containsUrlOrVariation(Set<String> existingUrls, java.nio.file.Path path)
     {
         String url = path.toUri().toString();
         if (existingUrls.contains(url))
