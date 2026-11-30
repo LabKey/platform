@@ -628,13 +628,16 @@ public abstract class SqlDialect
         String prefix = wildcardPrefix != null ? wildcardPrefix : "";
         String suffix = wildcardSuffix != null ? wildcardSuffix : "";
         String prefixLike = prefix + CompareType.escapeLikePattern(matchStr, escapeChar) + suffix;
-        if ('!' != escapeChar)
+        // Printable ASCII only, and no quote or backslash, so the character can't end the string literal (MySQL treats backslash as an escape)
+        if (escapeChar <= ' ' || escapeChar > '~' || escapeChar == '\'' || escapeChar == '\\')
             throw new IllegalArgumentException("Unsupported LIKE escape character: " + escapeChar);
+        SQLFragment escapeToken = new SQLFragment();
+        escapeToken.setSqlUnsafe(" ESCAPE '" + escapeChar + "'");
         sql.unsafeAppend(" ")
             .append(getCaseInsensitiveLikeOperatorAsSql())
             .unsafeAppend(" ")
             .appendValue(prefixLike)
-            .unsafeAppend(" ESCAPE '!'");
+            .append(escapeToken);
         return sql;
     }
 
