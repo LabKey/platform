@@ -1205,8 +1205,7 @@ public class WikiManager implements WikiService
         {
             SqlExecutor executor = new SqlExecutor(_m.comm.getSchema());
 
-            // TODO this belongs in attachment service!
-            SQLFragment deleteDocuments = SQLFragment.unsafe("DELETE FROM ").append(_m.core.getTableInfoDocuments()).unsafeAppend(" WHERE Container = ? AND Parent IN (SELECT EntityId FROM ", c).append(_m.comm.getTableInfoPages()).unsafeAppend(" WHERE Container = ?)", c);
+            SQLFragment deleteDocuments = SQLFragment.unsafe("DELETE FROM ").append(_m.core.getTableInfoAttachmentPointers()).unsafeAppend(" WHERE Container = ? AND Parent IN (SELECT EntityId FROM ", c).append(_m.comm.getTableInfoPages()).unsafeAppend(" WHERE Container = ?)", c);
             int docs = executor.execute(deleteDocuments);
 
             SQLFragment updatePages = SQLFragment.unsafe("UPDATE ").append(_m.comm.getTableInfoPages()).unsafeAppend(" SET PageVersionId = null WHERE Container = ?", c);

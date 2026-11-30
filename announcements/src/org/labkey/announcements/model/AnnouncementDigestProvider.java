@@ -70,11 +70,11 @@ public class AnnouncementDigestProvider implements MessageDigest.Provider
             "\t(\n" +
             "\tSELECT Thread, MIN(Approved) AS Earliest FROM\n" +
             "\t\t(SELECT Approved, CASE WHEN Parent IS NULL THEN EntityId ELSE Parent END AS Thread FROM ").append(_comm.getTableInfoAnnouncements()).unsafeAppend(" annModel LEFT OUTER JOIN\n" +
-            "\t\t\t(SELECT DISTINCT Parent AS DocParent FROM ").append(_core.getTableInfoDocuments()).unsafeAppend(") doc ON annModel.EntityId = DocParent\n" +
+            "\t\t\t(SELECT DISTINCT Parent AS DocParent FROM ").append(_core.getTableInfoAttachmentPointers()).unsafeAppend(") doc ON annModel.EntityId = DocParent\n" +
             "\t\t\tWHERE Container = ? AND Approved >= ? AND Approved < ? AND (Body IS NOT NULL OR DocParent IS NOT NULL)) x\n" +
             "\tGROUP BY Thread\n" +
             "\t) X LEFT OUTER JOIN ", c, min, max).append(_comm.getTableInfoAnnouncements()).unsafeAppend(" annModel ON Parent = Thread OR EntityId = Thread LEFT OUTER JOIN\n" +
-            "\t\t(SELECT DISTINCT Parent AS DocParent FROM ").append(_core.getTableInfoDocuments()).unsafeAppend(") doc ON annModel.EntityId = DocParent\n" +
+            "\t\t(SELECT DISTINCT Parent AS DocParent FROM ").append(_core.getTableInfoAttachmentPointers()).unsafeAppend(") doc ON annModel.EntityId = DocParent\n" +
             "WHERE Container = ? AND Approved >= ? AND Approved < ? AND (Body IS NOT NULL OR DocParent IS NOT NULL)\n" +
             "ORDER BY Earliest, Thread, Approved", c, min, max);
     }

@@ -36,11 +36,6 @@ import java.util.Map;
 
 import static org.labkey.api.util.IntegerUtils.asInteger;
 
-/**
- * User: adam
- * Date: Fed 22, 2008
- * Time: 8:57:17 PM
- */
 public class DatabaseAttachmentFile implements AttachmentFile
 {
     private static final Logger LOG = LogHelper.getLogger(DatabaseAttachmentFile.class, "Attachment file stored in the DB");
@@ -51,21 +46,27 @@ public class DatabaseAttachmentFile implements AttachmentFile
     private ResultSet _rs = null;
     private InputStream _is = null;
 
-    private static final CoreSchema core = CoreSchema.getInstance();
-
     public DatabaseAttachmentFile(Attachment attachment) throws IOException
     {
         _attachment = attachment;
 
-        Map<String, Object> map = new SqlSelector(core.getSchema(), SQLFragment.unsafe("SELECT DocumentType, DocumentSize FROM ").append(core.getTableInfoDocuments()).unsafeAppend(" WHERE Parent = ? AND DocumentName = ?", attachment.getParent(), attachment.getName())).getMap();
+        Map<String, Object> map = new SqlSelector(CoreSchema.getInstance().getSchema(), appendFromWhere(SQLFragment.unsafe("SELECT a.Type, a.Size"))).getMap();
 
         if (null == map)
             throw new FileNotFoundException("Attachment could not be retrieved from database: " + attachment.getName());
 
-        _contentType = (String) map.get("DocumentType");
+        _contentType = (String) map.get("Type");
 
-        int size = asInteger(map.get("DocumentSize"));
-        _fileSize = (size > 0 ? size : 0);
+        int size = asInteger(map.get("Size"));
+        _fileSize = (Math.max(size, 0));
+    }
+
+    private SQLFragment appendFromWhere(SQLFragment sql)
+    {
+        CoreSchema core = CoreSchema.getInstance();
+        return sql.unsafeAppend(" FROM ").append(core.getTableInfoAttachmentPointers())
+            .unsafeAppend(" ap INNER JOIN ").append(core.getTableInfoAttachments())
+            .unsafeAppend(" a ON a.RowId = ap.AttachmentId WHERE ap.Container = ? AND ap.Parent = ? AND ap.Name = ?", _attachment.getContainer(), _attachment.getParent(), _attachment.getName());
     }
 
     @Override
@@ -87,6 +88,12 @@ public class DatabaseAttachmentFile implements AttachmentFile
     }
 
     @Override
+    public boolean isReopenable()
+    {
+        return true;
+    }
+
+    @Override
     public String getFilename()
     {
         return _attachment.getName();
@@ -101,7 +108,7 @@ public class DatabaseAttachmentFile implements AttachmentFile
 
         try
         {
-            _rs = new SqlSelector(core.getSchema(), SQLFragment.unsafe("SELECT Document FROM ").append(core.getTableInfoDocuments()).unsafeAppend(" WHERE Parent = ? AND DocumentName = ?", _attachment.getParent(), _attachment.getName())).getResultSet(false);
+            _rs = new SqlSelector(CoreSchema.getInstance().getSchema(), appendFromWhere(SQLFragment.unsafe("SELECT a.Document"))).getResultSet(false);
 
             if (!_rs.next())
                 throw new FileNotFoundException("Attachment could not be retrieved from database: " + _attachment.getName());

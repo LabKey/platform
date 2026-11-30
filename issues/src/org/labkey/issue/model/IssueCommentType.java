@@ -41,13 +41,17 @@ public class IssueCommentType implements AttachmentParentType
     }
 
     @Override
-    public @NotNull SQLFragment getSelectEntityIdAndDescriptionSql()
+    public @NotNull SQLFragment getSelectEntityIdContainerAndDescriptionSql()
     {
         TableInfo table = IssuesSchema.getInstance().getTableInfoComments();
 
-        return SQLFragment.unsafe("SELECT EntityId, ")
-            .append(table.getSqlDialect().concatenate(SQLFragment.unsafe("'Issue #'"), SQLFragment.unsafe("CAST(IssueId AS VARCHAR)")))
+        // Comments have no Container column; their attachment parent uses the issue's container
+        return SQLFragment.unsafe("SELECT comments.EntityId, issues.Container, ")
+            .append(table.getSqlDialect().concatenate(SQLFragment.unsafe("'Issue #'"), SQLFragment.unsafe("CAST(comments.IssueId AS VARCHAR)")))
             .unsafeAppend(" AS Description FROM ")
-            .append(table, "comments");
+            .append(table, "comments")
+            .unsafeAppend(" INNER JOIN ")
+            .append(IssuesSchema.getInstance().getTableInfoIssues(), "issues")
+            .unsafeAppend(" ON issues.IssueId = comments.IssueId");
     }
 }
