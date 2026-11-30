@@ -55,6 +55,10 @@ import org.fhcrc.cpas.exp.xml.SimpleValueCollectionType;
 import org.fhcrc.cpas.exp.xml.SimpleValueType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.AfterClass;
+import org.junit.Assert;
+import org.junit.BeforeClass;
+import org.junit.Test;
 import org.labkey.api.admin.FolderImportContext;
 import org.labkey.api.assay.AssayProvider;
 import org.labkey.api.assay.AssayService;
@@ -111,12 +115,16 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
+import org.labkey.api.security.User;
 import org.labkey.api.study.SpecimenService;
 import org.labkey.api.study.publish.StudyPublishService;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.TestContext;
+import org.labkey.api.util.XmlBeansUtil;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.experiment.api.AliasInsertHelper;
 import org.labkey.experiment.api.Data;
@@ -148,6 +156,7 @@ import org.labkey.experiment.pipeline.MoveRunsPipelineJob;
 import org.labkey.experiment.xar.AbstractXarImporter;
 import org.labkey.experiment.xar.AutoFileLSIDReplacer;
 import org.labkey.experiment.xar.XarExpander;
+import org.labkey.vfs.FileLike;
 
 import javax.xml.namespace.QName;
 import java.io.File;
@@ -227,7 +236,7 @@ public class XarReader extends AbstractXarImporter
     public XarReader(XarSource source, PipelineJob job, FolderImportContext ctx)
     {
         super(source, job);
-        _fileRootPath = getContainerFileRootPath(job.getContainer());
+        _fileRootPath = getContainerFileRootPath(getContainer());
         _folderImportContext = ctx;
     }
 
@@ -2625,6 +2634,175 @@ public class XarReader extends AbstractXarImporter
         public ExpRun getRun()
         {
             return _run;
+        }
+    }
+
+    public static class TestCase extends Assert
+    {
+        private static final String PROTOCOL_NAME = "XarReaderTestRunProtocol";
+
+        private static Container getParent()
+        {
+            return ContainerManager.getChild(JunitUtil.getTestContainer(), TestCase.class.getName());
+        }
+
+        @BeforeClass
+        public static void setUp()
+        {
+            cleanUp();
+            ContainerManager.createContainer(JunitUtil.getTestContainer(), TestCase.class.getName(), TestContext.get().getUser());
+        }
+
+        @AfterClass
+        public static void cleanUp()
+        {
+            Container parent = getParent();
+            if (parent != null)
+                ContainerManager.deleteAll(parent, TestContext.get().getUser());
+        }
+
+        private record Case(String name, boolean seedWithRun, boolean expectReplaced) {}
+
+        // Re-importing an action set replaces its parent protocol only when no run uses it
+        @Test
+        public void testReimportReplacesOnlyUnusedProtocols() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            for (Case tc : List.of(new Case("unused", false, true), new Case("usedByRun", true, false)))
+            {
+                Container c = ContainerManager.createContainer(getParent(), tc.name(), user);
+                importXar(c, xar(tc.seedWithRun()));
+                long before = getProtocol(c).getRowId();
+
+                importXar(c, xar(false));
+
+                assertEquals(tc.name(), tc.expectReplaced(), before != getProtocol(c).getRowId());
+                assertEquals(tc.name(), tc.seedWithRun() ? 1 : 0, ExperimentService.get().getExpRuns(c, null, null).size());
+            }
+        }
+
+        private static ExpProtocol getProtocol(Container c)
+        {
+            return ExperimentService.get().getExpProtocols(c).stream()
+                    .filter(p -> PROTOCOL_NAME.equals(p.getName()))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("No " + PROTOCOL_NAME + " in " + c.getPath()));
+        }
+
+        private static void importXar(Container c, String xml) throws ExperimentException
+        {
+            XarSource source = new XarSource(TestCase.class.getName(), c, TestContext.get().getUser(), null)
+            {
+                @Override
+                public ExperimentArchiveDocument getDocument() throws XmlException
+                {
+                    return ExperimentArchiveDocument.Factory.parse(xml, XmlBeansUtil.getDefaultParseOptions());
+                }
+
+                @Override
+                public Path getRootPath()
+                {
+                    return Objects.requireNonNull(PipelineService.get().findPipelineRoot(c)).getRootFileLike().toNioPathForRead();
+                }
+
+                @Override
+                public boolean shouldIgnoreDataFiles()
+                {
+                    return true;
+                }
+
+                @Override
+                protected String canonicalizeDataFileURL(String dataFileURL)
+                {
+                    return dataFileURL;
+                }
+
+                @Override
+                public FileLike getLogFilePath()
+                {
+                    throw new UnsupportedOperationException();
+                }
+            };
+            new XarReader(source, null).parseAndLoad();
+        }
+
+        private static String xar(boolean withRun)
+        {
+            String run = !withRun ? "" : """
+                <exp:StartingInputDefinitions>
+                    <exp:Material rdf:about="${FolderLSIDBase}:XarReaderTestInput">
+                        <exp:Name>XarReaderTestInput</exp:Name>
+                    </exp:Material>
+                </exp:StartingInputDefinitions>
+                <exp:ExperimentRuns>
+                    <exp:ExperimentRun rdf:about="${FolderLSIDBase}:XarReaderTestRun">
+                        <exp:Name>XarReaderTestRun</exp:Name>
+                        <exp:ProtocolLSID>${FolderLSIDBase}:XarReaderTestRunProtocol</exp:ProtocolLSID>
+                        <exp:ExperimentLog>
+                            <exp:ExperimentLogEntry ActionSequenceRef="1"/>
+                            <exp:ExperimentLogEntry ActionSequenceRef="10"/>
+                            <exp:ExperimentLogEntry ActionSequenceRef="20"/>
+                        </exp:ExperimentLog>
+                        <exp:ProtocolApplications/>
+                    </exp:ExperimentRun>
+                </exp:ExperimentRuns>
+                """;
+            return """
+                <exp:ExperimentArchive xmlns:exp="http://cpas.fhcrc.org/exp/xml" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+                    <exp:ProtocolDefinitions>
+                        <exp:Protocol rdf:about="${FolderLSIDBase}:XarReaderTestRunProtocol">
+                            <exp:Name>XarReaderTestRunProtocol</exp:Name>
+                            <exp:ApplicationType>ExperimentRun</exp:ApplicationType>
+                            <exp:MaxInputMaterialPerInstance xsi:nil="true"/>
+                            <exp:MaxInputDataPerInstance xsi:nil="true"/>
+                            <exp:OutputMaterialPerInstance xsi:nil="true"/>
+                            <exp:OutputDataPerInstance xsi:nil="true"/>
+                            <exp:ParameterDeclarations>
+                                <exp:SimpleVal Name="ApplicationLSIDTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationLSID" ValueType="String">${RunLSIDBase}:DoRun</exp:SimpleVal>
+                                <exp:SimpleVal Name="ApplicationNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationName" ValueType="String">Run</exp:SimpleVal>
+                            </exp:ParameterDeclarations>
+                        </exp:Protocol>
+                        <exp:Protocol rdf:about="${FolderLSIDBase}:XarReaderTestStep">
+                            <exp:Name>XarReaderTestStep</exp:Name>
+                            <exp:ApplicationType>ProtocolApplication</exp:ApplicationType>
+                            <exp:MaxInputMaterialPerInstance>1</exp:MaxInputMaterialPerInstance>
+                            <exp:MaxInputDataPerInstance>0</exp:MaxInputDataPerInstance>
+                            <exp:OutputMaterialPerInstance>1</exp:OutputMaterialPerInstance>
+                            <exp:OutputDataPerInstance>0</exp:OutputDataPerInstance>
+                            <exp:ParameterDeclarations>
+                                <exp:SimpleVal Name="ApplicationLSIDTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationLSID" ValueType="String">${RunLSIDBase}:DoStep</exp:SimpleVal>
+                                <exp:SimpleVal Name="ApplicationNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationName" ValueType="String">Step</exp:SimpleVal>
+                                <exp:SimpleVal Name="OutputMaterialLSIDTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.OutputMaterialLSID" ValueType="String">${RunLSIDBase}:StepOutput</exp:SimpleVal>
+                                <exp:SimpleVal Name="OutputMaterialNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.OutputMaterialName" ValueType="String">Step output</exp:SimpleVal>
+                            </exp:ParameterDeclarations>
+                        </exp:Protocol>
+                        <exp:Protocol rdf:about="${FolderLSIDBase}:XarReaderTestOutput">
+                            <exp:Name>XarReaderTestOutput</exp:Name>
+                            <exp:ApplicationType>ExperimentRunOutput</exp:ApplicationType>
+                            <exp:MaxInputMaterialPerInstance xsi:nil="true"/>
+                            <exp:MaxInputDataPerInstance xsi:nil="true"/>
+                            <exp:OutputMaterialPerInstance>0</exp:OutputMaterialPerInstance>
+                            <exp:OutputDataPerInstance>0</exp:OutputDataPerInstance>
+                            <exp:ParameterDeclarations>
+                                <exp:SimpleVal Name="ApplicationLSIDTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationLSID" ValueType="String">${RunLSIDBase}:DoOutput</exp:SimpleVal>
+                                <exp:SimpleVal Name="ApplicationNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationName" ValueType="String">Output</exp:SimpleVal>
+                            </exp:ParameterDeclarations>
+                        </exp:Protocol>
+                    </exp:ProtocolDefinitions>
+                    <exp:ProtocolActionDefinitions>
+                        <exp:ProtocolActionSet ParentProtocolLSID="${FolderLSIDBase}:XarReaderTestRunProtocol">
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:XarReaderTestRunProtocol" ActionSequence="1">
+                                <exp:PredecessorAction ActionSequenceRef="1"/>
+                            </exp:ProtocolAction>
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:XarReaderTestStep" ActionSequence="10">
+                                <exp:PredecessorAction ActionSequenceRef="1"/>
+                            </exp:ProtocolAction>
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:XarReaderTestOutput" ActionSequence="20">
+                                <exp:PredecessorAction ActionSequenceRef="10"/>
+                            </exp:ProtocolAction>
+                        </exp:ProtocolActionSet>
+                    </exp:ProtocolActionDefinitions>
+                """ + run + "</exp:ExperimentArchive>";
         }
     }
 }
