@@ -228,12 +228,12 @@ public class XarReader extends AbstractXarImporter
     private final List<String> _processedRunsLSIDs = new ArrayList<>();
     private AuditBehaviorType _auditBehaviorType = null;
 
-    public XarReader(XarSource source, PipelineJob job)
+    public XarReader(XarSource source, @Nullable PipelineJob job)
     {
         this(source, job, null);
     }
 
-    public XarReader(XarSource source, PipelineJob job, FolderImportContext ctx)
+    public XarReader(XarSource source, @Nullable PipelineJob job, FolderImportContext ctx)
     {
         super(source, job);
         _fileRootPath = getContainerFileRootPath(getContainer());
@@ -928,7 +928,7 @@ public class XarReader extends AbstractXarImporter
             if (existingProtocol != null)
             {
                 // First make sure it isn't in use by some run that's not part of this file
-                if (!new TableSelector(ExperimentServiceImpl.get().getTinfoProtocolApplication(), new SimpleFilter(FieldKey.fromParts("ProtocolLSID"), protocolLSID), null).exists() &&
+                if (!ExperimentService.get().hasProtocolApplications(protocolLSID) &&
                     ExperimentService.get().getExpRunsForProtocolIds(false, existingProtocol.getRowId()).isEmpty())
                 {
                     getLog().debug("Deleting existing action set with parent protocol LSID '{}' so that the protocol specified in the file can be uploaded", protocolLSID);
@@ -2640,6 +2640,7 @@ public class XarReader extends AbstractXarImporter
     public static class TestCase extends Assert
     {
         private static final String PROTOCOL_NAME = "XarReaderTestRunProtocol";
+        private static final String STEP_NAME = "XarReaderTestStep";
 
         private static Container getParent()
         {
@@ -2663,7 +2664,7 @@ public class XarReader extends AbstractXarImporter
 
         private record Case(String name, boolean seedWithRun, boolean expectReplaced) {}
 
-        // Re-importing an action set replaces its parent protocol only when no run uses it
+        // Re-importing action sets replaces a parent protocol only when nothing uses it: a run (run protocol) or a protocol application (step)
         @Test
         public void testReimportReplacesOnlyUnusedProtocols() throws Exception
         {
@@ -2672,21 +2673,23 @@ public class XarReader extends AbstractXarImporter
             {
                 Container c = ContainerManager.createContainer(getParent(), tc.name(), user);
                 importXar(c, xar(tc.seedWithRun()));
-                long before = getProtocol(c).getRowId();
+                long runProtocolBefore = getProtocol(c, PROTOCOL_NAME).getRowId();
+                long stepBefore = getProtocol(c, STEP_NAME).getRowId();
 
                 importXar(c, xar(false));
 
-                assertEquals(tc.name(), tc.expectReplaced(), before != getProtocol(c).getRowId());
+                assertEquals(tc.name(), tc.expectReplaced(), runProtocolBefore != getProtocol(c, PROTOCOL_NAME).getRowId());
+                assertEquals(tc.name() + " step", tc.expectReplaced(), stepBefore != getProtocol(c, STEP_NAME).getRowId());
                 assertEquals(tc.name(), tc.seedWithRun() ? 1 : 0, ExperimentService.get().getExpRuns(c, null, null).size());
             }
         }
 
-        private static ExpProtocol getProtocol(Container c)
+        private static ExpProtocol getProtocol(Container c, String name)
         {
             return ExperimentService.get().getExpProtocols(c).stream()
-                    .filter(p -> PROTOCOL_NAME.equals(p.getName()))
+                    .filter(p -> name.equals(p.getName()))
                     .findFirst()
-                    .orElseThrow(() -> new AssertionError("No " + PROTOCOL_NAME + " in " + c.getPath()));
+                    .orElseThrow(() -> new AssertionError("No " + name + " in " + c.getPath()));
         }
 
         private static void importXar(Container c, String xml) throws ExperimentException
@@ -2737,7 +2740,7 @@ public class XarReader extends AbstractXarImporter
                 <exp:ExperimentRuns>
                     <exp:ExperimentRun rdf:about="${FolderLSIDBase}:XarReaderTestRun">
                         <exp:Name>XarReaderTestRun</exp:Name>
-                        <exp:ProtocolLSID>${FolderLSIDBase}:XarReaderTestRunProtocol</exp:ProtocolLSID>
+                        <exp:ProtocolLSID>${FolderLSIDBase}:%1$s</exp:ProtocolLSID>
                         <exp:ExperimentLog>
                             <exp:ExperimentLogEntry ActionSequenceRef="1"/>
                             <exp:ExperimentLogEntry ActionSequenceRef="10"/>
@@ -2746,12 +2749,12 @@ public class XarReader extends AbstractXarImporter
                         <exp:ProtocolApplications/>
                     </exp:ExperimentRun>
                 </exp:ExperimentRuns>
-                """;
+                """.formatted(PROTOCOL_NAME);
             return """
                 <exp:ExperimentArchive xmlns:exp="http://cpas.fhcrc.org/exp/xml" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
                     <exp:ProtocolDefinitions>
-                        <exp:Protocol rdf:about="${FolderLSIDBase}:XarReaderTestRunProtocol">
-                            <exp:Name>XarReaderTestRunProtocol</exp:Name>
+                        <exp:Protocol rdf:about="${FolderLSIDBase}:%1$s">
+                            <exp:Name>%1$s</exp:Name>
                             <exp:ApplicationType>ExperimentRun</exp:ApplicationType>
                             <exp:MaxInputMaterialPerInstance xsi:nil="true"/>
                             <exp:MaxInputDataPerInstance xsi:nil="true"/>
@@ -2762,8 +2765,8 @@ public class XarReader extends AbstractXarImporter
                                 <exp:SimpleVal Name="ApplicationNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationName" ValueType="String">Run</exp:SimpleVal>
                             </exp:ParameterDeclarations>
                         </exp:Protocol>
-                        <exp:Protocol rdf:about="${FolderLSIDBase}:XarReaderTestStep">
-                            <exp:Name>XarReaderTestStep</exp:Name>
+                        <exp:Protocol rdf:about="${FolderLSIDBase}:%2$s">
+                            <exp:Name>%2$s</exp:Name>
                             <exp:ApplicationType>ProtocolApplication</exp:ApplicationType>
                             <exp:MaxInputMaterialPerInstance>1</exp:MaxInputMaterialPerInstance>
                             <exp:MaxInputDataPerInstance>0</exp:MaxInputDataPerInstance>
@@ -2790,19 +2793,24 @@ public class XarReader extends AbstractXarImporter
                         </exp:Protocol>
                     </exp:ProtocolDefinitions>
                     <exp:ProtocolActionDefinitions>
-                        <exp:ProtocolActionSet ParentProtocolLSID="${FolderLSIDBase}:XarReaderTestRunProtocol">
-                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:XarReaderTestRunProtocol" ActionSequence="1">
+                        <exp:ProtocolActionSet ParentProtocolLSID="${FolderLSIDBase}:%1$s">
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:%1$s" ActionSequence="1">
                                 <exp:PredecessorAction ActionSequenceRef="1"/>
                             </exp:ProtocolAction>
-                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:XarReaderTestStep" ActionSequence="10">
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:%2$s" ActionSequence="10">
                                 <exp:PredecessorAction ActionSequenceRef="1"/>
                             </exp:ProtocolAction>
                             <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:XarReaderTestOutput" ActionSequence="20">
                                 <exp:PredecessorAction ActionSequenceRef="10"/>
                             </exp:ProtocolAction>
                         </exp:ProtocolActionSet>
+                        <exp:ProtocolActionSet ParentProtocolLSID="${FolderLSIDBase}:%2$s">
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:%2$s" ActionSequence="1">
+                                <exp:PredecessorAction ActionSequenceRef="1"/>
+                            </exp:ProtocolAction>
+                        </exp:ProtocolActionSet>
                     </exp:ProtocolActionDefinitions>
-                """ + run + "</exp:ExperimentArchive>";
+                """.formatted(PROTOCOL_NAME, STEP_NAME) + run + "</exp:ExperimentArchive>";
         }
     }
 }
