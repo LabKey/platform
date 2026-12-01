@@ -1153,6 +1153,7 @@ public class ExperimentModule extends SpringModule
             StorageNameGenerator.TestCase.class,
             StorageProvisionerImpl.TestCase.class,
             UniqueValueCounterTestCase.class,
+            XarReader.TestCase.class,
             XarTestPipelineJob.TestCase.class
         );
     }
