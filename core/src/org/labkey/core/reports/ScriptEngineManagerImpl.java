@@ -80,6 +80,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -409,8 +410,12 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
     // As on the admin page, the last engine of a language can be deleted even when it is the site default
     public boolean isProtectedSiteDefault(@NotNull ExternalScriptEngineDefinition def)
     {
-        return Arrays.stream(EngineContext.values()).anyMatch(context -> isSiteDefault(def, context))
-                && getEngineDefinitions().stream().anyMatch(other -> other.isExternal() && !Objects.equals(other.getRowId(), def.getRowId()) && isSameLanguage(other, def));
+        return Arrays.stream(EngineContext.values()).anyMatch(context -> isSiteDefault(def, context)) && hasOtherEngineOfLanguage(def);
+    }
+
+    public boolean hasOtherEngineOfLanguage(@NotNull ExternalScriptEngineDefinition def)
+    {
+        return getEngineDefinitions().stream().anyMatch(other -> other.isExternal() && !Objects.equals(other.getRowId(), def.getRowId()) && isSameLanguage(other, def));
     }
 
     public static boolean supportsContext(@NotNull ExternalScriptEngineDefinition def, @NotNull EngineContext context)
@@ -419,17 +424,13 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         return provider != null && provider.supportsContext(def, context);
     }
 
-    // Until the admin UI has a checkbox per context, one choice sets the site default for every context the engine supports
-    private void setSiteDefault(@NotNull ExternalScriptEngineDefinition def, boolean isDefault)
+    private void setSiteDefaults(@NotNull ExternalScriptEngineDefinition def, @NotNull Set<EngineContext> contexts)
     {
         Container root = ContainerManager.getRoot();
         for (EngineContext context : EngineContext.values())
         {
-            if (isDefault)
-            {
-                if (supportsContext(def, context))
-                    setEngineScope(root, def, context);
-            }
+            if (contexts.contains(context))
+                setEngineScope(root, def, context);
             else if (isSiteDefault(def, context))
                 removeEngineScope(root, def, context);
         }
@@ -620,8 +621,8 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                 else
                     Table.insert(user, CoreSchema.getInstance().getTableInfoReportEngines(), def);
 
-                if (def instanceof ExternalScriptEngineDefinitionImpl impl && impl.getDefaultInput() != null)
-                    setSiteDefault(def, impl.getDefaultInput());
+                if (def instanceof ExternalScriptEngineDefinitionImpl impl && impl.getDefaultContextsInput() != null)
+                    setSiteDefaults(def, impl.getDefaultContextsInput());
 
                 tx.commit();
             }
@@ -1066,12 +1067,12 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
             {
                 ExternalScriptEngineDefinitionImpl a = testDefinition("Site Default Test A", ExternalScriptEngineDefinition.Type.External, "sdtest");
                 a.setEnabled(true);
-                a.setDefault(true);
+                a.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
                 defs.add(mgr.saveDefinition(user, a));
 
                 ExternalScriptEngineDefinitionImpl b = testDefinition("Site Default Test B", ExternalScriptEngineDefinition.Type.External, "sdtest");
                 b.setEnabled(true);
-                b.setDefault(true);
+                b.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
                 defs.add(mgr.saveDefinition(user, b));
 
                 for (EngineContext context : EngineContext.values())
@@ -1085,17 +1086,57 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
 
                 ExternalScriptEngineDefinitionImpl last = testDefinition("Site Default Test Last", ExternalScriptEngineDefinition.Type.External, "sdlast");
                 last.setEnabled(true);
-                last.setDefault(true);
+                last.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
                 defs.add(mgr.saveDefinition(user, last));
                 assertFalse("The only engine of a language can be deleted", mgr.isProtectedSiteDefault(last));
 
-                b.setDefault(false);
+                b.setDefaultContextsInput(EnumSet.noneOf(EngineContext.class));
                 mgr.saveDefinition(user, b);
                 for (EngineContext context : EngineContext.values())
                 {
                     assertFalse(isSiteDefault(b, context));
                     assertNotNull(mgr.getEngine(c, "sdtest", context));
                 }
+            }
+            finally
+            {
+                defs.forEach(def -> mgr.deleteDefinition(user, def));
+            }
+        }
+
+        @Test
+        public void testSiteDefaultChosenPerContext()
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            User user = User.getSearchUser();
+            List<ExternalScriptEngineDefinition> defs = new ArrayList<>();
+            try
+            {
+                ExternalScriptEngineDefinitionImpl a = testDefinition("Context Default Test A", ExternalScriptEngineDefinition.Type.External, "cdtest");
+                a.setEnabled(true);
+                a.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
+                defs.add(mgr.saveDefinition(user, a));
+
+                ExternalScriptEngineDefinitionImpl b = testDefinition("Context Default Test B", ExternalScriptEngineDefinition.Type.External, "cdtest");
+                b.setEnabled(true);
+                b.setDefaultContextsInput(EnumSet.of(EngineContext.transform));
+                defs.add(mgr.saveDefinition(user, b));
+
+                assertTrue(isSiteDefault(a, EngineContext.report));
+                assertTrue(isSiteDefault(a, EngineContext.pipeline));
+                assertFalse("B took over transform", isSiteDefault(a, EngineContext.transform));
+                assertTrue(isSiteDefault(b, EngineContext.transform));
+                assertFalse(isSiteDefault(b, EngineContext.report));
+
+                b.setDefaultContextsInput(EnumSet.noneOf(EngineContext.class));
+                mgr.saveDefinition(user, b);
+                assertFalse(isSiteDefault(b, EngineContext.transform));
+                assertTrue(isSiteDefault(a, EngineContext.report));
+
+                ExternalScriptEngineDefinitionImpl unchanged = (ExternalScriptEngineDefinitionImpl) mgr.getEngineDefinition(a.getRowId(), ExternalScriptEngineDefinition.Type.External);
+                mgr.saveDefinition(user, Objects.requireNonNull(unchanged));
+                assertTrue("A save without a choice leaves the defaults alone", isSiteDefault(a, EngineContext.report));
+                assertTrue(isSiteDefault(a, EngineContext.pipeline));
             }
             finally
             {
@@ -1114,7 +1155,7 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
             {
                 ExternalScriptEngineDefinitionImpl site = testDefinition("Context Resolution Site", ExternalScriptEngineDefinition.Type.External, "sdtest");
                 site.setEnabled(true);
-                site.setDefault(true);
+                site.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
                 defs.add(mgr.saveDefinition(user, site));
 
                 ExternalScriptEngineDefinitionImpl folder = testDefinition("Context Resolution Folder", ExternalScriptEngineDefinition.Type.External, "sdtest");

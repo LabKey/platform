@@ -2268,9 +2268,12 @@ public class CoreController extends SpringActionController
                     record.put("outputFileName", def.getOutputFileName());
                     record.put("pandocEnabled", String.valueOf(def.isPandocEnabled()));
                     record.put("sandboxed", String.valueOf(def.isSandboxed()));
-                    record.put("default", String.valueOf(def.isDefault()));
                     record.put("defaultContexts", Arrays.stream(LabKeyScriptEngineManager.EngineContext.values())
                             .filter(context -> ScriptEngineManagerImpl.isSiteDefault(def, context))
+                            .map(Enum::name)
+                            .toList());
+                    record.put("supportedContexts", Arrays.stream(LabKeyScriptEngineManager.EngineContext.values())
+                            .filter(context -> ScriptEngineManagerImpl.supportsContext(def, context))
                             .map(Enum::name)
                             .toList());
 
@@ -2334,6 +2337,9 @@ public class CoreController extends SpringActionController
                 {
                     errors.rejectValue("Name", ERROR_MSG, "Unable to save duplicate engine name: " + def.getName());
                 }
+
+                if (provider != null && def.getDefaultContextsInput() != null)
+                    validateSiteDefaults(def, def.getDefaultContextsInput(), errors);
             }
             else if (ScriptEngineManagerImpl.isRhino(def) && StringUtils.isNotBlank(def.getLanguageVersion()) && RhinoLanguageVersion.fromVersion(def.getLanguageVersion()) == null)
             {
@@ -2348,13 +2354,35 @@ public class CoreController extends SpringActionController
             if (def.isExternal())
                 Objects.requireNonNull(ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind())).beforeSave(def, getUser());
 
-            // An unchecked Site Default checkbox isn't posted
-            if (def.getDefaultInput() == null)
-                def.setDefault(false);
-
-            // Saving a site default replaces the language's previous default in every context
+            // Saving a site default replaces the language's previous default in that context
             svc.saveDefinition(getUser(), def);
             return new ApiSimpleResponse("success", true);
+        }
+
+        private static void validateSiteDefaults(ExternalScriptEngineDefinitionImpl def, Set<LabKeyScriptEngineManager.EngineContext> contexts, Errors errors)
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            if (!contexts.isEmpty() && !def.isEnabled())
+                errors.reject(ERROR_MSG, "A site default engine must be enabled.");
+
+            for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
+            {
+                boolean current = def.getRowId() != null && ScriptEngineManagerImpl.isSiteDefault(def, context);
+                if (contexts.contains(context) && !current && !ScriptEngineManagerImpl.supportsContext(def, context))
+                    errors.reject(ERROR_MSG, "'" + def.getName() + "' can't be the site default for " + contextLabel(context) + ".");
+                else if (!contexts.contains(context) && current && mgr.hasOtherEngineOfLanguage(def))
+                    errors.reject(ERROR_MSG, "'" + def.getName() + "' is the site default for " + contextLabel(context) + ". Make another engine the site default first.");
+            }
+        }
+
+        private static String contextLabel(LabKeyScriptEngineManager.EngineContext context)
+        {
+            return switch (context)
+            {
+                case report -> "reports";
+                case transform -> "transform scripts";
+                case pipeline -> "pipelines";
+            };
         }
     }
 

@@ -4779,6 +4779,7 @@ public class AdminController extends SpringActionController
     public static class RConfigForm
     {
         private Integer _reportEngine;
+        private Integer _transformEngine;
         private Integer _pipelineEngine;
         private boolean _overrideDefault;
 
@@ -4792,6 +4793,16 @@ public class AdminController extends SpringActionController
             _reportEngine = reportEngine;
         }
 
+        public Integer getTransformEngine()
+        {
+            return _transformEngine;
+        }
+
+        public void setTransformEngine(Integer transformEngine)
+        {
+            _transformEngine = transformEngine;
+        }
+
         public Integer getPipelineEngine()
         {
             return _pipelineEngine;
@@ -4800,6 +4811,26 @@ public class AdminController extends SpringActionController
         public void setPipelineEngine(Integer pipelineEngine)
         {
             _pipelineEngine = pipelineEngine;
+        }
+
+        public @Nullable Integer getEngine(LabKeyScriptEngineManager.EngineContext context)
+        {
+            return switch (context)
+            {
+                case report -> _reportEngine;
+                case transform -> _transformEngine;
+                case pipeline -> _pipelineEngine;
+            };
+        }
+
+        public static String contextLabel(LabKeyScriptEngineManager.EngineContext context)
+        {
+            return switch (context)
+            {
+                case report -> "reports";
+                case transform -> "transform scripts";
+                case pipeline -> "pipelines";
+            };
         }
 
         public boolean getOverrideDefault()
@@ -4827,28 +4858,28 @@ public class AdminController extends SpringActionController
         {
             if (form.getOverrideDefault())
             {
-                if (form.getReportEngine() == null)
-                    errors.reject(ERROR_MSG, "Please select a valid report engine configuration");
-                if (form.getPipelineEngine() == null)
-                    errors.reject(ERROR_MSG, "Please select a valid pipeline engine configuration");
-
                 LabKeyScriptEngineManager mgr = LabKeyScriptEngineManager.get();
-                rejectUnsupportedContext(mgr, form.getReportEngine(), LabKeyScriptEngineManager.EngineContext.report, errors);
-                rejectUnsupportedContext(mgr, form.getPipelineEngine(), LabKeyScriptEngineManager.EngineContext.pipeline, errors);
-                rejectUnsupportedContext(mgr, form.getPipelineEngine(), LabKeyScriptEngineManager.EngineContext.transform, errors);
+                for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
+                {
+                    Integer rowId = form.getEngine(context);
+                    if (rowId == null)
+                        errors.reject(ERROR_MSG, "Please select an engine configuration for " + RConfigForm.contextLabel(context));
+                    else
+                        rejectUnsupportedContext(mgr, rowId, context, errors);
+                }
             }
         }
 
         // Only a changed mapping is checked, so a folder mapped before the rule can still be saved
-        private void rejectUnsupportedContext(LabKeyScriptEngineManager mgr, @Nullable Integer rowId, LabKeyScriptEngineManager.EngineContext context, Errors errors)
+        private void rejectUnsupportedContext(LabKeyScriptEngineManager mgr, @NotNull Integer rowId, LabKeyScriptEngineManager.EngineContext context, Errors errors)
         {
-            ExternalScriptEngineDefinition def = rowId != null ? mgr.getEngineDefinition(rowId, ExternalScriptEngineDefinition.Type.R) : null;
+            ExternalScriptEngineDefinition def = mgr.getEngineDefinition(rowId, ExternalScriptEngineDefinition.Type.R);
             if (def == null || ScriptEngineManagerImpl.supportsContext(def, context))
                 return;
 
             ExternalScriptEngineDefinition current = mgr.getScopedEngine(getContainer(), "r", context, false);
             if (current == null || !rowId.equals(current.getRowId()))
-                errors.reject(ERROR_MSG, "The engine '" + def.getName() + "' can't run " + (context == LabKeyScriptEngineManager.EngineContext.transform ? "transform scripts" : "pipeline jobs") + " because its file exchange copies files");
+                errors.reject(ERROR_MSG, "The engine '" + def.getName() + "' can't run " + RConfigForm.contextLabel(context) + " because its file exchange copies files");
         }
 
         @Override
@@ -4865,33 +4896,20 @@ public class AdminController extends SpringActionController
             {
                 try (DbScope.Transaction transaction = CoreSchema.getInstance().getSchema().getScope().ensureTransaction())
                 {
-                    if (rConfigForm.getOverrideDefault())
+                    for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
                     {
-                        ExternalScriptEngineDefinition reportEngine = mgr.getEngineDefinition(rConfigForm.getReportEngine(), ExternalScriptEngineDefinition.Type.R);
-                        ExternalScriptEngineDefinition pipelineEngine = mgr.getEngineDefinition(rConfigForm.getPipelineEngine(), ExternalScriptEngineDefinition.Type.R);
-
-                        if (reportEngine != null)
-                            mgr.setEngineScope(getContainer(), reportEngine, LabKeyScriptEngineManager.EngineContext.report);
-                        // Until the folder page has its own transform select, its pipeline select sets both
-                        if (pipelineEngine != null)
+                        if (rConfigForm.getOverrideDefault())
                         {
-                            mgr.setEngineScope(getContainer(), pipelineEngine, LabKeyScriptEngineManager.EngineContext.pipeline);
-                            mgr.setEngineScope(getContainer(), pipelineEngine, LabKeyScriptEngineManager.EngineContext.transform);
+                            ExternalScriptEngineDefinition engine = mgr.getEngineDefinition(rConfigForm.getEngine(context), ExternalScriptEngineDefinition.Type.R);
+                            if (engine != null)
+                                mgr.setEngineScope(getContainer(), engine, context);
                         }
-                    }
-                    else
-                    {
-                        // need to clear the current scope (if any)
-                        ExternalScriptEngineDefinition reportEngine = mgr.getScopedEngine(getContainer(), "r", LabKeyScriptEngineManager.EngineContext.report, false);
-                        ExternalScriptEngineDefinition pipelineEngine = mgr.getScopedEngine(getContainer(), "r", LabKeyScriptEngineManager.EngineContext.pipeline, false);
-                        ExternalScriptEngineDefinition transformEngine = mgr.getScopedEngine(getContainer(), "r", LabKeyScriptEngineManager.EngineContext.transform, false);
-
-                        if (reportEngine != null)
-                            mgr.removeEngineScope(getContainer(), reportEngine, LabKeyScriptEngineManager.EngineContext.report);
-                        if (pipelineEngine != null)
-                            mgr.removeEngineScope(getContainer(), pipelineEngine, LabKeyScriptEngineManager.EngineContext.pipeline);
-                        if (transformEngine != null)
-                            mgr.removeEngineScope(getContainer(), transformEngine, LabKeyScriptEngineManager.EngineContext.transform);
+                        else
+                        {
+                            ExternalScriptEngineDefinition engine = mgr.getScopedEngine(getContainer(), "r", context, false);
+                            if (engine != null)
+                                mgr.removeEngineScope(getContainer(), engine, context);
+                        }
                     }
                     transaction.commit();
                 }

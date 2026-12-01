@@ -16,10 +16,12 @@
 package org.labkey.core.reports;
 
 import org.apache.commons.codec.binary.Base64;
+import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Assert;
 import org.junit.Test;
@@ -43,6 +45,8 @@ import org.labkey.api.util.logging.LogHelper;
 import org.springframework.beans.MutablePropertyValues;
 
 import java.io.IOException;
+import java.util.EnumSet;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -86,7 +90,7 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
     private boolean _remote;
     private boolean _docker;
     private boolean _pandocEnabled;
-    private Boolean _default;
+    private Set<LabKeyScriptEngineManager.EngineContext> _defaultContextsInput;
     private boolean _sandboxed;
     private Integer _dockerImageRowId;
     private String _dockerImageConfig;
@@ -532,23 +536,15 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         _pandocEnabled = pandocEnabled;
     }
 
-    @Override
-    public boolean isDefault()
+    /** The contexts the admin page chose this engine as site default for, or null to leave the site defaults as they are. */
+    public @Nullable Set<LabKeyScriptEngineManager.EngineContext> getDefaultContextsInput()
     {
-        if (_default != null)
-            return _default;
-        return getRowId() != null && ScriptEngineManagerImpl.isSiteDefault(this, LabKeyScriptEngineManager.EngineContext.report);
+        return _defaultContextsInput;
     }
 
-    public void setDefault(boolean aDefault)
+    public void setDefaultContextsInput(@Nullable Set<LabKeyScriptEngineManager.EngineContext> contexts)
     {
-        _default = aDefault;
-    }
-
-    /** The site default choice bound from a save, or null to leave the site defaults as they are. */
-    public @Nullable Boolean getDefaultInput()
-    {
-        return _default;
+        _defaultContextsInput = contexts;
     }
 
     @Override
@@ -591,6 +587,18 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         // Handle pathMap
         if (json.opt("pathMap") != null)
             _pathMap = json.get("pathMap").toString();
+
+        JSONArray contexts = json.optJSONArray("defaultContexts");
+        if (contexts != null)
+        {
+            _defaultContextsInput = EnumSet.noneOf(LabKeyScriptEngineManager.EngineContext.class);
+            for (int i = 0; i < contexts.length(); i++)
+            {
+                LabKeyScriptEngineManager.EngineContext context = EnumUtils.getEnum(LabKeyScriptEngineManager.EngineContext.class, contexts.optString(i));
+                if (context != null)
+                    _defaultContextsInput.add(context);
+            }
+        }
     }
 
     @Override

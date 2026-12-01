@@ -52,9 +52,6 @@ public interface ExternalScriptEngineDefinition
     String getExeCommand();
     Type getType();
 
-    /** Whether this is the site default for reports; site defaults are root-container mappings per context. */
-    boolean isDefault();
-
     //
     // consider:  move these to RemoteScriptEngineDefinition?
     //

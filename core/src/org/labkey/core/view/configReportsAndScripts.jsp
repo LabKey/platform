@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 %>
-<%@ page import="org.labkey.api.premium.PremiumService" %>
 <%@ page import="org.labkey.api.reports.ExternalScriptEngineDefinition" %>
 <%@ page import="org.labkey.api.security.permissions.AdminOperationsPermission" %>
 <%@ page import="org.labkey.api.settings.AppProps" %>
@@ -31,7 +30,6 @@
     }
 %>
 <%
-    boolean isRemoteEnabled = PremiumService.get().isRemoteREnabled();
     boolean hasAdminOpsPerms = getContainer().hasPermission(getUser(), AdminOperationsPermission.class);
     boolean baseServerUrlSet = !AppProps.getInstance().getBaseServerUrl().contains("localhost");
 %>
@@ -85,6 +83,82 @@
             return Ext4.htmlEncode(label);
         };
 
+        var CONTEXTS = ['report', 'transform', 'pipeline'];
+        var CONTEXT_LABELS = {report: 'Reports', transform: 'Transform scripts', pipeline: 'Pipelines'};
+
+        var isSameLanguage = function(a, b) {
+            if (a.type !== b.type)
+                return false;
+            if (a.type !== 'External')
+                return true;
+            var extensions = (a.extensions || '').toLowerCase().split(',');
+            return (b.extensions || '').toLowerCase().split(',').some(function(ext) { return extensions.indexOf(ext) !== -1; });
+        };
+
+        var getOtherEngines = function(record) {
+            var others = [];
+            if (grid) {
+                grid.store.each(function(rec) {
+                    if (rec.data.external && rec.data.rowId !== record.rowId && isSameLanguage(rec.data, record))
+                        others.push(rec.data);
+                });
+            }
+            return others;
+        };
+
+        // another engine of the record's language that is the site default for the context
+        var getOtherSiteDefault = function(record, context) {
+            return getOtherEngines(record).filter(function(other) {
+                return (other.defaultContexts || []).indexOf(context) !== -1;
+            })[0];
+        };
+
+        var getSiteDefaultField = function(record) {
+            var checked = record.defaultContexts || [];
+            var current = record.rowId ? checked : [];
+            var supported = record.supportedContexts;
+            var protectedDefault = getOtherEngines(record).length > 0;
+            var items = [];
+
+            Ext4.each(CONTEXTS, function(context) {
+                var label = CONTEXT_LABELS[context];
+                var item = {
+                    boxLabel: label,
+                    name: 'defaultContext_' + context,
+                    id: 'editEngine_default_' + context,
+                    checked: checked.indexOf(context) !== -1
+                };
+                if (current.indexOf(context) !== -1 && protectedDefault) {
+                    item.readOnly = true;
+                    item.readOnlyCls = 'readonlyField';
+                    item.boxLabelAttrTpl = " data-qtitle='Site default' data-qtip='This engine is the site default for " + label.toLowerCase() + ". To change it, make another engine the site default.'";
+                }
+                else if (supported && supported.indexOf(context) === -1) {
+                    item.disabled = true;
+                    item.boxLabelAttrTpl = " data-qtitle='Not supported' data-qtip='This engine can&apos;t run " + label.toLowerCase() + ".'";
+                }
+                items.push(item);
+            });
+
+            return {
+                xtype: 'checkboxgroup',
+                fieldLabel: 'Site Default For',
+                id: 'editEngine_defaultContexts',
+                labelAttrTpl: " data-qtitle='Site default' data-qtip='Use this engine for its language wherever a folder doesn&apos;t choose its own engine'",
+                columns: 1,
+                vertical: true,
+                items: items
+            };
+        };
+
+        var renderDefaultContextsColumn = function(value) {
+            var labels = [];
+            Ext4.each(value || [], function(context) {
+                labels.push(Ext4.htmlEncode(CONTEXT_LABELS[context] || context));
+            });
+            return labels.join('<br>');
+        };
+
         var renderNameColumn = function(value, p, record) {
             var txt, data = record.data;
 
@@ -95,7 +169,7 @@
 
             if (data.extensions === R_EXTENSIONS)
             {
-                if (data.default)
+                if ((data.defaultContexts || []).length > 0)
                     txt = txt.concat('<i style="font-weight: bold">default : true</i><br>');
                 if (data.sandboxed)
                     txt = txt.concat('<i>sandboxed : true</i><br>');
@@ -109,8 +183,6 @@
         var getEngineSpecificItems = function(record) {
             var items = [];
             if (record.extensions === R_EXTENSIONS) {
-                var isCurrentDefault = record.default && record.rowId;
-
                 if (record.editor === 'docker') {
                     items = items.concat([{
                         name: 'pandocEnabled',
@@ -121,16 +193,6 @@
                 }
 
                 items.push({
-                    fieldLabel: 'Site Default',
-                    name: 'default',
-                    id: 'editEngine_default',
-                    labelAttrTpl: isCurrentDefault ? " data-qtitle='Default engine' data-qtip='This engine is set as site default. To change site default, select another engine to set as default.'"
-                            : " data-qtitle='Set as default' data-qtip='Specify the default R engine to use'",
-                    xtype: 'checkbox',
-                    checked: record.default,
-                    readOnly: isCurrentDefault,
-                    readOnlyCls: 'readonlyField'
-                },{
                     fieldLabel: 'Sandboxed',
                     name: 'sandboxed',
                     id: 'editEngine_sandboxed',
@@ -232,9 +294,9 @@
                 return false;
             }
 
-            if (record.default && countR > 1) {
-                // deletion of site default engine is not allowed, unless there is only one engine present
-                Ext4.Msg.show({title: 'Delete Engine Configuration', msg: 'The site default R engine cannot be deleted. Please choose another engine as the site default prior to deleting this configuration.', buttons: Ext4.Msg.OK, width: 400});
+            if ((record.defaultContexts || []).length > 0 && getOtherEngines(record).length > 0) {
+                // deletion of a site default engine is not allowed, unless it is the only engine of its language
+                Ext4.Msg.show({title: 'Delete Engine Configuration', msg: 'A site default engine cannot be deleted. Please choose another engine as the site default prior to deleting this configuration.', buttons: Ext4.Msg.OK, width: 400});
                 return false;
             }
 
@@ -364,6 +426,14 @@
                 allowBlank: false,
                 labelAttrTpl: " data-qtitle='File Extensions' data-qtip='The list of file extensions (separated by commas) that this engine is associated with'",
                 value: record.extensions
+            },{
+                xtype: 'displayfield',
+                fieldLabel: 'Runs On',
+                name: 'runsOn',
+                id: 'editEngine_runsOn',
+                htmlEncode: true,
+                hidden: !record.runsOn,
+                value: record.runsOn
             },{
                 fieldLabel: 'Machine Name',
                 name: 'machine',
@@ -526,6 +596,9 @@
             // engine specific fields
             fields = fields.concat(getEngineSpecificItems(record));
 
+            if (record.external && record.kind)
+                fields.push(getSiteDefaultField(record));
+
             // standard fields at the bottom of the form
             fields = fields.concat([{
                 fieldLabel: 'Enabled',
@@ -626,31 +699,37 @@
             }
 
             var values = form.getFieldValues();
+            delete values.runsOn;
 
-            // confirm site default R engine modification
-            if (values.extensions  === R_EXTENSIONS) {
-                var rowId = values.rowId ? parseInt(values.rowId) : -1;
-                if (values.default && !values.enabled) {
-                    Ext4.Msg.show({title: 'Engine Definition', msg: 'Site default engine must be enabled.', buttons: Ext4.Msg.OK, width: 200});
+            if (Ext4.getCmp('editEngine_defaultContexts')) {
+                var defaultContexts = CONTEXTS.filter(function(context) {
+                    delete values['defaultContext_' + context];
+                    return Ext4.getCmp('editEngine_default_' + context).getValue();
+                });
+                values.defaultContexts = defaultContexts;
+
+                if (defaultContexts.length > 0 && !values.enabled) {
+                    Ext4.Msg.show({title: 'Engine Definition', msg: 'Engine must be enabled to set defaults.', buttons: Ext4.Msg.OK, width: 200});
                     return false;
                 }
 
-                if (!values.default && (defaultR && (rowId === defaultR.rowId))) {
-                    Ext4.Msg.show({title: 'Engine Definition', msg: 'This engine is used as the site default. To change the site default, select another engine to use as the default.', buttons: Ext4.Msg.OK, width: 400});
-                    return false;
-                }
-
-                var confirmChange;
-                if (defaultR) {
-                    if (values.default && rowId !== defaultR.rowId) {
-                        confirmChange = "Are you sure you want to set '" + values.name + "' as the default site wide R engine? The current default is '" + defaultR.name + "'."
+                if (record.type === <%=q(ExternalScriptEngineDefinition.Type.R.name())%>) {
+                    var missing = CONTEXTS.filter(function(context) {
+                        return defaultContexts.indexOf(context) === -1 && !getOtherSiteDefault(record, context) && !Ext4.getCmp('editEngine_default_' + context).isDisabled();
+                    });
+                    if (missing.length > 0) {
+                        Ext4.Msg.show({title: 'Engine Definition', msg: 'Site default R engine missing for ' + missing.map(function(context) { return CONTEXT_LABELS[context].toLowerCase(); }).join(', ') + '. You must specify one R engine to be the site default.', buttons: Ext4.Msg.OK, width: 300});
+                        return false;
                     }
                 }
-                else if (!values.default) {
-                    Ext4.Msg.show({title: 'Engine Definition', msg: 'Site default R engine missing. You must specify one R engine to be the site default.', buttons: Ext4.Msg.OK, width: 300});
-                    return false;
-                }
-                if (confirmChange && !confirm(confirmChange))
+
+                var replaced = [];
+                Ext4.each(defaultContexts, function(context) {
+                    var other = getOtherSiteDefault(record, context);
+                    if (other)
+                        replaced.push(CONTEXT_LABELS[context].toLowerCase() + " (currently '" + other.name + "')");
+                });
+                if (replaced.length > 0 && !confirm("Are you sure you want to set '" + values.name + "' as the site default for " + replaced.join(', ') + "?"))
                     return;
             }
 
@@ -702,15 +781,12 @@
             if (jsonResp) {
                 var errorHTML = '';
                 if (jsonResp.errors) {
-                    for (let i = 0; i < jsonResp.errors.length; i++) {
-                        let error = jsonResp.errors[i];
-                        if (error.msg) {
-                            errorHTML += error.msg + '\n';
-                        }
-                    }
+                    errorHTML = jsonResp.errors.filter(function(error) { return error.msg; })
+                            .map(function(error) { return Ext4.htmlEncode(error.msg); })
+                            .join('<br>');
                 }
                 else if (jsonResp.exception) {
-                    errorHTML = jsonResp.exception;
+                    errorHTML = Ext4.htmlEncode(jsonResp.exception);
                 }
                 Ext4.Msg.alert('Error', errorHTML);
             }
@@ -737,7 +813,7 @@
                         countR = 0;
                         Ext4.each(records, function (rec) {
                             if (rec.data && rec.data.extensions === R_EXTENSIONS) {
-                                if (rec.data.default)
+                                if ((rec.data.defaultContexts || []).indexOf('report') !== -1)
                                     defaultR = rec.data;
                                 countR++;
                             }
@@ -762,7 +838,7 @@
                 autoScroll:false,
                 autoHeight:true,
                 enableHdMenu: false,
-                width:800,
+                width:850,
                 store: store,
                 listeners: {
                     itemdblclick: function(comp, record, item, index, e, eOpts) {
@@ -775,9 +851,8 @@
                     {header:'Language', dataIndex:'languageName'},
                     {header:'Language Version', dataIndex:'languageVersion', renderer:renderLanguageVersionColumn},
                     {header:'File Extensions', dataIndex:'extensions'},
-                    <% if (isRemoteEnabled) { %>
                     {header:'Remote', dataIndex:'remote'},
-                    <% } %>
+                    {header:'Site Default For', dataIndex:'defaultContexts', renderer:renderDefaultContextsColumn},
                     {header:'Application Location', dataIndex:'exePath', hidden:true},
                     {header:'Run Command', dataIndex:'exeCommand', hidden:true},
                     {header:'Output File Name', dataIndex:'outputFileName', hidden:true}
@@ -819,9 +894,10 @@
         };
 
         var addEngine = function(button, kind) {
-            var record = Ext4.apply({editor: kind.editor}, Ext4.clone(kind.template));
+            var record = Ext4.apply({editor: kind.editor, runsOn: kind.runsOn}, Ext4.clone(kind.template));
+            // A new engine becomes the site default wherever its language has none
+            record.defaultContexts = CONTEXTS.filter(function(context) { return !getOtherSiteDefault(record, context); });
             if (record.type === <%=q(ExternalScriptEngineDefinition.Type.R.name())%>) {
-                record['default'] = !defaultR;
                 if (countR > 0 && !defaultR) {
                     Ext4.Msg.confirm('Site default missing', "None of the existing R engine(s) has been set as 'Site Default'. A site default must be specified in order to add additional R engines. Continue?", function (btn) {
                         if (btn === 'yes')
@@ -852,7 +928,6 @@
                     {name:'languageVersionOptions'},
                     {name:'rowId'},
                     {name:'type'},
-                    {name:'default', type:'boolean'},
                     {name:'sandboxed', type:'boolean'},
                     {name:'enabled', type:'boolean'},
                     {name:'external', type:'boolean'},
@@ -862,6 +937,7 @@
                     {name:'runsOn'},
                     {name:'available', type:'boolean'},
                     {name:'defaultContexts'},
+                    {name:'supportedContexts'},
                     {name:'docker', type:'boolean'},
                     {name:'dockerImageRowId'},
                     {name:'dockerImageConfig'},
