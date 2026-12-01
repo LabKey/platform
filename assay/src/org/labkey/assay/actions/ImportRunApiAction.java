@@ -163,7 +163,8 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
 
             // CONSIDER: Should we also look at the batch and run properties for the targetStudy?
             targetStudy = json.optString("targetStudy", null);
-            reRunId = json.has("reRunId") ? json.optLong("reRunId") : null;
+            // "reRunId": null or 0 means a normal import, so later reRunId != null checks agree
+            reRunId = json.optLong("reRunId") > 0 ? json.optLong("reRunId") : null;
             if (json.has("reImportOption"))
                 reImportOption = json.getEnum(AssayRunUploadContext.ReImportOption.class, "reImportOption");
             runFilePath = json.optString("runFilePath", null);
@@ -285,7 +286,7 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
                 .setAllowLookupByAlternateKey(allowLookupByAlternateKey);
 
         DefaultAssayRunCreator.resolveBatch(getContainer(), getUser(), protocol, batchId);
-        DefaultAssayRunCreator.resolveReplacedRun(getContainer(), getUser(), protocol, reRunId);
+        DefaultAssayRunCreator.resolveReplacedRun(getContainer(), getUser(), protocol, provider, reRunId);
 
         boolean importInBackground = DefaultAssayRunCreator.isBackgroundImport(provider, protocol, forceAsync);
 

@@ -250,19 +250,22 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
         return batch;
     }
 
-    /** Run to replace must belong to the import's folder and protocol and not already be replaced. */
+    /** Run being re-imported must belong to the import's folder and protocol. */
     public static @Nullable ExpRun resolveReplacedRun(AssayRunUploadContext<?> context)
     {
-        return resolveReplacedRun(context.getContainer(), context.getUser(), context.getProtocol(), context.getReRunId());
+        return resolveReplacedRun(context.getContainer(), context.getUser(), context.getProtocol(), context.getProvider(), context.getReRunId());
     }
 
-    public static @Nullable ExpRun resolveReplacedRun(Container container, User user, ExpProtocol protocol, @Nullable Long reRunId)
+    public static @Nullable ExpRun resolveReplacedRun(Container container, User user, ExpProtocol protocol, AssayProvider provider, @Nullable Long reRunId)
     {
-        if (reRunId == null)
+        if (reRunId == null || reRunId <= 0)
             return null;
         ExpRun run = ExperimentService.get().getExpRun(reRunId);
         if (run == null || !container.equals(run.getContainer()) || !protocol.equals(run.getProtocol()))
             throw new NotFoundException("Run " + reRunId + " could not be found.");
+        // Only ReRunAndReplace marks the old run as replaced, so only it needs these checks
+        if (provider.getReRunSupport() != AssayProvider.ReRunSupport.ReRunAndReplace)
+            return run;
         if (!run.getContainer().hasPermission(user, UpdatePermission.class))
             throw new UnauthorizedException("You do not have permission to replace run " + reRunId);
         if (run.getReplacedByRun() != null)
