@@ -56,6 +56,7 @@ import org.labkey.api.qc.TsvDataExchangeHandler;
 import org.labkey.api.query.DefaultSchema;
 import org.labkey.api.query.PdLookupForeignKey;
 import org.labkey.api.security.permissions.ReadPermission;
+import org.labkey.api.security.permissions.DeletePermission;
 import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.study.Study;
 import org.labkey.api.study.StudyService;
@@ -771,6 +772,11 @@ public class AssayRunUploadForm<ProviderType extends AssayProvider> extends Prot
                     !reRun.getContainer().hasPermission(getUser(), UpdatePermission.class))
             {
                 throw new UnauthorizedException("You do not have permission to replace run " + _reRunId);
+            }
+            if (getProvider().getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndDelete &&
+                    !reRun.getContainer().hasPermission(getUser(), DeletePermission.class))
+            {
+                throw new UnauthorizedException("You do not have permission to delete run " + _reRunId);
             }
             _reRun = reRun;
         }

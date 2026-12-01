@@ -81,6 +81,7 @@ import org.labkey.api.query.ValidationError;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.InsertPermission;
+import org.labkey.api.security.permissions.DeletePermission;
 import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.study.assay.ParticipantVisitResolver;
 import org.labkey.api.study.assay.ParticipantVisitResolverType;
@@ -264,7 +265,11 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
         ExpRun run = ExperimentService.get().getExpRun(reRunId);
         if (run == null || !container.equals(run.getContainer()) || !protocol.equals(run.getProtocol()))
             throw new NotFoundException("Run " + reRunId + " could not be found.");
-        // Only ReRunAndReplace marks the old run as replaced, so only it needs these checks
+        // ReRunAndDelete deletes the old run on save
+        if (provider.getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndDelete &&
+                !run.getContainer().hasPermission(user, DeletePermission.class))
+            throw new UnauthorizedException("You do not have permission to delete run " + reRunId);
+        // Only ReRunAndReplace marks the old run as replaced
         if (provider.getReRunSupport() != AssayProvider.ReRunSupport.ReRunAndReplace)
             return run;
         if (!run.getContainer().hasPermission(user, UpdatePermission.class))
