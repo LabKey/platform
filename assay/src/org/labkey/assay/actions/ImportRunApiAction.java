@@ -188,7 +188,7 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
             runProperties = new CaseInsensitiveHashMap<>(form.getProperties());
             batchProperties = new CaseInsensitiveHashMap<>(form.getBatchProperties());
             targetStudy = form.getTargetStudy();
-            reRunId = form.getReRunId();
+            reRunId = form.getReRunId() != null && form.getReRunId() > 0 ? form.getReRunId() : null;
             reImportOption = form.getReImportOption();
             runFilePath = form.getRunFilePath();
             moduleName = form.getModule();

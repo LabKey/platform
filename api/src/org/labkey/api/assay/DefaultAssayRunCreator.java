@@ -565,6 +565,8 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
             if (reRunId != null && getProvider().getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndReplace)
             {
                 final ExpRun replacedRun = resolveReplacedRun(context);
+                if (replacedRun == null)
+                    throw new ExperimentException(String.format("Unable to find run to be replaced (RowId %d)", reRunId));
                 replacedRun.setReplacedByRun(run);
                 replacedRun.save(context.getUser());
 
