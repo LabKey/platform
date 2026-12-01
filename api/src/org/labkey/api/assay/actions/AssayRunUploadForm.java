@@ -757,8 +757,10 @@ public class AssayRunUploadForm<ProviderType extends AssayProvider> extends Prot
         if (_reRunId != null && _reRun == null)
         {
             _reRun = ExperimentService.get().getExpRun(_reRunId);
-            if (_reRun == null)
+            // Must be in this folder and assay, so ids from elsewhere look missing
+            if (_reRun == null || !getContainer().equals(_reRun.getContainer()) || !getProtocol().equals(_reRun.getProtocol()))
             {
+                _reRun = null;
                 throw new NotFoundException("Existing run " + _reRunId + " could not be found.");
             }
             if (!_reRun.getContainer().hasPermission(getUser(), ReadPermission.class))

@@ -80,6 +80,7 @@ import org.labkey.api.query.SimpleValidationError;
 import org.labkey.api.query.ValidationError;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
+import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.study.assay.ParticipantVisitResolver;
 import org.labkey.api.study.assay.ParticipantVisitResolverType;
@@ -87,6 +88,8 @@ import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.view.HttpView;
+import org.labkey.api.view.NotFoundException;
+import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.ViewBackgroundInfo;
 import org.labkey.api.writer.ContainerUser;
 import org.labkey.vfs.FileLike;
@@ -228,6 +231,45 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
         return importInBackground ? new Lock[0] : new Lock[] { ExperimentService.get().getProtocolImportLock() };
     }
 
+    /** Batch must belong to the import's folder and protocol; same message for missing or foreign ids. */
+    public static @Nullable ExpExperiment resolveBatch(AssayRunUploadContext<?> context, @Nullable Long batchId)
+    {
+        return resolveBatch(context.getContainer(), context.getUser(), context.getProtocol(), batchId);
+    }
+
+    public static @Nullable ExpExperiment resolveBatch(Container container, User user, ExpProtocol protocol, @Nullable Long batchId)
+    {
+        // JSON optLong yields 0 when absent, which has always meant "new batch"
+        if (batchId == null || batchId <= 0)
+            return null;
+        ExpExperiment batch = ExperimentService.get().getExpExperiment(batchId);
+        if (batch == null || !container.equals(batch.getContainer()) || !protocol.equals(batch.getBatchProtocol()))
+            throw new NotFoundException("Batch " + batchId + " could not be found.");
+        if (!batch.getContainer().hasPermission(user, InsertPermission.class))
+            throw new UnauthorizedException("You do not have permission to add runs to batch " + batchId);
+        return batch;
+    }
+
+    /** Run to replace must belong to the import's folder and protocol and not already be replaced. */
+    public static @Nullable ExpRun resolveReplacedRun(AssayRunUploadContext<?> context)
+    {
+        return resolveReplacedRun(context.getContainer(), context.getUser(), context.getProtocol(), context.getReRunId());
+    }
+
+    public static @Nullable ExpRun resolveReplacedRun(Container container, User user, ExpProtocol protocol, @Nullable Long reRunId)
+    {
+        if (reRunId == null)
+            return null;
+        ExpRun run = ExperimentService.get().getExpRun(reRunId);
+        if (run == null || !container.equals(run.getContainer()) || !protocol.equals(run.getProtocol()))
+            throw new NotFoundException("Run " + reRunId + " could not be found.");
+        if (!run.getContainer().hasPermission(user, UpdatePermission.class))
+            throw new UnauthorizedException("You do not have permission to replace run " + reRunId);
+        if (run.getReplacedByRun() != null)
+            throw new NotFoundException("Run " + reRunId + " has already been replaced.");
+        return run;
+    }
+
     /**
      * Create and save an experiment run synchronously or asynchronously in a background job depending upon the assay design.
      *
@@ -243,11 +285,8 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
             Map<TransactionAuditProvider.TransactionDetail, Object> transactionDetails
     ) throws ExperimentException, ValidationException
     {
-        ExpExperiment exp = null;
-        if (batchId != null)
-        {
-            exp = ExperimentService.get().getExpExperiment(batchId);
-        }
+        ExpExperiment exp = resolveBatch(context, batchId);
+        resolveReplacedRun(context);
 
         AssayProvider provider = context.getProvider();
         ExpProtocol protocol = context.getProtocol();
@@ -522,15 +561,9 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
             var reRunId = context.getReRunId();
             if (reRunId != null && getProvider().getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndReplace)
             {
-                final ExpRun replacedRun = ExperimentService.get().getExpRun(reRunId);
-                if (replacedRun == null)
-                    throw new ExperimentException(String.format("Unable to find run to be replaced (RowId %d)", reRunId));
-
-                if (replacedRun.getContainer().hasPermission(context.getUser(), UpdatePermission.class))
-                {
-                    replacedRun.setReplacedByRun(run);
-                    replacedRun.save(context.getUser());
-                }
+                final ExpRun replacedRun = resolveReplacedRun(context);
+                replacedRun.setReplacedByRun(run);
+                replacedRun.save(context.getUser());
 
                 String auditMessage = String.format("Run id %d was replaced by run id %d", replacedRun.getRowId(), run.getRowId());
                 ExperimentService.get().auditRunEvent(context.getUser(), context.getProtocol(), replacedRun, null, auditMessage, context.getAuditUserComment());

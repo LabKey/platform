@@ -284,6 +284,9 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
                 .setAllowCrossRunFileInputs(allowCrossRunFileInputs)
                 .setAllowLookupByAlternateKey(allowLookupByAlternateKey);
 
+        DefaultAssayRunCreator.resolveBatch(getContainer(), getUser(), protocol, batchId);
+        DefaultAssayRunCreator.resolveReplacedRun(getContainer(), getUser(), protocol, reRunId);
+
         boolean importInBackground = DefaultAssayRunCreator.isBackgroundImport(provider, protocol, forceAsync);
 
         if (file != null)
