@@ -6876,10 +6876,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     }
 
     @Override
-    public List<ExpProtocolApplicationImpl> getExpProtocolApplicationsForProtocolLSID(String protocolLSID)
+    public boolean hasProtocolApplications(String protocolLSID)
     {
-        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("ProtocolLSID"), protocolLSID);
-        return ExpProtocolApplicationImpl.fromProtocolApplications(new TableSelector(getTinfoProtocolApplication(), filter, null).getArrayList(ProtocolApplication.class));
+        return new TableSelector(getTinfoProtocolApplication(), new SimpleFilter(FieldKey.fromParts("ProtocolLSID"), protocolLSID), null).exists();
     }
 
     public Protocol saveProtocol(User user, Protocol protocol)
