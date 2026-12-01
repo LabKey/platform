@@ -243,7 +243,8 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
         if (batchId == null || batchId <= 0)
             return null;
         ExpExperiment batch = ExperimentService.get().getExpExperiment(batchId);
-        if (batch == null || !container.equals(batch.getContainer()) || !protocol.equals(batch.getBatchProtocol()))
+        // Older run groups have no batch protocol; addRuns accepts them
+        if (batch == null || !container.equals(batch.getContainer()) || (batch.getBatchProtocol() != null && !protocol.equals(batch.getBatchProtocol())))
             throw new NotFoundException("Batch " + batchId + " could not be found.");
         if (!batch.getContainer().hasPermission(user, InsertPermission.class))
             throw new UnauthorizedException("You do not have permission to add runs to batch " + batchId);

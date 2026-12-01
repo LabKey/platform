@@ -757,22 +757,22 @@ public class AssayRunUploadForm<ProviderType extends AssayProvider> extends Prot
     {
         if (_reRunId != null && _reRun == null)
         {
-            _reRun = ExperimentService.get().getExpRun(_reRunId);
+            ExpRun reRun = ExperimentService.get().getExpRun(_reRunId);
             // Must be in this folder and assay, so ids from elsewhere look missing
-            if (_reRun == null || !getContainer().equals(_reRun.getContainer()) || !getProtocol().equals(_reRun.getProtocol()))
+            if (reRun == null || !getContainer().equals(reRun.getContainer()) || !getProtocol().equals(reRun.getProtocol()))
             {
-                _reRun = null;
                 throw new NotFoundException("Existing run " + _reRunId + " could not be found.");
             }
-            if (!_reRun.getContainer().hasPermission(getUser(), ReadPermission.class))
+            if (!reRun.getContainer().hasPermission(getUser(), ReadPermission.class))
             {
                 throw new UnauthorizedException("You do not have read access for run id " + _reRunId);
             }
             if (getProvider().getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndReplace &&
-                    !_reRun.getContainer().hasPermission(getUser(), UpdatePermission.class))
+                    !reRun.getContainer().hasPermission(getUser(), UpdatePermission.class))
             {
                 throw new UnauthorizedException("You do not have permission to replace run " + _reRunId);
             }
+            _reRun = reRun;
         }
         return _reRun;
     }
