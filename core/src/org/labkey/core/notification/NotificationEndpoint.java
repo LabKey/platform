@@ -29,12 +29,12 @@ import org.labkey.api.util.GUID;
 import org.labkey.api.util.MemTracker;
 import org.labkey.api.util.QuietCloser;
 import org.labkey.api.security.SecurityManager;
+import org.labkey.api.websocket.SameOriginEndpoint;
 import org.labkey.api.websocket.WebSocketTracker;
 import org.labkey.core.metrics.WebSocketConnectionManager;
 
 import jakarta.servlet.http.HttpSession;
 import jakarta.websocket.CloseReason;
-import jakarta.websocket.Endpoint;
 import jakarta.websocket.EndpointConfig;
 import jakarta.websocket.HandshakeResponse;
 import jakarta.websocket.MessageHandler;
@@ -58,7 +58,7 @@ import static org.labkey.api.util.IntegerUtils.asInteger;
  */
 
 @ServerEndpoint(value="/_websocket/notifications", configurator=NotificationEndpoint.Configurator.class)
-public class NotificationEndpoint extends Endpoint
+public class NotificationEndpoint extends SameOriginEndpoint
 {
     static final Logger LOG = LogManager.getLogger(NotificationEndpoint.class);
     static final MultiValuedMap<Integer,NotificationEndpoint> endpointsMap = new ArrayListValuedHashMap<>();
@@ -81,7 +81,7 @@ public class NotificationEndpoint extends Endpoint
     }
 
     @Override
-    public void onOpen(Session session, EndpointConfig endpointConfig)
+    protected void doOpen(Session session, EndpointConfig endpointConfig)
     {
         this.session = session;
 
@@ -203,12 +203,13 @@ public class NotificationEndpoint extends Endpoint
         return "[WebSocket userId=" + this.userId + "]";
     }
 
-    public static class Configurator extends ServerEndpointConfig.Configurator
+    public static class Configurator extends SameOriginEndpoint.Configurator
     {
 
         @Override
         public void modifyHandshake(ServerEndpointConfig config, HandshakeRequest request, HandshakeResponse response)
         {
+            super.modifyHandshake(config, request, response);
             HttpSession session = (HttpSession) request.getHttpSession();
             User user = SecurityManager.getSessionUser(request);
 

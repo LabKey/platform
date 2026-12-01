@@ -238,6 +238,7 @@ import org.labkey.api.view.ViewServlet;
 import org.labkey.api.view.WebPartFactory;
 import org.labkey.api.view.template.PageConfig;
 import org.labkey.api.webdav.WebdavResolverImpl;
+import org.labkey.api.websocket.SameOriginEndpoint;
 import org.labkey.api.wiki.WikiRendererType;
 import org.labkey.api.writer.ContainerUser;
 import org.labkey.filters.ContentSecurityPolicyFilter;
@@ -510,6 +511,7 @@ public class ApiModule extends CodeOnlyModule
             RepeatedCommitTaskMonitor.TestCase.class,
             ReplacedRunFilter.TestCase.class,
             SQLFragment.UnitTestCase.class,
+            SameOriginEndpoint.TestCase.class,
             Sampler.TestCase.class,
             SchemaKey.TestCase.class,
             SessionHelper.TestCase.class,
