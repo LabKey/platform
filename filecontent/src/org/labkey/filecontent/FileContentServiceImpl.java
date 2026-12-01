@@ -29,6 +29,7 @@ import org.junit.Test;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.attachments.AttachmentDirectory;
+import org.labkey.api.attachments.AttachmentService;
 import org.labkey.api.cache.Cache;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.cloud.CloudStoreService;
@@ -781,6 +782,9 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
     public void unregisterDirectory(Container c, String name)
     {
         FileSystemAttachmentParent parent = getRegisteredDirectory(c, name);
+        // Otherwise the attachment records outlive the directory row that is their parent
+        if (null != parent)
+            AttachmentService.get().deleteAttachmentRecords(parent);
         SimpleFilter filter = SimpleFilter.createContainerFilter(c);
         filter.addCondition(FieldKey.fromParts("Name"), name);
         Table.delete(CoreSchema.getInstance().getMappedDirectories(), filter);
@@ -1569,7 +1573,7 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
         {
             throw new IllegalArgumentException("getUpdateServer() returned null from " + table);
         }
-        List<String> existingDataFileUrls = getDataFileUrls(container);
+        Set<String> existingDataFileUrls = getDataFileUrls(container);
         Collection<AttachmentDirectory> filesets = getRegisteredDirectories(container);
         Set<Map<String, Object>> children = getNodes(false, null, container);
         String filesRoot = null; // the path for @files
@@ -1615,7 +1619,7 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
             }
 
             if (file == null)
-                return;
+                continue;
 
             try (var ignore = SpringActionController.ignoreSqlUpdates())
             {
@@ -1627,7 +1631,11 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
                             .filter(path -> !Files.isSymbolicLink(path) && path.compareTo(rootPath) != 0) // exclude symlink & root
                             .forEach(path -> {
                                 if (!containsUrlOrVariation(existingDataFileUrls, path))
-                                    rows.add(new CaseInsensitiveHashMap<>(Collections.singletonMap("DataFileUrl", path.toUri().toString())));
+                                {
+                                    String url = path.toUri().toString();
+                                    rows.add(new CaseInsensitiveHashMap<>(Collections.singletonMap("DataFileUrl", url)));
+                                    existingDataFileUrls.add(url); // roots can overlap, e.g. a fileset under @files
+                                }
                             });
                 }
                 _log.debug("Inserting {} rows into {}", rows.size(), table);
@@ -1661,12 +1669,14 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
         return registeredPatterns;
     }
 
-    public List<String> getDataFileUrls(Container container)
+    // Probed up to four times per file in a full walk of the file root, so a List here is O(files x rows)
+    public Set<String> getDataFileUrls(Container container)
     {
         SimpleFilter filter = SimpleFilter.createContainerFilter(container);
         filter.addCondition(FieldKey.fromParts("DataFileUrl"), null, CompareType.NONBLANK);
-        TableSelector selector = new TableSelector(ExperimentService.get().getTinfoData(), Collections.singleton("DataFileUrl"), filter, null);
-        return selector.getArrayList(String.class);
+        Set<String> urls = new HashSet<>();
+        new TableSelector(ExperimentService.get().getTinfoData(), Collections.singleton("DataFileUrl"), filter, null).forEach(String.class, urls::add);
+        return urls;
     }
 
     public Path getPath(String uri)
@@ -1706,7 +1716,7 @@ public class FileContentServiceImpl implements FileContentService, WarningProvid
         }
     }
 
-    private boolean containsUrlOrVariation(List<String> existingUrls, java.nio.file.Path path)
+    private boolean containsUrlOrVariation(Set<String> existingUrls, java.nio.file.Path path)
     {
         String url = path.toUri().toString();
         if (existingUrls.contains(url))

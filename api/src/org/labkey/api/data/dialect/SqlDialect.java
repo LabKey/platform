@@ -41,6 +41,7 @@ import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.DbScope.LabKeyDataSource;
 import org.labkey.api.data.InClauseGenerator;
+import org.labkey.api.data.JdbcMetaDataSelector;
 import org.labkey.api.data.JdbcMetaDataSelector.JdbcMetaDataResultSetFactory;
 import org.labkey.api.data.JdbcType;
 import org.labkey.api.data.LookupColumn;
@@ -1592,6 +1593,12 @@ public abstract class SqlDialect
         return getTableResolver().getForeignKeyResolver(scope, schemaName, tableName);
     }
 
+    /** Selects the locator's table's foreign keys as a {@link DatabaseMetaData#getImportedKeys} result set, ordered by PK table, FK_NAME, KEY_SEQ */
+    public JdbcMetaDataSelector getImportedKeysSelector(JdbcMetaDataLocator locator)
+    {
+        return new JdbcMetaDataSelector(locator, (dbmd, l) -> dbmd.getImportedKeys(l.getCatalogName(), l.getSchemaName(), l.getTableName()));
+    }
+
     // Pass-through by default. Dialects can override if they need special handling.
     public JdbcMetaDataResultSetFactory getJdbcMetaDataResultSetFactory(JdbcMetaDataResultSetFactory jdbcMetaDataResultSetFactory)
     {
@@ -2679,6 +2686,13 @@ public abstract class SqlDialect
 
     // array a and array b do not contain the same elements
     public SQLFragment array_not_same_array(SQLFragment a, SQLFragment b)
+    {
+        assert !supportsArrays();
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " does not implement");
+    }
+
+    // SELECT returning one row per element of the bound array
+    public SQLFragment array_unnest(JdbcType elementType, Collection<?> values)
     {
         assert !supportsArrays();
         throw new UnsupportedOperationException(getClass().getSimpleName() + " does not implement");
