@@ -21,11 +21,11 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.vectorstore.VectorStore;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -174,8 +174,8 @@ class NoopMcpService implements McpService
     }
 
     @Override
-    public Set<String> getInjectedPromptResources(ChatClient chat)
+    public List<Message> getMessages(ChatClient chat)
     {
-        return Set.of();
+        return List.of();
     }
 }

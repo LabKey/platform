@@ -35,6 +35,7 @@ import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.writer.ContainerUser;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.mcp.annotation.provider.resource.SyncMcpResourceProvider;
 import org.springframework.ai.support.ToolCallbacks;
@@ -51,7 +52,6 @@ import java.util.Map;
 import java.util.SequencedSet;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 ///
 /// ### MCP Development Guide
@@ -359,28 +359,17 @@ public interface McpService extends ToolCallbackProvider, AIFeaturesStatus
     /** Drop and recreate the vector store table. Use when the embedding model has changed and dimensions no longer match. */
     void resetVectorStore();
 
-    String PROMPT_RESOURCE_HEADER_PREFIX = "[LabKey resource: ";
-    String PROMPT_RESOURCE_HEADER_SUFFIX = "]";
-    Pattern PROMPT_RESOURCE_HEADER_PATTERN = Pattern.compile(
-            "^" + Pattern.quote(PROMPT_RESOURCE_HEADER_PREFIX) + "(\\S+)" + Pattern.quote(PROMPT_RESOURCE_HEADER_SUFFIX) + "$",
-            Pattern.MULTILINE);
-
-    static String promptResourceHeader(String resourcePath)
-    {
-        return PROMPT_RESOURCE_HEADER_PREFIX + resourcePath + PROMPT_RESOURCE_HEADER_SUFFIX;
-    }
-
     void registerPromptResource(String contextKey, String resource);
 
     boolean hasPromptResource(String contextKey);
+
+    List<Message> getMessages(ChatClient chat);
 
     @Nullable String getPromptResourcePath(String contextKey);
 
     @Nullable String getPromptResourceFromResourcePath(String resourcePath);
 
     @Nullable String getPromptResource(String contextKey);
-
-    Set<String> getInjectedPromptResources(ChatClient chat);
 
     default HttpView<Object> getAssistantStatusView()
     {
