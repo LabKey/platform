@@ -29,6 +29,7 @@ import org.junit.Test;
 import org.labkey.api.cache.BlockingCache;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.CompareType;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.DbScope;
@@ -351,6 +352,24 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         return extensions != null && extensions.stream().anyMatch("py"::equalsIgnoreCase);
     }
 
+    // Admins create Python engines from the External or Perl templates by changing the extension
+    public static void applyPythonType(@NotNull ExternalScriptEngineDefinition def)
+    {
+        if (def instanceof ExternalScriptEngineDefinitionImpl impl && (impl.getType() == ExternalScriptEngineDefinition.Type.External || impl.getType() == ExternalScriptEngineDefinition.Type.Perl) && impl.getExtensions() != null && hasPythonExtension(Arrays.asList(impl.getExtensions())))
+            impl.setType(ExternalScriptEngineDefinition.Type.Python);
+    }
+
+    public static boolean isMapped(@NotNull ExternalScriptEngineDefinition def, @NotNull EngineContext context, boolean includeSiteDefault)
+    {
+        if (def.getRowId() == null)
+            return false;
+        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("EngineId"), def.getRowId());
+        filter.addCondition(FieldKey.fromParts("EngineContext"), context.name());
+        if (!includeSiteDefault)
+            filter.addCondition(FieldKey.fromParts("Container"), ContainerManager.getRoot().getId(), CompareType.NEQ);
+        return new TableSelector(CoreSchema.getInstance().getTableInfoReportEngineMap(), filter, null).exists();
+    }
+
     // Locates any specific engines scoped at either the container or project level for an engine context
     @Override
     @Nullable
@@ -608,9 +627,7 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
     {
         if (def.isExternal())
         {
-            // Admins create Python engines from the External or Perl templates by changing the extension
-            if (def instanceof ExternalScriptEngineDefinitionImpl impl && (impl.getType() == ExternalScriptEngineDefinition.Type.External || impl.getType() == ExternalScriptEngineDefinition.Type.Perl) && impl.getExtensions() != null && hasPythonExtension(Arrays.asList(impl.getExtensions())))
-                impl.setType(ExternalScriptEngineDefinition.Type.Python);
+            applyPythonType(def);
 
             try (DbScope.Transaction tx = CoreSchema.getInstance().getScope().ensureTransaction())
             {

@@ -2321,6 +2321,7 @@ public class CoreController extends SpringActionController
 
             if (def.isExternal())
             {
+                ScriptEngineManagerImpl.applyPythonType(def);
                 ScriptEngineProvider provider = def.getType() != null ? ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind()) : null;
                 if (provider != null)
                     provider.validate(def, errors);
@@ -2338,6 +2339,8 @@ public class CoreController extends SpringActionController
 
                 if (provider != null && def.getDefaultContextsInput() != null)
                     validateSiteDefaults(def, def.getDefaultContextsInput(), errors);
+                if (provider != null && def.getRowId() != null)
+                    validateExistingMappings(def, errors);
             }
             else if (ScriptEngineManagerImpl.isRhino(def) && StringUtils.isNotBlank(def.getLanguageVersion()) && RhinoLanguageVersion.fromVersion(def.getLanguageVersion()) == null)
             {
@@ -2370,6 +2373,24 @@ public class CoreController extends SpringActionController
                     errors.reject(ERROR_MSG, "'" + def.getName() + "' can't be the site default for " + contextLabel(context) + ".");
                 else if (!contexts.contains(context) && current && mgr.hasOtherEngineOfLanguage(def))
                     errors.reject(ERROR_MSG, "'" + def.getName() + "' is the site default for " + contextLabel(context) + ". Make another engine the site default first.");
+            }
+        }
+
+        // Reject edits that stop the engine running where a folder or the site default already uses it
+        private static void validateExistingMappings(ExternalScriptEngineDefinitionImpl def, Errors errors)
+        {
+            ExternalScriptEngineDefinition stored = LabKeyScriptEngineManager.get().getEngineDefinitions().stream()
+                    .filter(e -> Objects.equals(e.getRowId(), def.getRowId()))
+                    .findFirst().orElse(null);
+            if (stored == null)
+                return;
+
+            Set<LabKeyScriptEngineManager.EngineContext> defaults = def.getDefaultContextsInput();
+            for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
+            {
+                boolean keepsSiteDefault = defaults == null || defaults.contains(context);
+                if (ScriptEngineManagerImpl.supportsContext(stored, context) && !ScriptEngineManagerImpl.supportsContext(def, context) && ScriptEngineManagerImpl.isMapped(def, context, keepsSiteDefault))
+                    errors.reject(ERROR_MSG, "'" + def.getName() + "' is used for " + contextLabel(context) + " and can't run them with these settings.");
             }
         }
 

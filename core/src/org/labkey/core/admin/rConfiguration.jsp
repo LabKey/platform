@@ -117,13 +117,14 @@
             <% if (first) { %><labkey:radio name="overrideDefault" value="override" currentValue="parent"/><% } %>
         </div>
         <div class="col-md-3 form-inline" style="white-space: nowrap">
-            <label class="control-label"><%=h(contextLabel(context))%>
+            <label class="control-label" for="<%=h(context.name() + "Engine")%>"><%=h(contextLabel(context))%>
                 <i class="fa fa-question-circle context-icon" data-container="body" data-tt="tooltip" data-placement="top" title="" data-original-title="<%=h(contextTip(context))%>"></i>
             </label>
         </div>
         <div class="col-md-4 form-inline">
             <%=select()
                 .name(context.name() + "Engine")
+                .id(context.name() + "Engine")
                 .className("engine-select")
                 .addOption(new OptionBuilder("Select a configuration...", "").disabled(true).selected(!isFolderScoped || (current == null)))
                 .addOptions(
