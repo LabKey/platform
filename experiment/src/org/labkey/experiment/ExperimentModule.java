@@ -128,6 +128,7 @@ import org.labkey.experiment.api.ExpDataImpl;
 import org.labkey.experiment.api.ExpDataTableImpl;
 import org.labkey.experiment.api.ExpMaterialImpl;
 import org.labkey.experiment.api.ExpMaterialTableImpl;
+import org.labkey.experiment.api.ExpQCFlagTableImpl;
 import org.labkey.experiment.api.ExpProtocolImpl;
 import org.labkey.experiment.api.ExpSampleTypeImpl;
 import org.labkey.experiment.api.ExpSampleTypeTableImpl;
@@ -1132,6 +1133,7 @@ public class ExperimentModule extends SpringModule
             DomainPropertyImpl.TestCase.class,
             ExpDataTableImpl.TestCase.class,
             ExpMaterialTableImpl.IncrementalUpdateTestCase.class,
+            ExpQCFlagTableImpl.TestCase.class,
             ExperimentServiceImpl.AuditDomainUriTest.class,
             ExperimentServiceImpl.LineageQueryTestCase.class,
             ExperimentServiceImpl.ParseInputOutputAliasTestCase.class,
