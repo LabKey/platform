@@ -2259,9 +2259,7 @@ public class CoreController extends SpringActionController
                     record.put("editor", description != null ? description.editor() : null);
                     record.put("available", provider != null && provider.isAvailable());
 
-                    // The admin page's field logic still keys on these until it uses editors
-                    record.put("remote", def.isRemote());
-                    record.put("docker", String.valueOf(def.isDocker()));
+                    record.put("remote", def.getKind() != ExternalScriptEngineDefinition.EngineKind.LOCAL);
 
                     record.put("exePath", def.getExePath());
                     record.put("exeCommand", def.getExeCommand());

@@ -85,15 +85,6 @@ public interface ExternalScriptEngineDefinition
     EngineKind getKind();
     void setKind(EngineKind kind);
 
-    /** Legacy input; an explicit kind wins over it. */
-    void setRemote(boolean remote);
-    /** True for every kind but LOCAL; Docker and Jupyter definitions have always set the remote flag too. */
-    boolean isRemote();
-
-    /** Legacy input; an explicit kind wins over it. */
-    void setDocker(boolean docker);
-    boolean isDocker();
-
     void setDockerImageRowId(Integer rowId);
     Integer getDockerImageRowId();
     String getDockerImageConfig();

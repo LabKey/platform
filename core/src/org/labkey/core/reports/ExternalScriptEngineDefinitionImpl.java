@@ -87,8 +87,6 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
     private String _pathMap;
     private boolean _external;
     private EngineKind _kind;
-    private boolean _remote;
-    private boolean _docker;
     private boolean _pandocEnabled;
     private Set<LabKeyScriptEngineManager.EngineContext> _defaultContextsInput;
     private boolean _sandboxed;
@@ -238,10 +236,6 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
             setExternal(json.getBoolean("external"));
         if (json.has("kind"))
             setKind(EngineKind.valueOf(json.getString("kind")));
-        if (json.has("remote"))
-            setRemote(json.getBoolean("remote"));
-        if (json.has("docker"))
-            setDocker(json.getBoolean("docker"));
         if (json.has("pandocEnabled"))
             setPandocEnabled(json.getBoolean("pandocEnabled"));
         if (json.has("fileExchange"))
@@ -480,7 +474,7 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
     @Override
     public EngineKind getKind()
     {
-        return _kind != null ? _kind : kindFromFlags(_docker, _remote, _type);
+        return _kind != null ? _kind : kindFromFlags(false, false, _type);
     }
 
     @Override
@@ -489,7 +483,7 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         _kind = kind;
     }
 
-    // Only R engines ran differently for these flags (the R Docker template sets both, so docker is checked first).
+    // Startup properties may still pick the kind with these flags; only R engines run differently for them.
     // Jupyter always runs on its notebook service.
     static @NotNull EngineKind kindFromFlags(boolean docker, boolean remote, @Nullable Type type)
     {
@@ -498,30 +492,6 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         if (type == Type.Jupyter)
             return EngineKind.REMOTE;
         return EngineKind.LOCAL;
-    }
-
-    @Override
-    public boolean isRemote()
-    {
-        return getKind() != EngineKind.LOCAL;
-    }
-
-    @Override
-    public void setRemote(boolean remote)
-    {
-        _remote = remote;
-    }
-
-    @Override
-    public boolean isDocker()
-    {
-        return getKind() == EngineKind.DOCKER;
-    }
-
-    @Override
-    public void setDocker(boolean docker)
-    {
-        _docker = docker;
     }
 
     @Override
@@ -671,14 +641,13 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         }
 
         @Test
-        public void testLegacyConfigurationReadsAsKind() throws IOException
+        public void testKindDefaultsByType()
         {
             ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
             def.setType(Type.R);
-            def.setConfiguration("{\"docker\":true,\"remote\":true}", false);
-            assertEquals(EngineKind.DOCKER, def.getKind());
-            assertTrue(def.isDocker());
-            assertTrue(def.isRemote());
+            assertEquals(EngineKind.LOCAL, def.getKind());
+            def.setType(Type.Jupyter);
+            assertEquals(EngineKind.REMOTE, def.getKind());
         }
 
         @Test
@@ -686,7 +655,7 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         {
             ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
             def.setType(Type.R);
-            def.setRemote(true);
+            def.setKind(EngineKind.RSERVE);
             def.updateConfiguration();
 
             JSONObject json = new JSONObject(def.getConfiguration());
@@ -698,20 +667,6 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
             copy.setType(Type.R);
             copy.setConfiguration(def.getConfiguration(), false);
             assertEquals(EngineKind.RSERVE, copy.getKind());
-            assertTrue(copy.isRemote());
-            assertFalse(copy.isDocker());
-        }
-
-        @Test
-        public void testExplicitKindWinsOverFlags()
-        {
-            ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
-            def.setType(Type.R);
-            def.setDocker(true);
-            def.setRemote(true);
-            def.setKind(EngineKind.LOCAL);
-            assertFalse(def.isDocker());
-            assertFalse(def.isRemote());
         }
     }
 }

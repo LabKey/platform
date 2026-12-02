@@ -549,7 +549,7 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
 
         if (type == ExternalScriptEngineDefinition.Type.R)
         {
-            stream = stream.filter(e -> !e.isRemote() || PremiumService.get().isRemoteREnabled());
+            stream = stream.filter(e -> e.getKind() == EngineKind.LOCAL || PremiumService.get().isRemoteREnabled());
         }
 
         return stream.collect(Collectors.toList());
@@ -851,7 +851,8 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
             {
                 ExternalScriptEngineDefinition def = externalFactory.getDefinition();
                 record.put("type", String.valueOf(def.getType()));
-                record.put("remote", def.isRemote());
+                record.put("kind", String.valueOf(def.getKind()));
+                record.put("remote", def.getKind() != EngineKind.LOCAL);
                 record.put("sandboxed", def.isSandboxed());
             }
             else if (factory instanceof ScriptService)

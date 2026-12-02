@@ -23,3 +23,13 @@ FROM (SELECT DISTINCT ON (Type, CASE WHEN Type = 'External' THEN RowId ELSE 0 EN
          CROSS JOIN (SELECT EntityId FROM core.Containers WHERE Parent IS NULL) root
          CROSS JOIN (VALUES ('report'), ('transform'), ('pipeline')) AS ctx(Name)
 ON CONFLICT DO NOTHING;
+
+-- The engine kind replaces the remote and docker flags in each definition's configuration
+UPDATE core.ReportEngines
+SET Configuration = ((Configuration::jsonb - 'remote' - 'docker') || jsonb_build_object('kind',
+    CASE WHEN Configuration::jsonb ? 'kind' THEN Configuration::jsonb->>'kind'
+         WHEN Type = 'R' AND Configuration::jsonb->>'docker' = 'true' THEN 'DOCKER'
+         WHEN Type = 'R' AND Configuration::jsonb->>'remote' = 'true' THEN 'RSERVE'
+         WHEN Type = 'Jupyter' THEN 'REMOTE'
+         ELSE 'LOCAL' END))::text
+WHERE Configuration IS NOT NULL;
