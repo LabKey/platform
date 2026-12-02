@@ -180,6 +180,9 @@ public class ConnectionWrapper implements java.sql.Connection
         ContextListener.addShutdownListener(ShutdownListener.of("DB connection closer", null, () -> {
             Date cutoffDate = getShutdownCutoff();
 
+            // Otherwise a thread whose query is cancelled here moves on to its next query on a new connection
+            DbScope.banNewConnectionsForShutdown();
+
             // Closing doesn't stop a busy backend, which notices its client is gone only once it sends results
             RequestCancellation.cancelQueries(getConnectionsByScope(c -> c._allocationTime.before(cutoffDate)), RequestCancellation.Source.SHUTDOWN, true);
 

@@ -171,6 +171,9 @@ public class DbScope
     /** Threads that we are attempting to cancel and shouldn't be allowed to get another DB connection */
     private static final Set<Thread> BANNED_THREADS = Collections.synchronizedSet(new HashSet<>());
 
+    /** Once shutdown starts cancelling queries, the only thread still allowed a pooled connection */
+    private static volatile @Nullable Thread _shutdownThread = null;
+
     private final DbScopeLoader _dbScopeLoader;
     private final @Nullable String _databaseName;    // Possibly null, e.g., for SAS data sources
     private final String _databaseProductName;
@@ -1462,9 +1465,16 @@ public class DbScope
 
     public ConnectionWrapper getPooledConnection(ConnectionType type, @Nullable Logger log) throws SQLException
     {
+        Thread thread = getEffectiveThread();
+        Thread shutdownThread = _shutdownThread;
+        // GH Issue 1976: a query started now would outlive the server and block its next startup. A deferral, e.g. an audit insert, is short and may finish.
+        if (shutdownThread != null && thread != shutdownThread && !TransactionFilter.isCancellationDeferred(thread))
+        {
+            throw new AbortedRequestException("Cannot get a DB connection while the server is shutting down");
+        }
+
         // If the thread is banned, release the ban so that future DB cleanup (dropping temp tables, for example) can proceed.
         // A deferral, e.g. an audit insert, is exempt; the ban waits for the thread's next connection after it.
-        Thread thread = getEffectiveThread();
         if (BANNED_THREADS.contains(thread) && !TransactionFilter.isCancellationDeferred(thread) && BANNED_THREADS.remove(thread))
         {
             throw new AbortedRequestException("Cannot get another DB connection for this thread");
@@ -2259,6 +2269,12 @@ public class DbScope
     static void banNewConnections(Thread thread)
     {
         BANNED_THREADS.add(thread);
+    }
+
+    /** For the rest of the process, refuse a pooled connection to every thread except the caller, threads sharing its connections, and open cancellation deferrals */
+    static void banNewConnectionsForShutdown()
+    {
+        _shutdownThread = Thread.currentThread();
     }
 
     /** Next connection request from the thread gets a new holder; wrappers already handed out still release through their own */
