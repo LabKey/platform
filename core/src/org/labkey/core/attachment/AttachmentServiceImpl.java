@@ -172,7 +172,7 @@ public class AttachmentServiceImpl implements AttachmentService
             throw new NotFoundException();
         }
 
-        boolean canInline = MimeMap.DEFAULT.canInlineFor(filename);
+        boolean canInline = MimeMap.DEFAULT.canInlineAttachmentFor(filename);
 
         // Default to rendering inline when possible, but let caller force download as an attachment
         boolean asAttachment = !canInline || !inlineIfPossible;
@@ -1358,6 +1358,9 @@ public class AttachmentServiceImpl implements AttachmentService
         @Override
         public void setContentDisposition(ContentDisposition value)
         {
+            // The stored type is browser-declared, so it can be script-capable behind an inline-safe name
+            if (value.isInline() && MimeMap.isScriptCapable(_response.getContentType()))
+                value = ContentDisposition.attachment().filename(value.getFilename(), StandardCharsets.UTF_8).build();
             ResponseHelper.setContentDisposition(_response, value);
         }
 
@@ -2051,23 +2054,35 @@ public class AttachmentServiceImpl implements AttachmentService
             AttachmentService svc = AttachmentService.get();
             AttachmentParent parent = new TestAttachmentParent(JunitUtil.getTestContainer());
             byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>document.title='XSS'</script></svg>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
-            String svgType = MimeMap.MimeType.SVG.getContentType();
             String pdfType = MimeMap.MimeType.PDF.getContentType();
-            // Upload types are browser-declared, so xss.pdf claims SVG to try to get served as SVG without the sandbox
-            Map<String, String> declaredTypes = Map.of("xss.svg", svgType, "doc.pdf", pdfType, "xss.pdf", svgType);
+            // Null inline: upload types are browser-declared and a spoofed one may be served by name or by declared type,
+            // so only the invariant below applies
+            record Case(String name, String declaredType, @Nullable Boolean inline) {}
+            List<Case> cases = List.of(
+                new Case("xss.svg", MimeMap.MimeType.SVG.getContentType(), false),
+                new Case("page.html", MimeMap.MimeType.HTML.getContentType(), false),
+                new Case("data.xml", MimeMap.MimeType.XML.getContentType(), false),
+                new Case("image.png", MimeMap.MimeType.PNG.getContentType(), true),
+                new Case("doc.pdf", pdfType, true),
+                new Case("xss.pdf", MimeMap.MimeType.SVG.getContentType(), null),
+                new Case("spoof.png", MimeMap.MimeType.HTML.getContentType(), null));
             String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
 
             try
             {
-                svc.addAttachments(parent, declaredTypes.entrySet().stream()
-                        .map(e -> (AttachmentFile) new ByteArrayAttachmentFile(e.getKey(), svg, e.getValue()))
+                svc.addAttachments(parent, cases.stream()
+                        .map(c -> (AttachmentFile) new ByteArrayAttachmentFile(c.name(), svg, c.declaredType()))
                         .toList(), user);
 
-                for (String name : declaredTypes.keySet())
+                for (Case c : cases)
                 {
                     MockHttpServletResponse response = new MockHttpServletResponse();
-                    svc.download(response, parent, name, true);
-                    String label = name + " served as " + response.getContentType();
+                    svc.download(response, parent, c.name(), true);
+                    String label = c.name() + " served as " + response.getContentType();
+                    boolean inline = Strings.CI.startsWith(response.getHeader("Content-Disposition"), "inline");
+                    assertFalse(label + " must not open in the browser", inline && MimeMap.isScriptCapable(response.getContentType()));
+                    if (null != c.inline())
+                        assertEquals(label, c.inline(), inline);
                     assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
                     boolean servedAsPdf = Strings.CI.startsWith(response.getContentType(), pdfType);
                     assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains("sandbox"));

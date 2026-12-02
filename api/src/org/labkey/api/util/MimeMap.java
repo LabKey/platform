@@ -174,6 +174,23 @@ public class MimeMap implements FileNameMap
         return mime != null && mime.canInline() && mime != MimeMap.MimeType.HTML;
     }
 
+    /** GH Issue 1972: attachments skip the upload-time script check, so a script-capable one (SVG) never opens in the browser */
+    public boolean canInlineAttachmentFor(String filename)
+    {
+        return canInlineFor(filename) && !isScriptCapable(getContentTypeFor(filename));
+    }
+
+    /**
+     * GH Issue 1972: true for types a browser may render as a script-running document: HTML, SVG and any XML (an XHTML
+     * namespace runs script). A missing type counts, since the browser decides how to render it.
+     */
+    public static boolean isScriptCapable(@Nullable String contentType)
+    {
+        String baseType = StringUtils.substringBefore(StringUtils.trimToEmpty(contentType), ";").trim().toLowerCase();
+        return baseType.isEmpty() || baseType.equals(MimeType.HTML.getContentType()) || baseType.equals(MimeType.XML.getContentType()) ||
+                baseType.equals("application/xml") || baseType.equals("application/xhtml+xml") || baseType.endsWith("+xml");
+    }
+
 
     @Nullable
     public MimeType getMimeTypeFor(String fileName)
@@ -310,6 +327,21 @@ public class MimeMap implements FileNameMap
             assertTrue(m.isOfficeDocument("xlsx"));
             assertTrue(m.isOfficeDocument("ppt"));
             assertTrue(m.isOfficeDocument("pptx"));
+        }
+
+        @Test
+        public void testIsScriptCapable()
+        {
+            for (String type : Arrays.asList(null, "", "text/html", "TEXT/HTML; charset=UTF-8", "image/svg+xml", "text/xml", "application/xml", "application/xhtml+xml", "application/rss+xml"))
+                assertTrue(type, isScriptCapable(type));
+            for (String type : Arrays.asList("image/png", "image/jpeg", "application/pdf", "text/plain", "application/json", "application/octet-stream"))
+                assertFalse(type, isScriptCapable(type));
+
+            MimeMap m = new MimeMap();
+            for (String name : Arrays.asList("photo.png", "photo.jpg", "doc.pdf"))
+                assertTrue(name, m.canInlineAttachmentFor(name));
+            for (String name : Arrays.asList("xss.svg", "page.html", "data.xml", "noextension"))
+                assertFalse(name, m.canInlineAttachmentFor(name));
         }
     }
 }
