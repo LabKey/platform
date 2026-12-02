@@ -21,11 +21,13 @@ package org.labkey.api.util;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.CaseInsensitiveLinkedHashMap;
+import org.labkey.api.security.AuthFilter;
 import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.springframework.http.ContentDisposition;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -224,6 +226,19 @@ public class ResponseHelper
     public static void setContentDisposition(HttpServletResponse response, ContentDispositionType type, @NotNull String filename)
     {
         response.setHeader("Content-Disposition", type.toHeaderValue(filename));
+    }
+
+    /**
+     * GH Issue 1972: keep script in a user-supplied file (SVG, HTML, XML) from running in this origin when the browser
+     * opens it directly. Call after the content type is final and before the body is written.
+     */
+    public static void setFileSecurityHeaders(HttpServletResponse response)
+    {
+        response.setHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME, "nosniff");
+        // Browser PDF viewers won't render in a sandboxed document, and PDF script can't reach the page origin
+        String baseType = StringUtils.substringBefore(StringUtils.trimToEmpty(response.getContentType()), ";").trim();
+        if (!MimeMap.MimeType.PDF.getContentType().equalsIgnoreCase(baseType))
+            response.addHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName(), "sandbox");
     }
 
     /**
