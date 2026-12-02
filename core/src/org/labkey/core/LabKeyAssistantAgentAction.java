@@ -56,11 +56,9 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
     private static final String CONTAINER_MESSAGE_OPENING_TAG = "<container_message>";
     private static final String CONTAINER_MESSAGE_CLOSING_TAG = "</container_message>";
     private static final String CONTAINER_MESSAGE_EXPLANATION = """
-            %s
-            An optional container message, emitted during the first prompt, or when the user has switched containers (aka folders).
-            %s
-            """.formatted(CONTAINER_MESSAGE_OPENING_TAG, CONTAINER_MESSAGE_CLOSING_TAG);
-    private static final String FORMAT_EXPLANATION = PROMPT_FORMAT_EXPLANATION +
+            - `%s`: The folder the user is in. It's sent with the first message and whenever the user moves to another folder. After a move, treat questions as being about the new folder, and don't rely on what you learned about the old one.
+            """.formatted(CONTAINER_MESSAGE_OPENING_TAG);
+    private static final String ASSISTANT_PROMPT_FORMAT_EXPLANATION = PROMPT_FORMAT_EXPLANATION +
             PROMPT_RESOURCES_EXPLANATION +
             CONTAINER_MESSAGE_EXPLANATION +
             USER_MESSAGE_EXPLANATION;
@@ -94,7 +92,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
     @Override
     protected String getPromptFormatExplanation()
     {
-        return FORMAT_EXPLANATION;
+        return ASSISTANT_PROMPT_FORMAT_EXPLANATION;
     }
 
     @Override
@@ -221,25 +219,28 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         if (previousContainerId != null && previousContainerId.equals(current.getId()))
             return null;
 
-        StringBuilder messageBuilder = new StringBuilder(CONTAINER_MESSAGE_OPENING_TAG).append("\n")
-                .append("The user is in the folder \"").append(current.getPath()).append("\".");
+        StringBuilder messageBuilder = new StringBuilder(CONTAINER_MESSAGE_OPENING_TAG).append("\n");
+        String currentFolder = "the folder \"" + current.getPath() + "\"";
 
-        if (previousContainerId != null)
+        if (previousContainerId == null)
+        {
+            messageBuilder.append("The user is in ").append(currentFolder).append(".");
+        }
+        else
         {
             // Name the old folder only if it still exists and the user can read it
             Container previous = ContainerManager.getForId(previousContainerId);
-            messageBuilder.append(" The user has moved from ");
+            messageBuilder.append("The user moved from ");
 
             if (previous != null && previous.hasPermission(user, ReadPermission.class))
-                messageBuilder.append("\"").append(previous.getPath()).append("\"");
+                messageBuilder.append("the folder \"").append(previous.getPath()).append("\"");
             else
                 messageBuilder.append("a folder they can no longer access");
 
-            messageBuilder.append(" since their last message.");
+            messageBuilder.append(" to ").append(currentFolder).append(" since their last message.");
         }
 
-        messageBuilder.append(" Call whereAmIWhoAmITalkingTo for details about the current container, or getMyPermissions for the user's permissions in the current container.\n")
-                .append(CONTAINER_MESSAGE_CLOSING_TAG);
+        messageBuilder.append("\n").append(CONTAINER_MESSAGE_CLOSING_TAG);
 
         return messageBuilder.toString();
     }
