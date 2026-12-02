@@ -130,6 +130,8 @@ public class Portal implements ModuleChangeListener
     public static final String DEFAULT_PORTAL_PAGE_ID = "portal.default";
     public static final int MOVE_UP = 0;
     public static final int MOVE_DOWN = 1;
+    public static final int MOVE_TOP = 2;
+    public static final int MOVE_BOTTOM = 3;
     public static final ModuleResourceCache<Collection<SimpleWebPartFactory>> WEB_PART_FACTORY_CACHE =
         ModuleResourceCaches.create("File-based webpart definitions", new SimpleWebPartFactoryCacheHandler(), ResourceRootProvider.getStandard(ModuleHtmlView.VIEWS_PATH));
 
@@ -1427,15 +1429,12 @@ public class Portal implements ModuleChangeListener
 
                     if (showCustomize)
                     {
-                        if (index > 0)
-                            navTree.addChild("Move Up", "#", null, "fa fa-caret-square-o-up labkey-fa-portal-nav").setScript(getMoveScript(context, part, MOVE_UP));
-                        else
-                            navTree.addChild("Move Up", "#", null, "fa fa-caret-square-o-up labkey-btn-default-toolbar-small-disabled labkey-fa-portal-nav").setScript(getMoveScript(context, part, MOVE_UP));
-
-                        if (index < partsForLocation.size() - 1)
-                            navTree.addChild("Move Down", "#", null, "fa fa-caret-square-o-down labkey-fa-portal-nav").setScript(getMoveScript(context, part, MOVE_DOWN));
-                        else
-                            navTree.addChild("Move Down", "#", null, "fa fa-caret-square-o-down labkey-btn-default-toolbar-small-disabled labkey-fa-portal-nav").setScript(getMoveScript(context, part, MOVE_DOWN));
+                        boolean first = index == 0;
+                        boolean last = index == partsForLocation.size() - 1;
+                        addMoveItem(navTree, context, part, "Move To Top", "fa-angle-double-up", MOVE_TOP, !first);
+                        addMoveItem(navTree, context, part, "Move Up", "fa-angle-up", MOVE_UP, !first);
+                        addMoveItem(navTree, context, part, "Move Down", "fa-angle-down", MOVE_DOWN, !last);
+                        addMoveItem(navTree, context, part, "Move To Bottom", "fa-angle-double-down", MOVE_BOTTOM, !last);
 
                         if (!part.isPermanent())
                             navTree.addChild("Remove From Page", "#", null, "fa fa-times").setScript(getDeleteScript(context, part));
@@ -1444,9 +1443,9 @@ public class Portal implements ModuleChangeListener
                         if (allowHideFrame && WebPartView.FrameType.PORTAL.equals(view.getFrame()))
                         {
                             if (part.hasFrame())
-                                navTree.addChild("Hide Frame", "#", null, "fa fa-eye-slash").setScript(getToggleFrameScript(context, part));
+                                navTree.addChild("Hide Frame", "#", null, "fa fa-eye-slash").setScript(getToggleFrameScript(part));
                             else
-                                navTree.addChild("Show Frame", "#", null, "fa fa-eye").setScript(getToggleFrameScript(context, part));
+                                navTree.addChild("Show Frame", "#", null, "fa fa-eye").setScript(getToggleFrameScript(part));
                         }
                     }
                 }
@@ -1513,13 +1512,28 @@ public class Portal implements ModuleChangeListener
         return urlProvider().getCustomizeWebPartURL(context.getContainer(), webPart, context.getActionURL());
     }
 
+    // Portal.js toggles the disabled class and rewires onclick by icon class after each move or removal
+    private static void addMoveItem(NavTree navTree, ViewContext context, WebPart part, String text, String iconCls, int direction, boolean enabled)
+    {
+        NavTree item = navTree.addChild(text, "#", null, "fa " + iconCls + (enabled ? "" : " labkey-btn-default-toolbar-small-disabled") + " labkey-fa-portal-nav");
+        if (enabled)
+            item.setScript(getMoveScript(context, part, direction));
+    }
 
     private static final boolean USE_ASYNC_PORTAL_ACTIONS = true;
+
     public static String getMoveScript(ViewContext context, Portal.WebPart webPart, int direction)
     {
         if (USE_ASYNC_PORTAL_ACTIONS)
         {
-            String methodName = direction == MOVE_UP ? "moveWebPartUp" : "moveWebPartDown";
+            String methodName = switch (direction)
+            {
+                case MOVE_UP -> "moveWebPartUp";
+                case MOVE_DOWN -> "moveWebPartDown";
+                case MOVE_TOP -> "moveWebPartToTop";
+                case MOVE_BOTTOM -> "moveWebPartToBottom";
+                default -> throw new IllegalArgumentException("Unknown direction: " + direction);
+            };
             return "LABKEY.Portal." + methodName + "({" +
                     "webPartId:" + webPart.getRowId() + "," +
                     "updateDOM:true" +
@@ -1528,7 +1542,6 @@ public class Portal implements ModuleChangeListener
         else
             return urlProvider().getMoveWebPartURL(context.getContainer(), webPart, direction, context.getActionURL()).getLocalURIString();
     }
-
 
     public static String getDeleteScript(ViewContext context, Portal.WebPart webPart)
     {
@@ -1543,7 +1556,7 @@ public class Portal implements ModuleChangeListener
             return urlProvider().getDeleteWebPartURL(context.getContainer(), webPart, context.getActionURL()).getLocalURIString();
     }
 
-    public static String getToggleFrameScript(ViewContext context, Portal.WebPart webPart)
+    private static String getToggleFrameScript(Portal.WebPart webPart)
     {
         return "LABKEY.Portal.toggleWebPartFrame({" +
                 "webPartId:" + webPart.getRowId() + "," +
