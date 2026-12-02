@@ -47,7 +47,7 @@ public class AuthenticationLogoType implements AttachmentParentType
 
         return SQLFragment.unsafe("SELECT EntityId, ")
             .append(SQLFragment.unsafe("(SELECT EntityId FROM ").append(CoreSchema.getInstance().getTableInfoContainers(), "c").unsafeAppend(" WHERE Parent IS NULL) AS Container, "))
-            .append(table.getSqlDialect().concatenate("'Configuration #'", "CAST(RowId AS VARCHAR)", "' ('", "description", "')'"))
+            .append(table.getSqlDialect().concatenate(SQLFragment.unsafe("'Configuration #'"), SQLFragment.unsafe("CAST(RowId AS VARCHAR)"), SQLFragment.unsafe("' ('"), SQLFragment.unsafe("description"), SQLFragment.unsafe("')'")))
             .unsafeAppend(" AS Description FROM ")
             .append(table, "acs");
     }
