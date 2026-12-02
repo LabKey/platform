@@ -188,19 +188,6 @@ dependencies {
     BuildUtils.addExternalDependency(
         project,
         new ExternalDependency(
-            "cglib:cglib-nodep:${cglibNodepVersion}",
-            "Code Generation Library",
-            "SourceForge",
-            "http://sourceforge.net/projects/cglib/",
-            ExternalDependency.APACHE_2_LICENSE_NAME,
-            ExternalDependency.APACHE_2_LICENSE_URL,
-            "Used by Spring Framework and jMock",
-        )
-    )
-
-    BuildUtils.addExternalDependency(
-        project,
-        new ExternalDependency(
             "commons-beanutils:commons-beanutils:${commonsBeanutilsVersion}",
             "Commons Beanutils",
             "Apache",
@@ -591,32 +578,6 @@ dependencies {
             ExternalDependency.LGPL_LICENSE_NAME,
             ExternalDependency.LGPL_LICENSE_URL,
             "Charting",
-        )
-    )
-
-    BuildUtils.addExternalDependency(
-        project,
-        new ExternalDependency(
-            "org.jmock:jmock:${jmockVersion}",
-            "jMock",
-            "jMock",
-            "http://www.jmock.org/",
-            "jMock Project License",
-            "http://www.jmock.org/license.html",
-            "jMock mock object testing framework",
-        )
-    )
-
-    BuildUtils.addExternalDependency(
-        project,
-        new ExternalDependency(
-            "org.jmock:jmock-legacy:${jmockVersion}",
-            "jMock",
-            "jMock",
-            "http://www.jmock.org/",
-            "jMock Project License",
-            "http://www.jmock.org/license.html",
-            "jMock mock object testing framework",
         )
     )
 
