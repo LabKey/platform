@@ -38,6 +38,7 @@ import org.labkey.api.action.SpringActionController;
 import org.labkey.api.cache.CacheListener;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.test.TestWhen;
+import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HeartBeat;
 import org.labkey.api.util.JobRunner;
@@ -522,7 +523,9 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                     ThreadContext.put(CorrelationIdentifier.getTraceIdKey(), CorrelationIdentifier.getTraceId());
                     ThreadContext.put(CorrelationIdentifier.getSpanIdKey(), CorrelationIdentifier.getSpanId());
 
-                    getFromSql("_bg_");
+                    // Shutdown leaves queued builds in the runner, and each would fail on a refused connection
+                    if (!ContextListener.isShuttingDown())
+                        getFromSql("_bg_");
                 }
                 catch (Throwable t)
                 {
