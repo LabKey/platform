@@ -47,7 +47,7 @@ public class IssueCommentType implements AttachmentParentType
 
         // Comments have no Container column; their attachment parent uses the issue's container
         return SQLFragment.unsafe("SELECT comments.EntityId, issues.Container, ")
-            .unsafeAppend(table.getSqlDialect().concatenate("'Issue #'", "CAST(comments.IssueId AS VARCHAR)"))
+            .append(table.getSqlDialect().concatenate(SQLFragment.unsafe("'Issue #'"), SQLFragment.unsafe("CAST(comments.IssueId AS VARCHAR)")))
             .unsafeAppend(" AS Description FROM ")
             .append(table, "comments")
             .unsafeAppend(" INNER JOIN ")

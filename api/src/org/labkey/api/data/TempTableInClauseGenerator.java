@@ -164,7 +164,7 @@ public class TempTableInClauseGenerator implements InClauseGenerator
                 if (dialect.supportsArrays())
                 {
                     // One array-bound statement is several times faster than batched single-row INSERTs
-                    new SqlExecutor(tempSchema).execute(SQLFragment.unsafe("INSERT INTO " + tableName + " (Id) ")
+                    new SqlExecutor(tempSchema).execute(SQLFragment.unsafe("INSERT INTO ").append(tempTableInfo).unsafeAppend(" (Id) ")
                         .append(dialect.array_unnest(jdbcType, sortedParameters)));
                 }
                 else
@@ -173,8 +173,8 @@ public class TempTableInClauseGenerator implements InClauseGenerator
                 }
 
                 // UNIQUE lets the planner skip de-duplicating ids, but non-PostgreSQL collations may equate values the case-sensitive TreeSet kept apart
-                String unique = dialect.supportsArrays() ? "UNIQUE " : "";
-                new SqlExecutor(tempSchema).execute("CREATE " + unique + "INDEX IX_Id" + new GUID().toStringNoDashes() + " ON " + tableName + "(Id)");
+                SQLFragment indexSql = SQLFragment.unsafe(dialect.supportsArrays() ? "CREATE UNIQUE INDEX " : "CREATE INDEX ").appendIdentifier("IX_Id" + new GUID().toStringNoDashes()).unsafeAppend(" ON ").append(tempTableInfo).unsafeAppend("(Id)");
+                new SqlExecutor(tempSchema).execute(indexSql);
                 dialect.updateStatistics(tempTableInfo); // Immediately analyze the newly populated & indexed table
             }
 
@@ -316,16 +316,15 @@ public class TempTableInClauseGenerator implements InClauseGenerator
         @Test
         public void testTypesWithNull()
         {
-            record Case(String values, List<?> params) {}
+            record Case(SQLFragment values, List<?> params) {}
             for (Case c : List.of(
-                new Case("SELECT 'a' UNION SELECT 'b' UNION SELECT 'g'", Arrays.asList("d", "a", null, "b", "a")),
-                new Case("SELECT 1 UNION SELECT 2 UNION SELECT 7", Arrays.asList(4, 1, null, 2, 1)),
-                new Case("SELECT CAST(1 AS BIGINT) UNION SELECT 2 UNION SELECT 7", Arrays.asList(4L, 1L, null, 2L, 1L))))
+                new Case(SQLFragment.unsafe("SELECT a FROM (SELECT 'a' UNION SELECT 'b' UNION SELECT 'g') b(a) WHERE a "), Arrays.asList("d", "a", null, "b", "a")),
+                new Case(SQLFragment.unsafe("SELECT a FROM (SELECT 1 UNION SELECT 2 UNION SELECT 7) b(a) WHERE a "), Arrays.asList(4, 1, null, 2, 1)),
+                new Case(SQLFragment.unsafe("SELECT a FROM (SELECT CAST(1 AS BIGINT) UNION SELECT 2 UNION SELECT 7) b(a) WHERE a "), Arrays.asList(4L, 1L, null, 2L, 1L))))
             {
-                SQLFragment sql = SQLFragment.unsafe("SELECT a FROM (" + c.values() + ") b(a) WHERE a ");
-                SQLFragment inClause = new TempTableInClauseGenerator().appendInClauseSql(sql, c.params());
-                Assert.assertNotNull(c.values(), inClause);
-                Assert.assertEquals(c.values(), 2, new SqlSelector(_scope, inClause).getRowCount());
+                SQLFragment inClause = new TempTableInClauseGenerator().appendInClauseSql(c.values(), c.params());
+                Assert.assertNotNull(c.values().getRawSQL(), inClause);
+                Assert.assertEquals(c.values().getRawSQL(), 2, new SqlSelector(_scope, inClause).getRowCount());
             }
         }
 
