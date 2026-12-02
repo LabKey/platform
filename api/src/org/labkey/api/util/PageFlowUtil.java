@@ -60,6 +60,7 @@ import org.labkey.api.products.ProductMenuProvider;
 import org.labkey.api.products.ProductRegistry;
 import org.labkey.api.query.QueryParam;
 import org.labkey.api.reader.Readers;
+import org.labkey.api.security.AuthFilter;
 import org.labkey.api.security.AuthenticationManager;
 import org.labkey.api.security.SecurityLogger;
 import org.labkey.api.security.User;
@@ -81,9 +82,11 @@ import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.template.ClientDependency;
 import org.labkey.api.view.template.PageConfig;
 import org.labkey.api.writer.ContainerUser;
+import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.labkey.vfs.FileLike;
 import org.springframework.beans.PropertyValue;
 import org.springframework.beans.PropertyValues;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.multipart.MultipartFile;
@@ -1010,6 +1013,7 @@ public class PageFlowUtil
         }
         for (Map.Entry<String, String> entry : responseHeaders.entrySet())
             response.setHeader(entry.getKey(), entry.getValue());
+        ResponseHelper.setFileSecurityHeaders(response);
     }
 
     public static void streamFile(HttpServletResponse response, Path file, boolean asAttachment, boolean detectContentType) throws IOException
@@ -3174,6 +3178,29 @@ public class PageFlowUtil
                 assertEquals(a,c);
             else
                 assertNotEquals(b,c);
+        }
+
+        @Test
+        public void testInlineSvgBlocksScript() throws IOException
+        {
+            record Case(String filename, boolean sandboxed) {}
+            String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
+            for (Case c : List.of(
+                new Case("xss.svg", true),
+                new Case("xss.html", true),
+                new Case("xss.xml", true),
+                new Case("image.png", true),
+                new Case("doc.pdf", false)))
+            {
+                for (boolean asAttachment : new boolean[]{false, true})
+                {
+                    MockHttpServletResponse response = new MockHttpServletResponse();
+                    streamFileBytes(response, c.filename(), new byte[0], asAttachment);
+                    String label = c.filename() + (asAttachment ? " as attachment" : " inline");
+                    assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
+                    assertEquals(label, c.sandboxed(), response.getHeaders(cspHeader).contains("sandbox"));
+                }
+            }
         }
 
         @Test
