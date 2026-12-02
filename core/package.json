@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@labkey/components": "7.79.0",
-    "@labkey/themes": "1.9.10-fb-webpart-move-top-bottom.0"
+    "@labkey/themes": "1.10.0"
   },
   "devDependencies": {
     "@labkey/build": "10.1.5",
