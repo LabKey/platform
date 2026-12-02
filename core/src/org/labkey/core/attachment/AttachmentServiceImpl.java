@@ -1468,7 +1468,7 @@ public class AttachmentServiceImpl implements AttachmentService
             if (null != attachments)
             {
                 ret += logProblemAttachments(attachments, "Orphaned", "orphaned attachment", "which likely indicates a problem with a delete method or a container listener");
-                ret += logProblemAttachments(attachments, "ContainerMismatch", "attachment whose container doesn't match its parent's",
+                ret += logProblemAttachments(attachments, "ContainerMismatch", "container-mismatched attachment",
                     "which makes them unreachable through their parents; the parent type may report a different container than the one its attachments are stored with");
             }
         }

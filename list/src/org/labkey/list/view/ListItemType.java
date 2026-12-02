@@ -66,7 +66,7 @@ public class ListItemType implements AttachmentParentType
             map.forEach((k, v) -> {
                 Domain domain = v.getDomain();
                 if (null != domain && domain.getProperties().stream().anyMatch(p -> p.getPropertyType() == PropertyType.ATTACHMENT))
-                    selectStatements.add(SQLFragment.unsafe("\n    SELECT EntityId, ? AS Container, ", c.getId())
+                    selectStatements.add(SQLFragment.unsafe("\n    SELECT EntityId, Container, ")
                         .append(dialect.concatenate(
                             new SQLFragment("?", domain.getName()),
                             new SQLFragment("':'"),
