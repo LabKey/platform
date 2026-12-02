@@ -104,6 +104,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         return Set.of(
                 "whereAmIWhoAmITalkingTo",
                 "getMyPermissions",
+                "getProductInfo",
                 "listModules",
                 "listContainers",
                 "searchDocumentation",
