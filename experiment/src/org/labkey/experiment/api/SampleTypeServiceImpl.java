@@ -381,7 +381,7 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
     private void indexSampleTypeMaterials(ExpSampleType sampleType, SearchService.TaskIndexingQueue queue, long minRowId)
     {
         // Index all ExpMaterial that have never been indexed OR where either the ExpSampleType definition or ExpMaterial itself has changed since last indexed
-        SQLFragment sql = SQLFragment.unsafe("SELECT ").unsafeAppend(ExpMaterialImpl.getIndexColumnsSelectList("m")).unsafeAppend(" FROM ")
+        SQLFragment sql = SQLFragment.unsafe("SELECT ").append(ExpMaterialImpl.getIndexColumnsSelectList("m")).unsafeAppend(" FROM ")
                 .append(getTinfoMaterial(), "m")
                 .unsafeAppend(" LEFT OUTER JOIN ")
                 .append(ExperimentServiceImpl.get().getTinfoMaterialIndexed(), "mi")
@@ -720,9 +720,9 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
             ExperimentServiceImpl.get().deleteDomainObjects(source.getContainer(), source.getLSID());
 
             SqlExecutor executor = new SqlExecutor(getExpSchema());
-            executor.execute("UPDATE " + getTinfoDataClass() + " SET materialSourceId = NULL WHERE materialSourceId = ?", source.getRowId());
-            executor.execute("UPDATE " + getTinfoProtocolInput() + " SET materialSourceId = NULL WHERE materialSourceId = ?", source.getRowId());
-            executor.execute("DELETE FROM " + getTinfoMaterialSource() + " WHERE RowId = ?", rowId);
+            executor.execute(SQLFragment.unsafe("UPDATE ").append(getTinfoDataClass()).unsafeAppend(" SET materialSourceId = NULL WHERE materialSourceId = ?", source.getRowId()));
+            executor.execute(SQLFragment.unsafe("UPDATE ").append(getTinfoProtocolInput()).unsafeAppend(" SET materialSourceId = NULL WHERE materialSourceId = ?", source.getRowId()));
+            executor.execute(SQLFragment.unsafe("DELETE FROM ").append(getTinfoMaterialSource()).unsafeAppend(" WHERE RowId = ?", rowId));
 
             addSampleTypeDeletedAuditEvent(user, c, source, auditUserComment);
 
