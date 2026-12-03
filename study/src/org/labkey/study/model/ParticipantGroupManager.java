@@ -63,11 +63,13 @@ import org.labkey.study.CohortFilterFactory;
 import org.labkey.study.StudySchema;
 import org.labkey.study.audit.ParticipantGroupAuditProvider;
 import org.labkey.study.controllers.CohortController;
+import org.labkey.study.controllers.ParticipantGroupController;
 import org.labkey.study.controllers.StudyController;
 import org.labkey.study.query.DataspaceQuerySchema;
 import org.labkey.study.query.StudyQuerySchema;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -515,6 +517,10 @@ public class ParticipantGroupManager
             def.setEntityId(prev.getEntityId());
             def.setContainer(prev.getContainerId());
         }
+
+        // Only a private category's creator can save it, so it is always owned by the saving user
+        if (!def.isShared())
+            def.setOwnerId(user.getUserId());
 
         if (!def.canEdit(c, user, errors))
             throw new ValidationException(errors);
@@ -1341,6 +1347,53 @@ public class ParticipantGroupManager
             assertNotNull(stored);
             assertEquals(victimCat.getRowId(), stored.getCategoryId());
             assertArrayEquals(new String[]{"P1"}, stored.getParticipantIds());
+        }
+
+        /** A caller-supplied ownerId must not assign a private category to another user, on insert or update. */
+        @Test
+        public void forgedOwnerIdCannotAssignPrivateCategoryToAnotherUser() throws Exception
+        {
+            ParticipantCategoryImpl def = new ParticipantCategoryImpl();
+            def.setContainer(_container.getId());
+            def.setLabel("Forged-owner");
+            def.setType(ParticipantCategory.Type.list.name());
+            def.setOwnerId(_owner.getUserId());
+            ParticipantCategoryImpl inserted = MANAGER.setParticipantCategory(_container, _otherUser, def);
+            assertEquals(_otherUser.getUserId(), inserted.getOwnerId());
+            createPrivateCategory(_owner, "Forged-owner");
+
+            ParticipantCategoryImpl owned = createPrivateCategory(_owner, "Owner-keeps");
+            ParticipantCategoryImpl update = new ParticipantCategoryImpl(owned);
+            update.setLabel("Owner-keeps-renamed");
+            update.setOwnerId(_otherUser.getUserId());
+            MANAGER.setParticipantCategory(_container, _owner, update);
+            ParticipantCategoryImpl stored = MANAGER.getParticipantCategory(_container, owned.getRowId());
+            assertNotNull(stored);
+            assertEquals(_owner.getUserId(), stored.getOwnerId());
+        }
+
+        /** A rejected updateParticipantGroup request must leave the cached group unchanged. */
+        @Test
+        public void rejectedGroupUpdateLeavesCacheUnchanged() throws Exception
+        {
+            createStudyWithParticipant("P1");
+            ParticipantCategoryImpl cat = createPrivateCategory(_owner, "Cached-category");
+            ParticipantGroup group = new ParticipantGroup();
+            group.setContainer(_container.getId());
+            group.setCategoryId(cat.getRowId());
+            group.setLabel("Cached-group");
+            group.setParticipantIds(new String[]{"P1"});
+            group = MANAGER.setParticipantGroup(_container, _owner, group);
+
+            ActionURL url = new ActionURL(ParticipantGroupController.UpdateParticipantGroupAction.class, _container)
+                    .addParameter("rowId", group.getRowId())
+                    .addParameter("label", "Hijacked");
+            assertNotEquals(HttpServletResponse.SC_OK, post(url, _otherUser).getStatus());
+
+            ParticipantGroup cached = MANAGER.getParticipantGroup(_container, _owner, group.getRowId());
+            assertNotNull(cached);
+            assertEquals("Cached-group", cached.getLabel());
+            assertArrayEquals(new String[]{"P1"}, cached.getParticipantIds());
         }
 
         /** A request-shaped category update naming {@code attacker} as its owner and creator. */
