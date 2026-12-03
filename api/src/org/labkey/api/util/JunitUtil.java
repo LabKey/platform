@@ -40,6 +40,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -160,6 +161,19 @@ public class JunitUtil
 
         if (iterations.intValue() != expected)
             throw new IllegalStateException("Did not execute runnable the expected number of times: " + iterations + " vs. " + expected);
+    }
+
+    /** Runs body on the executor in its own transaction, committed when body returns */
+    public static <T> Future<T> submitInTransaction(ExecutorService executor, DbScope scope, Callable<T> body)
+    {
+        return executor.submit(() -> {
+            try (DbScope.Transaction tx = scope.ensureTransaction())
+            {
+                T result = body.call();
+                tx.commit();
+                return result;
+            }
+        });
     }
 
 

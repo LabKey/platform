@@ -185,7 +185,7 @@ public abstract class ExpIdentifiableBaseImpl<Type extends IdentifiableBase> ext
                     .append(tableInfo, "i")
                     .unsafeAppend(" WHERE ").append(typeIdColumn.getValueSql("i")).unsafeAppend(" = ? AND LOWER(i.Name) LIKE LOWER(")
                     .add(typeId)
-                    // Inlined, not bound: a generic plan can't use the (type id, LOWER(Name)) index and scans the whole type
+                    // LOWER(Name) LIKE, not the dialect's ILIKE, so the (type id, LOWER(Name)) index applies; inlined because a generic plan can't use it
                     .appendValue(CompareType.escapeLikePattern(namePrefix, '!') + "%", tableInfo.getSqlDialect())
                     .unsafeAppend(") ESCAPE '!') x")
                     // Skip counters beyond Long.MAX_VALUE so the generated sequence won't overflow

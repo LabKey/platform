@@ -2020,14 +2020,15 @@ public class NameGenerator
             return this.getValue(map, null);
         }
 
-        /** The prefix's sequence, plus its first count when the prefix wasn't cached yet */
-        private record CounterDraw(DbSequence sequence, @Nullable Long count) {}
-
-        private CounterDraw getCounterSeq(String prefixRaw, @Nullable Map<String, DbSequence> counterSequences)
+        private long nextCount(String prefixRaw, @Nullable Map<String, DbSequence> counterSequences)
         {
             String prefix = prefixRaw.trim().toLowerCase(); // Issue 49338: withCounter should be case-insensitive
-            if (null != counterSequences && counterSequences.containsKey(prefix))
-                return new CounterDraw(counterSequences.get(prefix), null);
+            if (null != counterSequences)
+            {
+                DbSequence cached = counterSequences.get(prefix);
+                if (null != cached)
+                    return cached.next();
+            }
 
             DbSequence counterSeq;
             if (_strictIncremental || ExperimentService.get().useStrictCounter())
@@ -2052,7 +2053,7 @@ public class NameGenerator
             if (null != counterSequences)
                 counterSequences.put(prefix, counterSeq);
 
-            return new CounterDraw(counterSeq, count);
+            return count;
         }
 
         public String getValue(Map map, @Nullable Map<String, DbSequence> counterSequences)
@@ -2070,26 +2071,15 @@ public class NameGenerator
                     return null;
 
 
-                boolean noCache = counterSequences == null;
-                CounterDraw draw;
-
                 if (_strictIncremental || ExperimentService.get().useStrictCounter())
                 {
                     synchronized (this)
                     {
-                        draw = getCounterSeq(prefix, counterSequences);
+                        count = nextCount(prefix, counterSequences);
                     }
                 }
                 else
-                    draw = getCounterSeq(prefix, counterSequences);
-
-                if (null != draw.count())
-                    count = draw.count();
-                else
-                    count = draw.sequence().next();
-
-                if (noCache)
-                    draw.sequence().sync();
+                    count = nextCount(prefix, counterSequences);
             }
 
 

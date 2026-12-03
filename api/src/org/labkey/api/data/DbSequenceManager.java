@@ -672,11 +672,14 @@ public class DbSequenceManager
 
         private DbSequence _sequence;
         private DbSequence.Preallocate _sequenceBulk;
+        // TestContext is thread-local, so resolve it before tests draw on other threads
+        private Container _container;
 
         @Before
         public void setup()
         {
-            Container c = JunitUtil.getTestContainer();
+            _container = JunitUtil.getTestContainer();
+            Container c = _container;
 
             DbSequenceManager.delete(c, NAME);
             _sequence = DbSequenceManager.get(c, NAME);
@@ -809,6 +812,16 @@ public class DbSequenceManager
             return name;
         }
 
+        private DbSequence reclaimable(String name)
+        {
+            return DbSequenceManager.getReclaimable(_container, name, 0);
+        }
+
+        private DbSequence reclaimableDeferredLock(String name)
+        {
+            return DbSequenceManager.getReclaimable(_container, name, 0, false);
+        }
+
         private static DbScope scope()
         {
             return CoreSchema.getInstance().getScope();
@@ -822,58 +835,55 @@ public class DbSequenceManager
         @Test
         public void testReclaimableRollbackReusesValues()
         {
-            Container c = JunitUtil.getTestContainer();
             String name = reclaimableName();
 
             try (DbScope.Transaction ignored = scope().ensureTransaction())
             {
-                assertEquals(List.of(1L, 2L, 3L), draw(DbSequenceManager.getReclaimable(c, name, 0), 3));
+                assertEquals(List.of(1L, 2L, 3L), draw(reclaimable(name), 3));
             }
-            assertEquals(0, DbSequenceManager.getReclaimable(c, name, 0).current());
+            assertEquals(0, reclaimable(name).current());
 
             try (DbScope.Transaction tx = scope().ensureTransaction())
             {
-                assertEquals(List.of(1L, 2L, 3L), draw(DbSequenceManager.getReclaimable(c, name, 0), 3));
+                assertEquals(List.of(1L, 2L, 3L), draw(reclaimable(name), 3));
                 tx.commit();
             }
-            assertEquals(3, DbSequenceManager.getReclaimable(c, name, 0).current());
+            assertEquals(3, reclaimable(name).current());
         }
 
         @Test
         public void testReclaimableHandlesShareOneTransaction()
         {
-            Container c = JunitUtil.getTestContainer();
             String name = reclaimableName();
 
             try (DbScope.Transaction tx = scope().ensureTransaction())
             {
-                DbSequence first = DbSequenceManager.getReclaimable(c, name, 0);
-                DbSequence second = DbSequenceManager.getReclaimable(c, name, 0);
+                DbSequence first = reclaimable(name);
+                DbSequence second = reclaimable(name);
                 List<Long> values = List.of(first.next(), second.next(), first.next(), second.next());
                 assertEquals(List.of(1L, 2L, 3L, 4L), values);
                 tx.commit();
             }
-            assertEquals(4, DbSequenceManager.getReclaimable(c, name, 0).current());
+            assertEquals(4, reclaimable(name).current());
         }
 
         @Test
         public void testReclaimableAcrossCommitAndKeepConnectionAndWithoutTransaction()
         {
-            Container c = JunitUtil.getTestContainer();
             String name = reclaimableName();
 
             try (DbScope.Transaction tx = scope().ensureTransaction())
             {
-                DbSequence seq = DbSequenceManager.getReclaimable(c, name, 0);
+                DbSequence seq = reclaimable(name);
                 assertEquals(List.of(1L, 2L), draw(seq, 2));
                 tx.commitAndKeepConnection();
                 assertEquals(3, seq.next());
             }
             // Values committed by commitAndKeepConnection() survive; the uncommitted tail is reclaimed
-            assertEquals(2, DbSequenceManager.getReclaimable(c, name, 0).current());
+            assertEquals(2, reclaimable(name).current());
 
             assertFalse(scope().isTransactionActive());
-            DbSequence seq = DbSequenceManager.getReclaimable(c, name, 0);
+            DbSequence seq = reclaimable(name);
             assertEquals(List.of(3L, 4L), draw(seq, 2));
             assertEquals(4, seq.current());
         }
@@ -881,7 +891,6 @@ public class DbSequenceManager
         @Test
         public void testReclaimableConcurrentTransactionsStayContiguous() throws Throwable
         {
-            Container c = JunitUtil.getTestContainer();
             String name = reclaimableName();
             final int perTransaction = 5;
             final Set<Long> committed = new ConcurrentHashSet<>();
@@ -892,7 +901,7 @@ public class DbSequenceManager
                 boolean commit = iteration.getAndIncrement() % 3 != 0;
                 try (DbScope.Transaction tx = scope().ensureTransaction())
                 {
-                    List<Long> values = draw(DbSequenceManager.getReclaimable(c, name, 0), perTransaction);
+                    List<Long> values = draw(reclaimable(name), perTransaction);
                     assertEquals("Values drawn in one transaction must be contiguous: " + values, values.getFirst() + perTransaction - 1, (long) values.getLast());
                     if (commit)
                     {
@@ -905,7 +914,7 @@ public class DbSequenceManager
             assertTrue("Duplicate committed values: " + duplicates, duplicates.isEmpty());
             long total = committed.size();
             assertEquals("Committed values must be exactly 1.." + total, LongStream.rangeClosed(1, total).boxed().collect(Collectors.toSet()), committed);
-            assertEquals(total, DbSequenceManager.getReclaimable(c, name, 0).current());
+            assertEquals(total, reclaimable(name).current());
         }
 
         // Reads the stored value on the transaction's connection, unlike current()
@@ -919,19 +928,18 @@ public class DbSequenceManager
         @Test
         public void testReclaimableReservesBlockAndWritesBackTail()
         {
-            Container c = JunitUtil.getTestContainer();
             String name = reclaimableName();
 
             try (DbScope.Transaction tx = scope().ensureTransaction())
             {
-                DbSequence seq = DbSequenceManager.getReclaimable(c, name, 0);
+                DbSequence seq = reclaimable(name);
                 assertEquals(List.of(1L, 2L, 3L, 4L), draw(seq, 4));
                 assertTrue("Expected a block reserved past the drawn values", storedValue(seq) > 4);
                 assertEquals("current() returns the committed value", 0, seq.current());
                 tx.commit();
             }
 
-            DbSequence seq = DbSequenceManager.getReclaimable(c, name, 0);
+            DbSequence seq = reclaimable(name);
             assertEquals(4, seq.current());
             assertEquals(5, seq.next());
         }
@@ -939,12 +947,11 @@ public class DbSequenceManager
         @Test
         public void testReclaimableEnsureMinimumInTransaction()
         {
-            Container c = JunitUtil.getTestContainer();
             String name = reclaimableName();
 
             try (DbScope.Transaction tx = scope().ensureTransaction())
             {
-                DbSequence seq = DbSequenceManager.getReclaimable(c, name, 0);
+                DbSequence seq = reclaimable(name);
                 List<Long> values = new ArrayList<>(draw(seq, 4));
                 seq.ensureMinimum(6);
                 values.add(seq.next());
@@ -955,20 +962,19 @@ public class DbSequenceManager
                 assertEquals(List.of(1L, 2L, 3L, 4L, 7L, 8L, 21L), values);
                 tx.commit();
             }
-            assertEquals(21, DbSequenceManager.getReclaimable(c, name, 0).current());
+            assertEquals(21, reclaimable(name).current());
         }
 
         @Test
         public void testReclaimableDrawsFromPrecommitTasks()
         {
-            Container c = JunitUtil.getTestContainer();
             String name = reclaimableName();
             List<Long> beforeWriteBack = new ArrayList<>();
             List<Long> afterWriteBack = new ArrayList<>();
 
             try (DbScope.Transaction tx = scope().ensureTransaction())
             {
-                DbSequence seq = DbSequenceManager.getReclaimable(c, name, 0);
+                DbSequence seq = reclaimable(name);
                 tx.addCommitTask(() -> beforeWriteBack.add(seq.next()), DbScope.CommitTaskOption.PRECOMMIT);
                 assertEquals(List.of(1L, 2L, 3L, 4L), draw(seq, 4));
                 tx.addCommitTask(() -> afterWriteBack.add(seq.next()), DbScope.CommitTaskOption.PRECOMMIT);
@@ -977,7 +983,7 @@ public class DbSequenceManager
 
             assertEquals(List.of(5L), beforeWriteBack);
             assertEquals(List.of(6L), afterWriteBack);
-            assertEquals(6, DbSequenceManager.getReclaimable(c, name, 0).current());
+            assertEquals(6, reclaimable(name).current());
         }
 
         private static List<Long> drawAtLeast(DbSequence seq)
@@ -988,44 +994,35 @@ public class DbSequenceManager
         @Test
         public void testNextAtLeast()
         {
-            Container c = JunitUtil.getTestContainer();
             List<Long> expected = List.of(11L, 12L, 13L, 501L);
 
             assertEquals(expected, drawAtLeast(_sequence));
             assertEquals(expected, drawAtLeast(_sequenceBulk));
-            assertEquals(expected, drawAtLeast(DbSequenceManager.getReclaimable(c, reclaimableName(), 0, false)));
+            assertEquals(expected, drawAtLeast(reclaimableDeferredLock(reclaimableName())));
 
             String name = reclaimableName();
             try (DbScope.Transaction tx = scope().ensureTransaction())
             {
-                assertEquals(expected, drawAtLeast(DbSequenceManager.getReclaimable(c, name, 0, false)));
+                assertEquals(expected, drawAtLeast(reclaimableDeferredLock(name)));
                 tx.commit();
             }
-            assertEquals(501, DbSequenceManager.getReclaimable(c, name, 0).current());
+            assertEquals(501, reclaimable(name).current());
         }
 
         // On a sequence at 3: the second transaction's stale nextAtLeast(3) waits behind the first's nextAtLeast(10)
         private long drawBehindConcurrentTransaction(boolean commitFirst) throws Exception
         {
-            Container c = JunitUtil.getTestContainer();
             String name = reclaimableName();
-            assertEquals(List.of(1L, 2L, 3L), draw(DbSequenceManager.getReclaimable(c, name, 0), 3));
+            assertEquals(List.of(1L, 2L, 3L), draw(reclaimable(name), 3));
 
             try (ExecutorService executor = Executors.newSingleThreadExecutor())
             {
                 Future<Long> second;
                 try (DbScope.Transaction tx = scope().ensureTransaction())
                 {
-                    assertEquals(11, DbSequenceManager.getReclaimable(c, name, 0, false).nextAtLeast(10));
+                    assertEquals(11, reclaimableDeferredLock(name).nextAtLeast(10));
 
-                    second = executor.submit(() -> {
-                        try (DbScope.Transaction tx2 = scope().ensureTransaction())
-                        {
-                            long value = DbSequenceManager.getReclaimable(c, name, 0, false).nextAtLeast(3);
-                            tx2.commit();
-                            return value;
-                        }
-                    });
+                    second = JunitUtil.submitInTransaction(executor, scope(), () -> reclaimableDeferredLock(name).nextAtLeast(3));
                     assertThrows("Second draw must wait for the first transaction's row lock", TimeoutException.class, () -> second.get(1, TimeUnit.SECONDS));
 
                     if (commitFirst)
@@ -1033,7 +1030,7 @@ public class DbSequenceManager
                 }
 
                 long value = second.get(30, TimeUnit.SECONDS);
-                assertEquals(value, DbSequenceManager.getReclaimable(c, name, 0).current());
+                assertEquals(value, reclaimable(name).current());
                 return value;
             }
         }

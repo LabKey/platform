@@ -81,6 +81,7 @@
 <%@ page import="org.labkey.api.security.User" %>
 <%@ page import="org.labkey.api.settings.AppProps" %>
 <%@ page import="org.labkey.api.settings.ConceptURIProperties" %>
+<%@ page import="org.labkey.api.util.JunitUtil" %>
 <%@ page import="org.labkey.api.util.TestContext" %>
 <%@ page import="org.labkey.experiment.api.DataClassDomainKind" %>
 <%@ page import="org.labkey.experiment.api.ExpDataClassImpl" %>
@@ -761,14 +762,7 @@ public void testWithCounterProbeSeesConcurrentSuppliedName() throws Exception
             assertEquals("D-2", helper.insertRows(c, generate, dataClass.getName()).get(0).get("name"));
             helper.insertRows(c, List.of(CaseInsensitiveHashMap.of("name", "D-5")), dataClass.getName());
 
-            second = executor.submit(() -> {
-                try (DbScope.Transaction tx2 = scope.ensureTransaction())
-                {
-                    Object name = helper.insertRows(c, generate, dataClass.getName()).get(0).get("name");
-                    tx2.commit();
-                    return name;
-                }
-            });
+            second = JunitUtil.submitInTransaction(executor, scope, () -> helper.insertRows(c, generate, dataClass.getName()).get(0).get("name"));
             assertThrows("Second import must wait for the first transaction's row lock", TimeoutException.class, () -> second.get(1, TimeUnit.SECONDS));
 
             tx.commit();

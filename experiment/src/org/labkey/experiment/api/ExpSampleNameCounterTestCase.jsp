@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-<%@ page import="org.jetbrains.annotations.NotNull" %>
 <%@ page import="org.jetbrains.annotations.Nullable" %>
 <%@ page import="org.junit.After" %>
 <%@ page import="org.junit.AfterClass" %>
@@ -31,15 +30,15 @@
 <%@ page import="org.labkey.api.exp.api.SampleTypeService" %>
 <%@ page import="org.labkey.api.exp.query.SamplesSchema" %>
 <%@ page import="org.labkey.api.gwt.client.model.GWTPropertyDescriptor" %>
-<%@ page import="org.labkey.api.query.BatchValidationException" %>
 <%@ page import="org.labkey.api.query.QueryService" %>
-<%@ page import="org.labkey.api.query.QueryUpdateService" %>
 <%@ page import="org.labkey.api.query.UserSchema" %>
 <%@ page import="org.labkey.api.search.SearchService" %>
 <%@ page import="org.labkey.api.security.User" %>
 <%@ page import="org.labkey.api.settings.OptionalFeatureService" %>
 <%@ page import="org.labkey.api.util.GUID" %>
+<%@ page import="org.labkey.api.util.JunitUtil" %>
 <%@ page import="org.labkey.api.util.TestContext" %>
+<%@ page import="org.labkey.experiment.api.ExpProvisionedTableTestHelper" %>
 <%@ page import="java.util.ArrayList" %>
 <%@ page import="java.util.Arrays" %>
 <%@ page import="java.util.List" %>
@@ -66,6 +65,7 @@ private static final String WITH_COUNTER_BY_LAB = "${${Lab}-:withCounter}";
 private Container c;
 static User _user;
 private static final List<Container> _coldProjects = new ArrayList<>();
+private static final ExpProvisionedTableTestHelper helper = new ExpProvisionedTableTestHelper();
 
 @BeforeClass
 public static void setUp()
@@ -292,16 +292,7 @@ public void testOppositeOrderAliquotImportsDoNotDeadlock() throws Exception
         {
             List<Future<List<String>>> imports = new ArrayList<>();
             for (List<String> parents : List.of(List.of("oo-1", "oo-2"), List.of("oo-2", "oo-1")))
-            {
-                imports.add(executor.submit(() -> {
-                    try (DbScope.Transaction tx = scope.ensureTransaction())
-                    {
-                        List<String> names = insertAliquots(cold, st, parents.toArray(String[]::new));
-                        tx.commit();
-                        return names;
-                    }
-                }));
-            }
+                imports.add(JunitUtil.submitInTransaction(executor, scope, () -> insertAliquots(cold, st, parents.toArray(String[]::new))));
             for (Future<List<String>> f : imports)
                 f.get(60, TimeUnit.SECONDS);
         }
@@ -351,14 +342,7 @@ private void assertSecondImportWaits(boolean expectWait, String message, Callabl
         try (DbScope.Transaction tx = scope.ensureTransaction())
         {
             first.call();
-            secondImport = executor.submit(() -> {
-                try (DbScope.Transaction tx2 = scope.ensureTransaction())
-                {
-                    second.call();
-                    tx2.commit();
-                    return null;
-                }
-            });
+            secondImport = JunitUtil.submitInTransaction(executor, scope, second);
 
             if (expectWait)
                 assertThrows(message, TimeoutException.class, () -> secondImport.get(2, TimeUnit.SECONDS));
@@ -404,22 +388,10 @@ private List<String> insertAliquots(Container container, ExpSampleType st, Strin
     return insertRows(container, st, Arrays.stream(parents).<Map<String, Object>>map(p -> CaseInsensitiveHashMap.of("AliquotedFrom", p)).toList());
 }
 
-/** Inserts through the sample type's update service and returns the names in row order. */
+/** Returns the inserted names in row order */
 private List<String> insertRows(Container container, ExpSampleType st, List<Map<String, Object>> rows) throws Exception
 {
-    BatchValidationException errors = new BatchValidationException();
-    List<Map<String, Object>> ret = getUpdateService(container, st).insertRows(_user, container, rows, errors, null, null);
-    if (errors.hasErrors())
-        throw errors;
-    return ret.stream().map(r -> (String) r.get("Name")).toList();
-}
-
-private @NotNull QueryUpdateService getUpdateService(Container container, ExpSampleType st)
-{
-    UserSchema schema = QueryService.get().getUserSchema(_user, container, SamplesSchema.SCHEMA_SAMPLES);
-    assertNotNull(schema);
-    QueryUpdateService qus = schema.getTableOrThrow(st.getName()).getUpdateService();
-    assertNotNull("Update service cannot be null", qus);
-    return qus;
+    UserSchema samples = QueryService.get().getUserSchema(_user, container, SamplesSchema.SCHEMA_SAMPLES);
+    return helper.insertRows(container, rows, st.getName(), samples).stream().map(r -> (String) r.get("Name")).toList();
 }
 %>
