@@ -500,6 +500,22 @@ public class ParticipantGroupManager
         ParticipantCategoryImpl ret;
         List<ValidationError> errors = new ArrayList<>();
 
+        ParticipantCategoryImpl prev = null;
+        if (!def.isNew())
+        {
+            // Authorize against the stored row; ownership and container fields on def are caller-bindable
+            prev = getParticipantCategory(c, def.getRowId());
+            if (prev == null)
+                throw new ValidationException("The specified category was not found in this folder.");
+            if (!prev.canEdit(c, user, errors))
+                throw new ValidationException(errors);
+
+            def.setCreatedBy(prev.getCreatedBy());
+            def.setCreated(prev.getCreated());
+            def.setEntityId(prev.getEntityId());
+            def.setContainer(prev.getContainerId());
+        }
+
         if (!def.canEdit(c, user, errors))
             throw new ValidationException(errors);
 
@@ -520,7 +536,6 @@ public class ParticipantGroupManager
         }
         else
         {
-            ParticipantCategoryImpl prev = getParticipantCategory(c, def.getRowId());
             ret = Table.update(user, StudySchema.getInstance().getTableInfoParticipantCategory(), def, def.getRowId());
             event = ParticipantGroupAuditProvider.EventFactory.categoryChange(c, user, prev, ret);
         }
@@ -529,20 +544,41 @@ public class ParticipantGroupManager
         return ret;
     }
 
+    private void verifyCanEditGroupsInCategory(Container c, User user, int categoryId) throws ValidationException
+    {
+        ParticipantCategoryImpl cat = getParticipantCategory(c, user, categoryId);
+        if (cat == null)
+            throw new ValidationException("The specified category was not found.");
+
+        if (!cat.canEdit(c, user))
+            throw new ValidationException("You do not have permission to modify groups in this participant category");
+    }
+
     private ParticipantGroup _setParticipantGroup(Container c, User user, ParticipantGroup group, boolean verifyCategory) throws ValidationException
     {
         DbScope scope = StudySchema.getInstance().getSchema().getScope();
 
         try (DbScope.Transaction transaction = scope.ensureTransaction())
         {
+            ParticipantGroup prev = null;
+            if (!group.isNew())
+            {
+                prev = getParticipantGroup(c, user, group.getRowId());
+                if (prev == null)
+                    throw new ValidationException("The specified group was not found in this folder.");
+
+                group.setCreatedBy(prev.getCreatedBy());
+                group.setCreated(prev.getCreated());
+                group.setEntityId(prev.getEntityId());
+                group.setContainer(prev.getContainerId());
+            }
+
             if (verifyCategory)
             {
-                ParticipantCategoryImpl cat = getParticipantCategory(c, user, group.getCategoryId());
-                if (cat == null)
-                    throw new ValidationException("The specified category was not found.");
-
-                if (!cat.canEdit(c, user))
-                    throw new ValidationException("You do not have permission to modify groups in this participant category");
+                verifyCanEditGroupsInCategory(c, user, group.getCategoryId());
+                // Moving a group out of a category also requires edit rights on the group's current category
+                if (prev != null && prev.getCategoryId() != group.getCategoryId())
+                    verifyCanEditGroupsInCategory(c, user, prev.getCategoryId());
             }
 
             ParticipantGroup ret;
@@ -554,7 +590,6 @@ public class ParticipantGroupManager
             }
             else
             {
-                ParticipantGroup prev = getParticipantGroup(c, user, group.getRowId());
                 ret = Table.update(user, getTableInfoParticipantGroup(), group, group.getRowId());
                 event = ParticipantGroupAuditProvider.EventFactory.groupChange(c, user, prev, ret);
                 deleteGroupParticipants(c, user, prev);
@@ -1094,8 +1129,7 @@ public class ParticipantGroupManager
             // the category's creator -- but the manager previously enforced only the shared-category case, so a Read
             // user could overwrite another user's private group via a guessable rowId. The fix gates _setParticipantGroup
             // on canEdit() for the private case too.
-            StudyService.get().createStudy(_container, getAdmin(), "Study", TimepointType.VISIT, true);
-            insertParticipant(_container, "P1");
+            createStudyWithParticipant("P1");
 
             // A PRIVATE participant category + group owned by the admin (ownerId != OWNER_SHARED makes it private; the
             // admin is its creator, so only the admin may edit it).
@@ -1245,6 +1279,87 @@ public class ParticipantGroupManager
             def.setType(ParticipantCategory.Type.list.name());
             // OwnerId defaults to OWNER_SHARED
             return MANAGER.setParticipantCategory(_container, getAdmin(), def);
+        }
+
+        /** GH Issue 1663: forged ownerId/createdBy must not let a reader take over a shared category. */
+        @Test
+        public void forgedOwnershipCannotTakeOverSharedCategory() throws Exception
+        {
+            ParticipantCategoryImpl shared = createSharedCategory("Shared-takeover");
+
+            ParticipantCategoryImpl forged = forgeCategory(shared.getRowId(), _container, _otherUser, "Hijacked");
+            assertThrows(ValidationException.class, () -> MANAGER.setParticipantCategory(_container, _otherUser, forged));
+
+            ParticipantCategoryImpl stored = MANAGER.getParticipantCategory(_container, shared.getRowId());
+            assertNotNull(stored);
+            assertEquals("Shared-takeover", stored.getLabel());
+            assertTrue(stored.isShared());
+        }
+
+        /** GH Issue 1663: a category save must not reach a row in another folder. */
+        @Test
+        public void categorySaveCannotTargetAnotherFolder() throws Exception
+        {
+            Container other = createContainer("study-other");
+            ParticipantCategoryImpl def = new ParticipantCategoryImpl();
+            def.setContainer(other.getId());
+            def.setLabel("Other-folder");
+            def.setType(ParticipantCategory.Type.list.name());
+            ParticipantCategoryImpl foreign = MANAGER.setParticipantCategory(other, getAdmin(), def);
+
+            ParticipantCategoryImpl forged = forgeCategory(foreign.getRowId(), _container, _otherUser, "Rehomed");
+            assertThrows(ValidationException.class, () -> MANAGER.setParticipantCategory(_container, _otherUser, forged));
+
+            ParticipantCategoryImpl stored = MANAGER.getParticipantCategory(other, foreign.getRowId());
+            assertNotNull("Category must stay in its own folder", stored);
+            assertEquals("Other-folder", stored.getLabel());
+        }
+
+        /** GH Issue 1663: a group save that moves a group must also be authorized against its current category. */
+        @Test
+        public void groupCannotBeMovedOutOfAnotherUsersCategory() throws Exception
+        {
+            createStudyWithParticipant("P1");
+            ParticipantCategoryImpl victimCat = createPrivateCategory(_owner, "Victim-category");
+            ParticipantGroup victimGroup = new ParticipantGroup();
+            victimGroup.setContainer(_container.getId());
+            victimGroup.setCategoryId(victimCat.getRowId());
+            victimGroup.setLabel("Victim-group");
+            victimGroup.setParticipantIds(new String[]{"P1"});
+            victimGroup = MANAGER.setParticipantGroup(_container, _owner, victimGroup);
+
+            ParticipantCategoryImpl attackerCat = createPrivateCategory(_otherUser, "Attacker-category");
+            ParticipantGroup forged = new ParticipantGroup();
+            forged.setRowId(victimGroup.getRowId());
+            forged.setContainer(_container.getId());
+            forged.setCategoryId(attackerCat.getRowId());
+            forged.setLabel("Hijacked");
+            forged.setParticipantIds(new String[0]);
+            assertThrows(ValidationException.class, () -> MANAGER.setParticipantGroup(_container, _otherUser, forged));
+
+            ParticipantGroup stored = MANAGER.getParticipantGroup(_container, _owner, victimGroup.getRowId());
+            assertNotNull(stored);
+            assertEquals(victimCat.getRowId(), stored.getCategoryId());
+            assertArrayEquals(new String[]{"P1"}, stored.getParticipantIds());
+        }
+
+        /** A request-shaped category update naming {@code attacker} as its owner and creator. */
+        private ParticipantCategoryImpl forgeCategory(int rowId, Container target, User attacker, String label)
+        {
+            ParticipantCategoryImpl forged = new ParticipantCategoryImpl();
+            forged.setRowId(rowId);
+            forged.setContainer(target.getId());
+            forged.setLabel(label);
+            forged.setType(ParticipantCategory.Type.list.name());
+            forged.setOwnerId(attacker.getUserId());
+            forged.setCreatedBy(attacker.getUserId());
+            return forged;
+        }
+
+        private void createStudyWithParticipant(String ptid) throws Exception
+        {
+            StudyService.get().createStudy(_container, getAdmin(), "Study", TimepointType.VISIT, true);
+            insertParticipant(_container, ptid);
         }
 
         private void insertParticipant(Container c, String ptid)

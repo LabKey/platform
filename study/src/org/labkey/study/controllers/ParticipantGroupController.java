@@ -101,6 +101,9 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public ApiResponse execute(ParticipantCategorySpecification form, BindException errors) throws Exception
         {
+            if (!form.isNew())
+                throw new IllegalArgumentException("RowId must not be specified when creating a category, use updateParticipantCategory instead");
+
             ApiSimpleResponse resp = new ApiSimpleResponse();
 
             form.setContainer(getContainer().getId());
