@@ -116,10 +116,17 @@ public class ResponseHelper
         reset(response, headersToClear);
     }
 
-    /** Use instead of {@link HttpServletResponse#reset()} to rewrite a body of the same type: keeps every header except Content-Length */
+    /** Use instead of {@link HttpServletResponse#reset()} to rewrite a body of the same type: like {@link #resetContent(HttpServletResponse)}, but keeps Content-Type */
     public static void resetBody(HttpServletResponse response)
     {
-        reset(response, new CaseInsensitiveHashSet("Content-Length"));
+        reset(response, bodyHeaders());
+    }
+
+    private static Set<String> bodyHeaders()
+    {
+        CaseInsensitiveHashSet headers = new CaseInsensitiveHashSet(CONTENT_HEADERS);
+        headers.remove("Content-Type");
+        return headers;
     }
 
     // reset() rather than resetBuffer(), which leaves getOutputStream() throwing after an earlier getWriter()
@@ -448,7 +455,7 @@ public class ResponseHelper
             for (Case c : List.of(
                 new Case("resetContent", ResponseHelper::resetContent, new CaseInsensitiveHashSet(CONTENT_HEADERS)),
                 new Case("resetContent with lower-case cache headers", r -> resetContent(r, CACHE_HEADERS.stream().map(String::toLowerCase).toList()), contentAndCache),
-                new Case("resetBody", ResponseHelper::resetBody, new CaseInsensitiveHashSet("Content-Length"))))
+                new Case("resetBody", ResponseHelper::resetBody, bodyHeaders())))
             {
                 MockHttpServletResponse response = populate();
                 Map<String, List<String>> before = new CaseInsensitiveLinkedHashMap<>();

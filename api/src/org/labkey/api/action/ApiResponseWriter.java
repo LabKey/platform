@@ -368,7 +368,10 @@ public abstract class ApiResponseWriter implements AutoCloseable
                 //JSON response, and we need to write the exception
                 //back so the client can tell something went wrong
                 if (null != getResponse())
+                {
                     resetOutput();
+                    ResponseHelper.setNoCache(getResponse());
+                }
 
                 int status =  getErrorResponseStatus();
                 setResponseStatus(status);

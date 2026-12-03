@@ -86,6 +86,7 @@ import java.net.URISyntaxException;
 import java.security.Principal;
 import java.sql.BatchUpdateException;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -829,7 +830,8 @@ public class ExceptionUtil
         {
             try
             {
-                ResponseHelper.resetContent(response);
+                ResponseHelper.resetContent(response, ResponseHelper.CACHE_HEADERS);
+                ResponseHelper.setNoCache(response);
             }
             catch (IllegalStateException x)
             {
@@ -1478,6 +1480,7 @@ public class ExceptionUtil
             res.setHeader(AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME, "max-age=31536000");
             final String contentHeader = "Content-Disposition";
             res.setHeader(contentHeader, "attachment");
+            ResponseHelper.setPublicStatic(res, Duration.ofDays(1));
 
             HttpServletRequestWrapper req = new HttpServletRequestWrapper(TestContext.get().getRequest())
             {
@@ -1499,6 +1502,7 @@ public class ExceptionUtil
             assertEquals("default-src 'self'", res.getHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Report.getHeaderName()));
             assertEquals("max-age=31536000", res.getHeader(AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME));
             assertNull(res.getHeader(contentHeader));
+            assertTrue(res.getHeader("Cache-Control"), res.getHeader("Cache-Control").contains("no-store"));
         }
     }
 
