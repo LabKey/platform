@@ -39,7 +39,6 @@ import org.labkey.api.reports.report.r.RserveScriptEngine;
 import org.labkey.api.security.Encryption;
 import org.labkey.api.security.Encryption.Algorithm;
 import org.labkey.api.security.Encryption.DecryptionException;
-import org.labkey.api.security.User;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.util.logging.LogHelper;
 import org.springframework.beans.MutablePropertyValues;
@@ -50,7 +49,6 @@ import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
-import static org.labkey.api.reports.report.r.RScriptEngine.DOCKER_IMAGE_TYPE;
 import static org.labkey.core.reports.ScriptEngineManagerImpl.ENCRYPTION_MIGRATION_HANDLER;
 
 public class ExternalScriptEngineDefinitionImpl extends Entity implements ExternalScriptEngineDefinition, ApiJsonForm, HasAllowBindParameter
@@ -593,23 +591,6 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
     public void setDockerImageConfig(String dockerImageConfig)
     {
         _dockerImageConfig = dockerImageConfig;
-    }
-
-    public void saveDockerImageConfig(User user) throws IOException
-    {
-        DockerService service = DockerService.get();
-        if (service != null && service.isDockerEnabled())
-        {
-            DockerService.DockerImage image = service.getDockerImage(_dockerImageRowId);
-            if (image != null)
-            {
-                setDockerImageRowId(service.saveDockerImage(user, _dockerImageConfig, image.getImageName(), image.getType(), image.getDescription(), image.getRowId()));
-            }
-            else
-            {
-                setDockerImageRowId(service.saveDockerImage(user, _dockerImageConfig, "Docker - " + getName(), DOCKER_IMAGE_TYPE, "", null));
-            }
-        }
     }
 
     @Override

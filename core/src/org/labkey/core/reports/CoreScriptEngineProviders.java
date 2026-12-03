@@ -19,8 +19,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.json.JSONObject;
-import org.labkey.api.docker.DockerService;
 import org.labkey.api.files.FileContentService;
 import org.labkey.api.pipeline.file.PathMapper;
 import org.labkey.api.premium.PremiumFeatureNotEnabledException;
@@ -42,20 +40,14 @@ import org.labkey.api.reports.report.r.RReport;
 import org.labkey.api.reports.report.r.RScriptEngineFactory;
 import org.labkey.api.reports.report.r.RemoteRNotEnabledException;
 import org.labkey.api.reports.report.r.RserveScriptEngine;
-import org.labkey.api.rstudio.RStudioService;
-import org.labkey.api.security.User;
-import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.core.reports.report.python.PythonScriptEngine;
-import org.labkey.core.reports.report.r.RDockerScriptEngineFactory;
 import org.labkey.core.reports.report.r.RserveScriptEngineFactory;
 import org.springframework.validation.Errors;
 
 import javax.script.ScriptEngine;
 import java.io.File;
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.util.ArrayList;
@@ -83,7 +75,6 @@ public final class CoreScriptEngineProviders
 
         registry.register(Type.R, EngineKind.LOCAL, new LocalProvider(def -> new RScriptEngineFactory(def).getScriptEngine(), () -> localDescription("New R Engine", rLocalTemplate(), null)));
         registry.register(Type.R, EngineKind.RSERVE, new RserveProvider());
-        registry.register(Type.R, EngineKind.DOCKER, new RDockerProvider());
         registry.register(Type.Python, EngineKind.LOCAL, new LocalProvider(PythonScriptEngine::new, () -> localDescription("New Python Engine", template("Python Scripting Engine", Type.Python, EngineKind.LOCAL, "Python", "py"), null)));
         registry.register(Type.Perl, EngineKind.LOCAL, new LocalProvider(external, () -> localDescription("New Perl Engine", perlTemplate(),
                 LabKeyScriptEngineManager.get().getEngineDefinitions(Type.Perl).isEmpty() ? null : "A Perl engine is already configured")));
@@ -243,60 +234,6 @@ public final class CoreScriptEngineProviders
             ValidationException bindErrors = pathMap != null ? pathMap.getValidationErrors() : null;
             if (bindErrors != null && bindErrors.hasErrors())
                 bindErrors.getErrors().forEach(e -> errors.rejectValue("pathMap", ERROR_MSG, e.getMessage()));
-        }
-    }
-
-    private static class RDockerProvider implements ScriptEngineProvider
-    {
-        @Override
-        public @NotNull Description describe()
-        {
-            Map<String, Object> template = template("R Docker Scripting Engine", Type.R, EngineKind.DOCKER, "R", "R,r");
-            template.put("outputFileName", R_OUTPUT_FILE);
-            template.put("sandboxed", true);
-            template.put("pandocEnabled", true);
-            template.put("dockerImageConfig", new JSONObject(Map.of("imageName", "labkey/rsandbox", "mount", "/home/docker")).toString());
-
-            return new Description("New R Docker Engine", "Docker", "docker", isAvailable() ? null : "R in Docker requires Docker and the R Docker sandbox optional feature", template);
-        }
-
-        @Override
-        public boolean isAvailable()
-        {
-            DockerService ds = DockerService.get();
-            return ds != null && ds.isDockerEnabled() && OptionalFeatureService.get().isFeatureEnabled(RStudioService.R_DOCKER_SANDBOX);
-        }
-
-        // Callers read a null engine as "no R engine configured", so unavailable Docker returns null from create() instead
-        @Override
-        public void ensureAvailable(@NotNull ExternalScriptEngineDefinition def)
-        {
-        }
-
-        @Override
-        public @Nullable ScriptEngine create(@NotNull ExternalScriptEngineDefinition def)
-        {
-            return new RDockerScriptEngineFactory(def).getScriptEngine();
-        }
-
-        @Override
-        public void toJSON(@NotNull ExternalScriptEngineDefinition def, @NotNull Map<String, Object> record)
-        {
-            record.put("dockerImageRowId", def.getDockerImageRowId());
-            record.put("dockerImageConfig", def.getDockerImageConfig());
-        }
-
-        @Override
-        public void beforeSave(@NotNull ExternalScriptEngineDefinition def, @NotNull User user)
-        {
-            try
-            {
-                ((ExternalScriptEngineDefinitionImpl) def).saveDockerImageConfig(user);
-            }
-            catch (IOException e)
-            {
-                throw new UncheckedIOException(e);
-            }
         }
     }
 

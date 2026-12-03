@@ -69,7 +69,6 @@ import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.logging.LogHelper;
-import org.labkey.core.reports.report.r.RDockerScriptEngine;
 import org.labkey.core.script.RhinoLanguageVersion;
 import org.labkey.core.script.RhinoScriptEngine;
 import org.springframework.validation.BindException;
@@ -339,8 +338,12 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         if (def != null)
         {
             ScriptEngineProvider provider = ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind());
+            // The module that registers this kind isn't deployed; callers read null as "no engine configured"
             if (provider == null)
-                throw new ConfigurationException("No script engine provider for " + def.getType() + " " + def.getKind() + " engine: " + def.getName());
+            {
+                LOG.warn("No script engine provider for {} {} engine: {}", def.getType(), def.getKind(), def.getName());
+                return null;
+            }
             provider.ensureAvailable(def);
             return provider.create(def);
         }
@@ -974,6 +977,9 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                     for (boolean remote : new boolean[]{false, true})
                     {
                         EngineKind kind = ExternalScriptEngineDefinitionImpl.kindFromFlags(docker, remote, type);
+                        // The rstudio module registers Docker
+                        if (kind == EngineKind.DOCKER)
+                            continue;
                         assertNotNull("No provider for " + type + " " + kind, ScriptEngineProviderRegistry.get().get(type, kind));
                     }
                 }
@@ -1264,15 +1270,6 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                     defs.forEach(def -> mgr.removeEngineScope(c, def, context));
                 defs.forEach(def -> mgr.deleteDefinition(user, def));
             }
-        }
-
-        @Test
-        public void testDockerEngineLeavesDefinitionPathMapAlone()
-        {
-            ExternalScriptEngineDefinitionImpl def = testDefinition("Docker Path Map Test", ExternalScriptEngineDefinition.Type.R, "r");
-            def.setKind(EngineKind.DOCKER);
-            new RDockerScriptEngine(def, DockerService.get(), null);
-            assertNull(def.getPathMap());
         }
 
         private static Set<Integer> scopedIds(ScriptEngineManagerImpl mgr, Container c)
