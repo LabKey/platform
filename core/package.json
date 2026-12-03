@@ -16,7 +16,7 @@
     "lint-fix": "eslint --fix"
   },
   "dependencies": {
-    "@labkey/components": "7.79.0",
+    "@labkey/components": "7.79.3-fb-merge-prototype-pollution-1956.0",
     "@labkey/themes": "1.10.0"
   },
   "devDependencies": {
