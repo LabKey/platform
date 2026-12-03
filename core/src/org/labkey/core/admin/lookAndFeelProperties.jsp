@@ -276,7 +276,7 @@
                 DOM.TD(DOM.CODE(decimalFormatSymbols[i][0])),
                 DOM.TD("Number"),
                 DOM.TD("Yes"),
-                DOM.TD(decimalFormatSymbols[i][1])))
+                DOM.TD(decimalFormatSymbols[i][1]))).toList()
         )
     );
 
