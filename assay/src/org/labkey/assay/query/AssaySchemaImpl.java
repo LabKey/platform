@@ -17,9 +17,6 @@
 package org.labkey.assay.query;
 
 import org.jetbrains.annotations.Nullable;
-import org.jmock.Expectations;
-import org.jmock.Mockery;
-import org.jmock.lib.legacy.ClassImposteriser;
 import org.jetbrains.annotations.NotNull;
 import org.junit.Assert;
 import org.junit.Test;
@@ -54,6 +51,11 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * User: brittp
@@ -276,31 +278,20 @@ public class AssaySchemaImpl extends AssaySchema
 
     public static class TestCase extends Assert
     {
-        private final Mockery _context;
         private final ExpProtocol _protocol1;
         private final AssayProvider _provider1;
         private final AssaySchemaImpl _schemaImpl;
 
         public TestCase()
         {
-            _context = new Mockery();
-            _context.setImposteriser(ClassImposteriser.INSTANCE);
+            _protocol1 = mock(ExpProtocol.class);
+            when(_protocol1.getName()).thenReturn("Design1");
 
-            _protocol1 = _context.mock(ExpProtocol.class);
-            _context.checking(new Expectations() {{
-                allowing(_protocol1).getName();
-                will(returnValue("Design1"));
-            }});
-
-            _provider1 = _context.mock(AssayProvider.class);
-            _context.checking(new Expectations() {{
-                allowing(_provider1).getName();
-                will(returnValue("Provider1"));
-                allowing(_provider1).getResourceName();
-                will(returnValue("Provider1"));
-
-                allowing(_provider1).createProviderSchema(with(any(User.class)), with(any(Container.class)), with(same((Container)null)));
-            }});
+            _provider1 = mock(AssayProvider.class);
+            when(_provider1.getName()).thenReturn("Provider1");
+            when(_provider1.getResourceName()).thenReturn("Provider1");
+            AssayProviderSchema providerSchema = mock(AssayProviderSchema.class);
+            when(_provider1.createProviderSchema(any(User.class), any(Container.class), isNull())).thenReturn(providerSchema);
 
             Map<ExpProtocol, AssayProvider> designs = new HashMap<>();
             designs.put(_protocol1, _provider1);
@@ -326,19 +317,9 @@ public class AssaySchemaImpl extends AssaySchema
 //        @Test
 //        public void testLegacyQueryName()
 //        {
-//            final AssayProtocolSchema protocolSchema = _context.mock(AssayProtocolSchema.class);
-//
-//            _context.checking(new Expectations() {{
-//                allowing(protocolSchema).getTableNames();
-//                will(returnValue(Collections.singleton("Data")));
-//
-//                allowing(protocolSchema).getTable("Data", true);
-//            }});
-//
-//            _context.checking(new Expectations() {{
-//                allowing(_provider1).createProtocolSchema(with(any(User.class)), with(any(Container.class)), with(same(_protocol1)), (Container) with(same(null)));
-//                will(returnValue(protocolSchema));
-//            }});
+//            AssayProtocolSchema protocolSchema = mock(AssayProtocolSchema.class);
+//            when(protocolSchema.getTableNames()).thenReturn(Collections.singleton("Data"));
+//            when(_provider1.createProtocolSchema(any(User.class), any(Container.class), same(_protocol1), isNull())).thenReturn(protocolSchema);
 //
 //            assertNotNull(_schemaImpl.getTable("Design1 Data"));
 //        }
