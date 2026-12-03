@@ -268,8 +268,6 @@ public enum UsageReportingLevel implements SafeToRenderEnum
 
                 if (report != null)
                 {
-                    report.run();
-
                     _upgradeMessage = null;
                     _marketingUpdate = null;
 
