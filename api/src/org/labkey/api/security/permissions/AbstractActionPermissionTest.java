@@ -15,6 +15,8 @@
  */
 package org.labkey.api.security.permissions;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.jetbrains.annotations.Nullable;
 import org.junit.AfterClass;
 import org.junit.Assert;
@@ -51,8 +53,6 @@ import org.labkey.api.util.TestContext;
 import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.ViewContext;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletRequestWrapper;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -179,7 +179,9 @@ public abstract class AbstractActionPermissionTest extends Assert
             }
         }
         catch (Exception e)
-        {}
+        {
+            throw new RuntimeException(e);
+        }
 
         return users;
     }
