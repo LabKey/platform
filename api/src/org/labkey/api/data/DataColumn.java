@@ -571,18 +571,16 @@ public class DataColumn extends DisplayColumn
         else
         {
             String formatted = formatValue(ctx, value, getTextExpressionCompiled(ctx), getFormat(), getDisplayUnit());
+            HtmlString html = getRequiresHtmlFiltering() ? HtmlString.of(formatted) : HtmlString.unsafe(formatted);
 
-            if (getRequiresHtmlFiltering())
-                formatted = PageFlowUtil.filter(formatted);
-
-            if (formatted.isEmpty())
-                formatted = "&nbsp;";
+            if (html.isEmpty())
+                hsb.append(HtmlString.NBSP);
             else if (isPreserveNewlines())
-                formatted = formatted.replaceAll("\\n", "<br>\n");
+                hsb.append(HtmlString.unsafe(html.toString().replaceAll("\\n", "<br>\n")));
             else if (value instanceof Date)
-                formatted = "<nobr>" + formatted + "</nobr>";
-
-            hsb.unsafeAppend(formatted);
+                hsb.startTag("nobr").append(html).endTag("nobr");
+            else
+                hsb.append(html);
         }
 
         return hsb.getHtmlString();

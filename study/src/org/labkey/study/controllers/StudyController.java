@@ -991,7 +991,7 @@ public class StudyController extends BaseStudyController
 
             HtmlStringBuilder sb = HtmlStringBuilder.of();
             if (def.getDescription() != null && !def.getDescription().isEmpty())
-                sb.unsafeAppend(PageFlowUtil.filter(def.getDescription(), true, true)).unsafeAppend("<br/>");
+                sb.append(HtmlString.unsafe(PageFlowUtil.filter(def.getDescription(), true, true))).unsafeAppend("<br/>");
             CohortFilter cohortFilter = queryView instanceof StudyQueryView studyQueryView ? studyQueryView.getCohortFilter() : null;
             if (cohortFilter != null)
                 sb.unsafeAppend("<br/><span><b>Cohort:</b> ").append(cohortFilter.getDescription(getContainer(), getUser())).unsafeAppend("</span>");
