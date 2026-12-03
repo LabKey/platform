@@ -907,7 +907,7 @@ public class AssayController extends SpringActionController
                     {
                         HttpServletResponse response = getViewContext().getResponse();
 
-                        response.reset();
+                        ResponseHelper.resetContent(response);
                         response.setContentType("application/zip");
                         ResponseHelper.setContentDisposition(response, ResponseHelper.ContentDispositionType.attachment, "sampleQCData.zip");
                         ZipOutputStream stream = new ZipOutputStream(response.getOutputStream());

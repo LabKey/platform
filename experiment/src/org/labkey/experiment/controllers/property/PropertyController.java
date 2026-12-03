@@ -96,6 +96,7 @@ import org.labkey.api.util.JavaScriptFragment;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.SessionTempFileHolder;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.URLHelper;
@@ -1443,7 +1444,7 @@ public class PropertyController extends SpringActionController
         @Override
         public void export(InferForm inferForm, HttpServletResponse response, BindException errors) throws Exception
         {
-            response.reset();
+            ResponseHelper.resetContent(response);
             response.setContentType("text/html");
 
             try (OutputStream out = response.getOutputStream(); PrintWriter writer = PrintWriters.getPrintWriter(out))

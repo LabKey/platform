@@ -27,6 +27,7 @@ import org.junit.Test;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.ResponseHelper;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import jakarta.servlet.http.HttpServletResponse;
@@ -343,14 +344,7 @@ public class ApiJsonWriter extends ApiResponseWriter
         // If the entire response so far is buffered in memory, we get a do-over.
         if (!response.isCommitted())
         {
-            // Retain content-type and character encoding as reset() clears these
-            var contentType = response.getContentType();
-            var characterEncoding = response.getCharacterEncoding();
-
-            response.reset();
-
-            response.setContentType(contentType);
-            response.setCharacterEncoding(characterEncoding);
+            ResponseHelper.resetBody(response);
 
             jg = new JsonFactory().createGenerator(getWriter());
             initGenerator();

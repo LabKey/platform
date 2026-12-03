@@ -19,15 +19,26 @@ package org.labkey.api.util;
 // place to centralize some common usages
 
 import org.jetbrains.annotations.NotNull;
+import org.junit.Assert;
+import org.junit.Test;
+import org.labkey.api.collections.CaseInsensitiveHashSet;
+import org.labkey.api.collections.CaseInsensitiveLinkedHashMap;
 import org.labkey.api.view.ViewContext;
+import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.springframework.http.ContentDisposition;
+import org.springframework.mock.web.MockHttpServletResponse;
 
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.StringTokenizer;
+import java.util.function.Consumer;
 
 import static jakarta.servlet.http.HttpServletResponse.SC_NOT_MODIFIED;
 
@@ -81,6 +92,49 @@ public class ResponseHelper
         }
     }
 
+
+    /** Headers describing a response body, cleared by {@link #resetContent} */
+    public static final Set<String> CONTENT_HEADERS = Set.of("Content-Type", "Content-Disposition", "Content-Length", "Content-Encoding", "Content-Range", "ETag", "Last-Modified");
+    /** Pass to {@link #resetContent(HttpServletResponse, List)} when the caller sets its own caching */
+    public static final List<String> CACHE_HEADERS = List.of("Cache-Control", "Pragma", "Expires");
+
+    /**
+     * Use instead of {@link HttpServletResponse#reset()} before writing new content or an error: discards the body,
+     * status, and {@link #CONTENT_HEADERS}, but keeps every other header, including cookies and the security headers
+     * set by filters.
+     */
+    public static void resetContent(HttpServletResponse response)
+    {
+        resetContent(response, List.of());
+    }
+
+    /** Like {@link #resetContent(HttpServletResponse)}, but also clears {@code alsoClear}, e.g. cache headers the caller replaces */
+    public static void resetContent(HttpServletResponse response, List<String> alsoClear)
+    {
+        CaseInsensitiveHashSet headersToClear = new CaseInsensitiveHashSet(CONTENT_HEADERS);
+        headersToClear.addAll(alsoClear);
+        reset(response, headersToClear);
+    }
+
+    /** Use instead of {@link HttpServletResponse#reset()} to rewrite a body of the same type: keeps every header except Content-Length */
+    public static void resetBody(HttpServletResponse response)
+    {
+        reset(response, new CaseInsensitiveHashSet("Content-Length"));
+    }
+
+    // reset() rather than resetBuffer(), which leaves getOutputStream() throwing after an earlier getWriter()
+    private static void reset(HttpServletResponse response, Set<String> headersToClear)
+    {
+        Map<String, List<String>> kept = new CaseInsensitiveLinkedHashMap<>();
+        for (String name : response.getHeaderNames())
+        {
+            if (!headersToClear.contains(name) && !kept.containsKey(name))
+                kept.put(name, List.copyOf(response.getHeaders(name)));
+        }
+        //noinspection ServletResponseReset
+        response.reset();
+        kept.forEach((name, values) -> values.forEach(value -> response.addHeader(name, value)));
+    }
 
     public static void setNoCache(HttpServletResponse response)
     {
@@ -358,4 +412,68 @@ public class ResponseHelper
         return true;
     }
 
+    public static class TestCase extends Assert
+    {
+        private static final String CSP = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
+        private static final String VARY = "Vary";
+        private static final String ROBOTS = "X-Robots-Tag";
+
+        private record Case(String description, Consumer<HttpServletResponse> reset, Set<String> cleared) {}
+
+        private static MockHttpServletResponse populate() throws IOException
+        {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            response.setHeader(CSP, "default-src 'self'");
+            response.addCookie(new Cookie("X-LABKEY-CSRF", "token"));
+            response.addCookie(new Cookie("JSESSIONID", "session"));
+            response.addHeader(VARY, "Cookie");
+            response.addHeader(VARY, "Accept-Encoding");
+            response.setHeader(ROBOTS, "noindex");
+            setNoCache(response);
+            response.setContentType("text/html;charset=UTF-8");
+            setContentDisposition(response, ContentDispositionType.attachment, "stale.txt");
+            response.setContentLength(5);
+            response.setHeader("ETag", "stale");
+            response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            response.getWriter().write("stale");
+            return response;
+        }
+
+        @Test
+        public void testReset() throws IOException
+        {
+            Set<String> contentAndCache = new CaseInsensitiveHashSet(CONTENT_HEADERS);
+            contentAndCache.addAll(CACHE_HEADERS);
+
+            for (Case c : List.of(
+                new Case("resetContent", ResponseHelper::resetContent, new CaseInsensitiveHashSet(CONTENT_HEADERS)),
+                new Case("resetContent with lower-case cache headers", r -> resetContent(r, CACHE_HEADERS.stream().map(String::toLowerCase).toList()), contentAndCache),
+                new Case("resetBody", ResponseHelper::resetBody, new CaseInsensitiveHashSet("Content-Length"))))
+            {
+                MockHttpServletResponse response = populate();
+                Map<String, List<String>> before = new CaseInsensitiveLinkedHashMap<>();
+                response.getHeaderNames().forEach(name -> before.put(name, response.getHeaders(name)));
+
+                c.reset().accept(response);
+
+                assertEquals(c.description(), HttpServletResponse.SC_OK, response.getStatus());
+                assertEquals(c.description(), 0, response.getContentAsByteArray().length);
+                before.forEach((name, values) -> {
+                    if (c.cleared().contains(name))
+                        assertNull(c.description() + ": " + name, response.getHeader(name));
+                    else
+                        assertEquals(c.description() + ": " + name, values, response.getHeaders(name));
+                });
+            }
+        }
+
+        @Test
+        public void testResetBodyKeepsCharset() throws IOException
+        {
+            MockHttpServletResponse response = populate();
+            resetBody(response);
+            assertEquals("text/html;charset=UTF-8", response.getContentType());
+            assertEquals("UTF-8", response.getCharacterEncoding());
+        }
+    }
 }

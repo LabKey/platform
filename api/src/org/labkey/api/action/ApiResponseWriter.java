@@ -30,6 +30,7 @@ import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.ExpectedException;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.view.BadRequestException;
 import org.labkey.api.view.HttpStatusException;
@@ -389,7 +390,7 @@ public abstract class ApiResponseWriter implements AutoCloseable
     protected void resetOutput() throws IOException
     {
         if (!getResponse().isCommitted())
-            getResponse().reset();
+            ResponseHelper.resetBody(getResponse());
     }
 
     protected abstract void writeObject(Object object) throws IOException;

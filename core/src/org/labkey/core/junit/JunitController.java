@@ -48,6 +48,7 @@ import org.labkey.api.test.TestTimeout;
 import org.labkey.api.test.TestWhen;
 import org.labkey.api.util.CPUTimer;
 import org.labkey.api.util.PageFlowUtil;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HttpView;
@@ -594,7 +595,7 @@ public class JunitController extends SpringActionController
                     list.removeFirst();
                 list.add(statusString);
 
-                response.reset();
+                ResponseHelper.resetContent(response);
                 response.setStatus(status);
 
                 PrintWriter out = response.getWriter();
