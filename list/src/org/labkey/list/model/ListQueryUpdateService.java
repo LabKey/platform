@@ -628,19 +628,21 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
 
                 try
                 {
+                    ListItemAttachmentParent parent = new ListItemAttachmentParent(entityId, Objects.requireNonNullElse(ContainerManager.getForId(rowContainerId), container));
+
                     // Remove prior attachment -- only includes columns which are modified in this update
                     for (ColumnInfo col : modifiedAttachmentColumns)
                     {
                         Object value = oldRow.get(col.getName());
                         if (null != value)
                         {
-                            AttachmentService.get().deleteAttachment(new ListItemAttachmentParent(entityId, _list.getContainer()), value.toString(), user);
+                            AttachmentService.get().deleteAttachment(parent, value.toString(), user);
                         }
                     }
 
                     // Update attachments
                     if (!attachmentFiles.isEmpty())
-                        AttachmentService.get().addAttachments(new ListItemAttachmentParent(entityId, _list.getContainer()), attachmentFiles, user);
+                        AttachmentService.get().addAttachments(parent, attachmentFiles, user);
                 }
                 catch (AttachmentService.DuplicateFilenameException | AttachmentService.FileTooLargeException e)
                 {

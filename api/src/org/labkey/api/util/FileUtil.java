@@ -25,9 +25,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jmock.Expectations;
-import org.jmock.Mockery;
-import org.jmock.lib.legacy.ClassImposteriser;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.cloud.CloudStoreService;
@@ -106,7 +103,9 @@ public class FileUtil
 
     private static final ThreadLocal<HashSet<Path>> tempPaths = ThreadLocal.withInitial(HashSet::new);
 
-    private static Pattern extensionChecker;
+    private record ExtensionChecker(List<String> allowedExtensions, Pattern pattern) {}
+
+    private static volatile ExtensionChecker extensionChecker;
 
     public static void startRequest()
     {
@@ -330,23 +329,25 @@ public class FileUtil
 
     public static String isAllowedFileName(String s, boolean checkFileExtension)
     {
-        return isAllowedFileName(s, checkFileExtension, AppProps.getInstance());
+        AppProps appProps = AppProps.getInstance();
+        return isAllowedFileName(s, appProps.isInvalidFilenameBlocked(), checkFileExtension ? appProps.getAllowedExtensions() : null);
     }
 
-    static String isAllowedFileName(String s, boolean checkFileExtension, AppProps appProps)
+    /** @param allowedExtensions null skips the extension check; empty allows any extension */
+    static String isAllowedFileName(String s, boolean blockInvalidNames, @Nullable List<String> allowedExtensions)
     {
-        if (appProps.isInvalidFilenameBlocked())
+        if (blockInvalidNames)
         {
             String msg = validateFileName(s);
             if (msg != null)
                 return msg;
         }
 
-        if (checkFileExtension)
+        if (allowedExtensions != null)
         {
-            String badExtension = checkExtension(s, AppProps.getInstance());
+            String badExtension = checkExtension(s, allowedExtensions);
             if (badExtension != null)
-                return "This file type [" + badExtension + "] is not allowed. Accepted file extensions: " + AppProps.getInstance().getAllowedExtensions();
+                return "This file type [" + badExtension + "] is not allowed. Accepted file extensions: " + allowedExtensions;
         }
         return null;
     }
@@ -356,25 +357,30 @@ public class FileUtil
         return StringUtilsLabKey.validateLegalNames(s, restrictedPrintable, "Filename");
     }
 
-    private static String checkExtension(String filename, AppProps appProps)
+    private static @Nullable String checkExtension(String filename, List<String> allowedExtensions)
     {
         // If the allow list is empty, allow any extension
-        if (appProps.getAllowedExtensions().isEmpty())
+        if (allowedExtensions.isEmpty())
             return null;
 
-        if (extensionChecker == null)
-            setExtensionChecker(appProps);
+        ExtensionChecker checker = extensionChecker;
+        // Rebuild when the list differs so callers passing their own list never see, or leave behind, another list's pattern
+        if (checker == null || !checker.allowedExtensions().equals(allowedExtensions))
+        {
+            checker = new ExtensionChecker(List.copyOf(allowedExtensions), createExtensionPattern(allowedExtensions));
+            extensionChecker = checker;
+        }
 
         String extension = FilenameUtils.getExtension(filename);
-        return extensionChecker.matcher(filename).matches() ? null : extension;
+        return checker.pattern().matcher(filename).matches() ? null : extension;
     }
 
-    private static void setExtensionChecker(AppProps appProps)
+    private static Pattern createExtensionPattern(List<String> allowedExtensions)
     {
         // Regex encode the allowed extensions (escape periods and add '|' optional matcher)
-        String allowedExtensions = appProps.getAllowedExtensions().stream().map(Pattern::quote).collect(Collectors.joining("|"));
+        String alternatives = allowedExtensions.stream().map(Pattern::quote).collect(Collectors.joining("|"));
         // Allow any extension in the list unless it is preceded by a '.' which we use as a proxy for double/multi extensions
-        extensionChecker = Pattern.compile(String.format("^[^\\.]*(%1$s)$", allowedExtensions), Pattern.CASE_INSENSITIVE);
+        return Pattern.compile(String.format("^[^\\.]*(%1$s)$", alternatives), Pattern.CASE_INSENSITIVE);
     }
 
     public static void clearExtensionChecker()
@@ -2380,51 +2386,42 @@ quickScan:
         @Test
         public void testAllowedFileName()
         {
-            //Test Setup
-            Mockery _context = new Mockery();
-            _context.setImposteriser(ClassImposteriser.INSTANCE);
-            AppProps mockProps = _context.mock(AppProps.class);
-            _context.checking(new Expectations(){{
-                allowing(mockProps).isInvalidFilenameBlocked();
-                will(returnValue(true));
-            }});
+            assertNull(isAllowedFileName("a", true, null));
+            assertNull(isAllowedFileName("a-b", true, null));
+            assertNull(isAllowedFileName("a - b", true, null));
+            assertNull(isAllowedFileName("a- b", true, null));
+            assertNull(isAllowedFileName("a--b", true, null));
+            assertNull(isAllowedFileName("a -- b", true, null));
+            assertNull(isAllowedFileName("a-- b", true, null));
+            assertNull(isAllowedFileName("a b", true, null));
+            assertNull(isAllowedFileName("a%b", true, null));
+            assertNull(isAllowedFileName("a$b", true, null));
+            assertNull(isAllowedFileName("%ab", true, null));
 
-            assertNull(isAllowedFileName("a", false, mockProps));
-            assertNull(isAllowedFileName("a-b", false, mockProps));
-            assertNull(isAllowedFileName("a - b", false, mockProps));
-            assertNull(isAllowedFileName("a- b", false, mockProps));
-            assertNull(isAllowedFileName("a--b", false, mockProps));
-            assertNull(isAllowedFileName("a -- b", false, mockProps));
-            assertNull(isAllowedFileName("a-- b", false, mockProps));
-            assertNull(isAllowedFileName("a b", false, mockProps));
-            assertNull(isAllowedFileName("a%b", false, mockProps));
-            assertNull(isAllowedFileName("a$b", false, mockProps));
-            assertNull(isAllowedFileName("%ab", false, mockProps));
-
-            assertNotNull(isAllowedFileName(null, false, mockProps));
-            assertNotNull(isAllowedFileName("", false, mockProps));
-            assertNotNull(isAllowedFileName(" ", false, mockProps));
-            assertNotNull(isAllowedFileName("a\tb", false, mockProps));
-            assertNotNull(isAllowedFileName("-a", false, mockProps));
-            assertNotNull(isAllowedFileName(" -a", false, mockProps));
-            assertNotNull(isAllowedFileName("a -b", false, mockProps));
-            assertNotNull(isAllowedFileName("--a", false, mockProps));
-            assertNotNull(isAllowedFileName(" --a", false, mockProps));
-            assertNotNull(isAllowedFileName("a --b", false, mockProps));
-            assertNotNull(isAllowedFileName("a ---b", false, mockProps));
-            assertNotNull(isAllowedFileName("a/b", false, mockProps));
-            assertNotNull(isAllowedFileName("a\b", false, mockProps));
-            assertNotNull(isAllowedFileName("a:b", false, mockProps));
-            assertNotNull(isAllowedFileName("a*b", false, mockProps));
-            assertNotNull(isAllowedFileName("a?b", false, mockProps));
-            assertNotNull(isAllowedFileName("a<b", false, mockProps));
-            assertNotNull(isAllowedFileName("a>b", false, mockProps));
-            assertNotNull(isAllowedFileName("a\"b", false, mockProps));
-            assertNotNull(isAllowedFileName("a|b", false, mockProps));
-            assertNotNull(isAllowedFileName("a`b", false, mockProps));
-            assertNotNull(isAllowedFileName("$ab", false, mockProps));
-            assertNotNull(isAllowedFileName("-ab", false, mockProps));
-            assertNotNull(isAllowedFileName("a`b", false, mockProps));
+            assertNotNull(isAllowedFileName(null, true, null));
+            assertNotNull(isAllowedFileName("", true, null));
+            assertNotNull(isAllowedFileName(" ", true, null));
+            assertNotNull(isAllowedFileName("a\tb", true, null));
+            assertNotNull(isAllowedFileName("-a", true, null));
+            assertNotNull(isAllowedFileName(" -a", true, null));
+            assertNotNull(isAllowedFileName("a -b", true, null));
+            assertNotNull(isAllowedFileName("--a", true, null));
+            assertNotNull(isAllowedFileName(" --a", true, null));
+            assertNotNull(isAllowedFileName("a --b", true, null));
+            assertNotNull(isAllowedFileName("a ---b", true, null));
+            assertNotNull(isAllowedFileName("a/b", true, null));
+            assertNotNull(isAllowedFileName("a\b", true, null));
+            assertNotNull(isAllowedFileName("a:b", true, null));
+            assertNotNull(isAllowedFileName("a*b", true, null));
+            assertNotNull(isAllowedFileName("a?b", true, null));
+            assertNotNull(isAllowedFileName("a<b", true, null));
+            assertNotNull(isAllowedFileName("a>b", true, null));
+            assertNotNull(isAllowedFileName("a\"b", true, null));
+            assertNotNull(isAllowedFileName("a|b", true, null));
+            assertNotNull(isAllowedFileName("a`b", true, null));
+            assertNotNull(isAllowedFileName("$ab", true, null));
+            assertNotNull(isAllowedFileName("-ab", true, null));
+            assertNotNull(isAllowedFileName("a`b", true, null));
         }
 
         @Test
@@ -2439,26 +2436,20 @@ quickScan:
                     ".xlsx",
                     ".l-()[]{}1☃");
 
-            //Test Setup
-            Mockery _context = new Mockery();
-            _context.setImposteriser(ClassImposteriser.INSTANCE);
-            AppProps mockProps = _context.mock(AppProps.class);
-            _context.checking(new Expectations(){{
-                allowing(mockProps).getAllowedExtensions();
-                will(returnValue(allowedExtensions));
-            }});
+            assertNull("Extension should be allowed", checkExtension("test.txt", allowedExtensions));
+            assertNull("Multiple extension should be allowed", checkExtension("archive.tar.gz", allowedExtensions));
+            assertNull("Case-insensitive extension should be allowed", checkExtension("archive.TaR.Gz", allowedExtensions));
+            assertNull("Special characters aren't escaped properly", checkExtension("my test.l-()[]{}1☃", allowedExtensions));
+            assertNull("Numeric extension should be allowed", checkExtension("test.1", allowedExtensions));
+            assertNotNull("Multiple extension matched when it shouldn't", checkExtension("tar.gz", allowedExtensions));
+            assertNotNull("Matched unlist extension", checkExtension("my test.notListed", allowedExtensions));
+            assertNotNull("Combined multiple extension matched incorrectly", checkExtension("multi.a_v.tar", allowedExtensions));
+            assertNotNull("Multi-multi extension matched unexpectedly", checkExtension("multi.not.tar.gz", allowedExtensions));
+            assertNotNull("No extension matched unexpectedly", checkExtension("No extension", allowedExtensions));
 
-
-            assertNull("Extension should be allowed", checkExtension("test.txt", mockProps));
-            assertNull("Multiple extension should be allowed", checkExtension("archive.tar.gz", mockProps));
-            assertNull("Case-insensitive extension should be allowed", checkExtension("archive.TaR.Gz", mockProps));
-            assertNull("Special characters aren't escaped properly", checkExtension("my test.l-()[]{}1☃", mockProps));
-            assertNull("Numeric extension should be allowed", checkExtension("test.1", mockProps));
-            assertNotNull("Multiple extension matched when it shouldn't", checkExtension("tar.gz", mockProps));
-            assertNotNull("Matched unlist extension", checkExtension("my test.notListed", mockProps));
-            assertNotNull("Combined multiple extension matched incorrectly", checkExtension("multi.a_v.tar", mockProps));
-            assertNotNull("Multi-multi extension matched unexpectedly", checkExtension("multi.not.tar.gz", mockProps));
-            assertNotNull("No extension matched unexpectedly", checkExtension("No extension", mockProps));
+            assertNull("Extension should be allowed", isAllowedFileName("test.txt", false, allowedExtensions));
+            assertNotNull("Matched unlisted extension", isAllowedFileName("my test.notListed", false, allowedExtensions));
+            assertNull("Cached pattern from a previous list was used", checkExtension("my test.notListed", List.of(".notListed")));
         }
 
         @Test
@@ -2466,21 +2457,11 @@ quickScan:
         {
             List<String> allowedExtensions = Collections.emptyList();
 
-            //Test Setup
-            Mockery _context;
-            _context = new Mockery();
-            _context.setImposteriser(ClassImposteriser.INSTANCE);
-            AppProps mockProps = _context.mock(AppProps.class);
-            _context.checking(new Expectations(){{
-                allowing(mockProps).getAllowedExtensions();
-                will(returnValue(allowedExtensions));
-            }});
-
-            assertNull("Special characters aren't escaped properly", checkExtension("my test.l-()[]{}1☃", mockProps));
-            assertNull("Unlisted extension should be allowed, but wasn't", checkExtension("my test.notListed", mockProps));
-            assertNull("Combined extension should be allowed, but wasn't", checkExtension("multi.tar.a_v", mockProps));
-            assertNull("No extension should be allowed, but wasn't", checkExtension("No extension", mockProps));
-            assertNull("Numeric extension should be allowed", checkExtension("test.1", mockProps));
+            assertNull("Special characters aren't escaped properly", checkExtension("my test.l-()[]{}1☃", allowedExtensions));
+            assertNull("Unlisted extension should be allowed, but wasn't", checkExtension("my test.notListed", allowedExtensions));
+            assertNull("Combined extension should be allowed, but wasn't", checkExtension("multi.tar.a_v", allowedExtensions));
+            assertNull("No extension should be allowed, but wasn't", checkExtension("No extension", allowedExtensions));
+            assertNull("Numeric extension should be allowed", checkExtension("test.1", allowedExtensions));
         }
 
         @Test
