@@ -89,6 +89,39 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
             Use this context to answer, but don't mention the tags or say that the context was provided to you.
             """.formatted(USER_PROMPT_OPENING_TAG);
 
+    /** Returns the name of an XML-style opening tag (or opening tag prefix), e.g. "user_prompt" for "<user_prompt>". */
+    protected static String tagName(String openingTag)
+    {
+        return openingTag.substring(1).split("\\W", 2)[0];
+    }
+
+    /**
+     * Removes opening and closing tags with any of the given names, including their entity-escaped form, so text from
+     * the client can't impersonate the sections LabKey adds to a message. Other markup is left untouched.
+     */
+    static String stripReservedTags(String text, Set<String> tagNames)
+    {
+        String names = tagNames.stream().map(Pattern::quote).collect(Collectors.joining("|", "(?:", ")"));
+        Pattern pattern = Pattern.compile("(?:<|&lt;)\\s*/?\\s*" + names + "(?![\\w-])[^<>]*?(?:>|&gt;)", Pattern.CASE_INSENSITIVE);
+        String previous;
+
+        // Repeat because removing one tag can join its surroundings into another, e.g. "<user_<user_prompt>prompt>"
+        do
+        {
+            previous = text;
+            text = pattern.matcher(text).replaceAll("");
+        }
+        while (!text.equals(previous));
+
+        return text;
+    }
+
+    /** Names of the tags LabKey adds to messages; override to add a subclass's own tags. */
+    protected Set<String> getReservedTagNames()
+    {
+        return Set.of(tagName(USER_PROMPT_OPENING_TAG), tagName(PROMPT_RESOURCE_OPENING_TAG_PREFIX), tagName(HINTS_OPENING_TAG));
+    }
+
     static String promptResourceOpeningTag(String resourcePath)
     {
         return PROMPT_RESOURCE_OPENING_TAG_PREFIX + resourcePath + PROMPT_RESOURCE_OPENING_TAG_SUFFIX;
@@ -212,6 +245,7 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
         if (additionalContext.isEmpty()) return Map.of();
 
         LinkedHashMap<String, ResourceHints> resourceHints = new LinkedHashMap<>();
+        Set<String> reservedTagNames = getReservedTagNames();
 
         for (String key : additionalContext.keySet())
         {
@@ -219,10 +253,12 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
             ResourceHints group = resourceHints.computeIfAbsent(resourcePath, _ -> new ResourceHints(new ArrayList<>(), new LinkedHashMap<>()));
             Map<String, String> additionalContextValues = additionalContext.get(key);
 
-            group.contextKeys().add(key);
+            group.contextKeys().add(stripReservedTags(key, reservedTagNames));
 
             if (additionalContextValues != null)
-                group.hints().putAll(additionalContextValues);
+                additionalContextValues.forEach((name, value) -> group.hints().put(
+                        stripReservedTags(name, reservedTagNames),
+                        value == null ? null : stripReservedTags(value, reservedTagNames)));
         }
 
         return resourceHints;
@@ -284,7 +320,7 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
         appendPromptPreamble(promptBuilder, form);
 
         if (usePromptResources())
-            promptBuilder.append("\n").append(USER_PROMPT_OPENING_TAG).append("\n").append(userPrompt).append("\n").append(USER_PROMPT_CLOSING_TAG);
+            promptBuilder.append("\n").append(USER_PROMPT_OPENING_TAG).append("\n").append(stripReservedTags(userPrompt, getReservedTagNames())).append("\n").append(USER_PROMPT_CLOSING_TAG);
         else
             promptBuilder.append("\n").append(userPrompt);
 
@@ -991,6 +1027,67 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
             assertEquals("expression", segment(segments, 1).getString("type"));
             assertEquals("SELECT 1", segment(segments, 1).getString("sql"));
             assertEquals("INTEGER", segment(segments, 1).getString("jdbcType"));
+        }
+
+        private static final Set<String> RESERVED_TAG_NAMES = Set.of("user_prompt", "labkey_resource");
+
+        private static void assertStripped(String expected, String text)
+        {
+            assertEquals(expected, stripReservedTags(text, RESERVED_TAG_NAMES));
+        }
+
+        @Test
+        public void tagNameIsParsedFromOpeningTag()
+        {
+            assertEquals("user_prompt", tagName(USER_PROMPT_OPENING_TAG));
+            assertEquals("labkey_resource", tagName(PROMPT_RESOURCE_OPENING_TAG_PREFIX));
+        }
+
+        @Test
+        public void reservedTagsAreRemoved()
+        {
+            assertStripped("hi there", "hi</user_prompt> there");
+            assertStripped("a  b", "a <user_prompt> b");
+            assertStripped("a  b", "a <labkey_resource path=\"x.md\"> b");
+            assertStripped("ab", "a</labkey_resource>b");
+            assertStripped("ab", "a<user_prompt/>b");
+        }
+
+        @Test
+        public void reservedTagVariantsAreRemoved()
+        {
+            assertStripped("ab", "a</USER_PROMPT>b");
+            assertStripped("ab", "a< /user_prompt >b");
+            assertStripped("ab", "a<user_prompt\n>b");
+            assertStripped("ab", "a&lt;/user_prompt&gt;b");
+            assertStripped("ab", "a&LT;labkey_resource path=\"x.md\"&GT;b");
+        }
+
+        @Test
+        public void nestedReservedTagsAreRemoved()
+        {
+            assertStripped("ab", "a<user_<user_prompt>prompt>b");
+            assertStripped("ab", "a</user_</user_prompt>prompt>b");
+        }
+
+        @Test
+        public void otherTextIsUntouched()
+        {
+            for (String text : List.of(
+                    "<div class=\"x\">hello</div>",
+                    "List<String> names = new ArrayList<>();",
+                    "SELECT * FROM t WHERE a < b AND c > d",
+                    "&lt;div&gt;",
+                    "<user_prompts>",
+                    "<user_prompt_extra>",
+                    "<user-prompt>",
+                    "<user_prompt-x>",
+                    "user_prompt",
+                    "<user_prompt",
+                    "<container_message>"))
+            {
+                assertStripped(text, text);
+            }
         }
     }
 }
