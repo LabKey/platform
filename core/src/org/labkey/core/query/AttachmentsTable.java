@@ -38,6 +38,7 @@ public class AttachmentsTable extends FilteredTable<CoreQuerySchema>
     public AttachmentsTable(@NotNull CoreQuerySchema userSchema, ContainerFilter cf)
     {
         super(CoreSchema.getInstance().getTableInfoAttachmentPointers(), userSchema, cf);
+        setName(CoreQuerySchema.ATTACHMENTS_TABLE_NAME);
         wrapAllColumns(true);
         getMutableColumnOrThrow("RowId").setHidden(true);
         getMutableColumnOrThrow("AttachmentId").setHidden(true);
