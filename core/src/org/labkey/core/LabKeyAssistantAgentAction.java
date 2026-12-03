@@ -39,6 +39,7 @@ import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -198,6 +199,14 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
                 "success", Boolean.TRUE,
                 "conversationId", getConversationId(),
                 "segments", segments));
+    }
+
+    @Override
+    protected Set<String> getReservedTagNames()
+    {
+        Set<String> names = new HashSet<>(super.getReservedTagNames());
+        names.add(tagName(CONTAINER_MESSAGE_OPENING_TAG));
+        return names;
     }
 
     @Override
