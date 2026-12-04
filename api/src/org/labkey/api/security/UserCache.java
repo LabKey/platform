@@ -28,6 +28,7 @@ import org.labkey.api.data.TableSelector;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.view.HttpView;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -59,7 +60,7 @@ class UserCache
     {
         if (userId > Integer.MAX_VALUE)
             throw new IllegalStateException("Unexpected userid: " + userId);
-        User user = getUserCollections().getUserIdMap().get((int)userId);
+        User user = getUserCollections().userIdMap().get((int)userId);
 
         // these should really be readonly
         return null != user ? user.cloneUser() : null;
@@ -68,7 +69,7 @@ class UserCache
     // Return a new copy of the User with this email address, or null if user doesn't exist
     static @Nullable User getUser(ValidEmail email)
     {
-        User user = getUserCollections().getEmailMap().get(email);
+        User user = getUserCollections().emailMap().get(email);
 
         // these should really be readonly
         return null != user ? user.cloneUser() : null;
@@ -77,7 +78,7 @@ class UserCache
     // Return a new copy of the User with this display name, or null if user doesn't exist
     static @Nullable User getUser(String displayName)
     {
-        User user = getUserCollections().getDisplayNameMap().get(displayName);
+        User user = getUserCollections().displayNameMap().get(displayName);
 
         // these should really be readonly
         return null != user ? user.cloneUser() : null;
@@ -87,7 +88,7 @@ class UserCache
     // affecting cached users. Collection is ordered by email... maybe it should be ordered by display name?
     static @NotNull Collection<User> getActiveUsers()
     {
-        List<User> activeUsers = getUserCollections().getActiveUsers();
+        List<User> activeUsers = getUserCollections().activeUsers();
 
         return activeUsers
             .stream()
@@ -99,7 +100,7 @@ class UserCache
     // without affecting cached users. Collection is ordered randomly... maybe it should be ordered by display name?
     static @NotNull Collection<User> getActiveAndInactiveUsers()
     {
-        Collection<User> users = getUserCollections().getUserIdMap().values();
+        Collection<User> users = getUserCollections().userIdMap().values();
 
         return users
             .stream()
@@ -109,27 +110,27 @@ class UserCache
 
     static @NotNull List<Integer> getUserIds()
     {
-        return new LinkedList<>(getUserCollections().getUserIdMap().keySet());
+        return new LinkedList<>(getUserCollections().userIdMap().keySet());
     }
 
     static @NotNull Map<ValidEmail, User> getUserEmailMap()
     {
-        return getUserCollections().getEmailMap();
+        return getUserCollections().emailMap();
     }
 
     static int getActiveUserCount()
     {
-        return getUserCollections().getActiveUserCount();
+        return getUserCollections().activeUserCount();
     }
 
     static int getActiveRealUserCount()
     {
-        return getUserCollections().getActiveRealUserCount();
+        return getUserCollections().activeRealUserCount();
     }
 
     static int getSystemUserCount()
     {
-        return getUserCollections().getSystemUserCount();
+        return getUserCollections().systemUserCount();
     }
 
     /**
@@ -148,59 +149,21 @@ class UserCache
     }
 
 
-    private static class UserCollections
+    // activeRealUserCount is used only by startup to exclude demo users created for eval content etc.
+    private record UserCollections(Map<Integer, User> userIdMap, Map<ValidEmail, User> emailMap,
+                                   Map<String, User> displayNameMap, List<User> activeUsers, int activeRealUserCount,
+                                   int systemUserCount)
     {
-        private final Map<Integer, User> _userIdMap;
-        private final Map<ValidEmail, User> _emailMap;
-        private final Map<String, User> _displayNameMap;
-        private final List<User> _activeUsers;
-        private final int _realUserCount;
-        private final int _systemUserCount;
-
-        private UserCollections(Map<Integer, User> userIdMap, Map<ValidEmail, User> emailMap, Map<String, User> displayNameMap, List<User> activeUsers, int realUserCount, int systemUserCount)
+        private UserCollections
         {
-            _userIdMap = Collections.unmodifiableMap(userIdMap);
-            _emailMap = Collections.unmodifiableMap(emailMap);
-            _displayNameMap = displayNameMap;
-            _activeUsers = Collections.unmodifiableList(activeUsers);
-            _realUserCount = realUserCount;
-            _systemUserCount = systemUserCount;
+            userIdMap = Collections.unmodifiableMap(userIdMap);
+            emailMap = Collections.unmodifiableMap(emailMap);
+            activeUsers = Collections.unmodifiableList(activeUsers);
         }
 
-        private Map<Integer, User> getUserIdMap()
+        private int activeUserCount()
         {
-            return _userIdMap;
-        }
-
-        private Map<ValidEmail, User> getEmailMap()
-        {
-            return _emailMap;
-        }
-
-        private Map<String, User> getDisplayNameMap()
-        {
-            return _displayNameMap;
-        }
-
-        private List<User> getActiveUsers()
-        {
-            return _activeUsers;
-        }
-
-        private int getActiveUserCount()
-        {
-            return _activeUsers.size();
-        }
-
-        // used only by startup to exclude demo users created for eval content etc.
-        private int getActiveRealUserCount()
-        {
-            return _realUserCount;
-        }
-
-        private int getSystemUserCount()
-        {
-            return _systemUserCount;
+            return activeUsers.size();
         }
     }
 
@@ -210,19 +173,14 @@ class UserCache
         @Override
         public UserCollections load(@NotNull String key, @Nullable Object argument)
         {
-            Collection<User> allUsers = new TableSelector(CORE.getTableInfoUsers(), null, new Sort("Email")).getCollection(User.class);
-
-            Map<Integer, User> userIdMap = new IntHashMap<>((int)(1.3 * allUsers.size()));
-            Map<ValidEmail, User> emailMap = new HashMap<>((int)(1.3 * allUsers.size()));
-            Map<String, User> displayNameMap = new HashMap<>((int)(1.3 * allUsers.size()));
-            List<User> activeUsers = new LinkedList<>();
-            int realUserCount = 0;
-            int systemUserCount = 0;
+            Map<Integer, User> userIdMap = new IntHashMap<>();
+            Map<ValidEmail, User> emailMap = new HashMap<>();
+            Map<String, User> displayNameMap = new HashMap<>();
+            List<User> activeUsers = new ArrayList<>();
 
             // We're using the same User object in multiple lists... UserCache must clone all users it returns to prevent
             // concurrency issues (e.g., a caller might indirectly modify a cached User's group list, leading to stale credentials)
-            for (User user : allUsers)
-            {
+            new TableSelector(CORE.getTableInfoUsers(), null, new Sort("Email")).forEach(User.class, user -> {
                 Integer userId = user.getUserId();
                 userIdMap.put(userId, user);
                 displayNameMap.put(user.getFriendlyName(), user);
@@ -239,13 +197,17 @@ class UserCache
                 }
 
                 if (user.isActive())
-                {
                     activeUsers.add(user);
-                    if (!user.getEmail().endsWith("@local.test"))
-                        realUserCount++;
-                    if (user.isSystem())
-                        systemUserCount++;
-                }
+            });
+
+            int realUserCount = 0;
+            int systemUserCount = 0;
+            for (User user : activeUsers)
+            {
+                if (!user.getEmail().endsWith("@local.test"))
+                    realUserCount++;
+                if (user.isSystem())
+                    systemUserCount++;
             }
 
             return new UserCollections(userIdMap, emailMap, displayNameMap, activeUsers, realUserCount, systemUserCount);
