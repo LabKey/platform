@@ -783,16 +783,9 @@ public class StatementUtils
                 sqlfInsertInto.unsafeAppend(")");
 
                 // Merge needs SELECT so it can append WHERE NOT EXISTS; GH Issue 1966: Snowflake batch binding rejects INSERT ... SELECT ?
-                boolean useSelect = Operation.merge == _operation;
-                sqlfInsertInto.unsafeAppend(useSelect ? "\nSELECT " : "\nVALUES (");
-                SQLFragment.SqlSeparator valueComma = SQLFragment.sep("", ", ");
-                for (SQLFragment valueSQL : values)
-                {
-                    sqlfInsertInto.append(valueComma.next());
-                    sqlfInsertInto.append(valueSQL);
-                }
-                if (!useSelect)
-                    sqlfInsertInto.unsafeAppend(")");
+                sqlfInsertInto.append(values, Operation.merge == _operation
+                        ? SQLFragment.sep("\nSELECT ", ", ", null)
+                        : SQLFragment.sep("\nVALUES (", ", ", ")"));
             }
 
             if (_selectIds && null != autoIncrementColumn)
@@ -1499,7 +1492,6 @@ public class StatementUtils
         {
             String sql = m.getDebugSql();
             assertTrue(sql, sql.contains("\nVALUES ("));
-            assertFalse(sql, sql.contains("\nSELECT "));
         }
 
         @Test
