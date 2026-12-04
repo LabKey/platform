@@ -4227,7 +4227,8 @@ if (!LABKEY.DataRegions) {
             locked = false,
             lastLeft = 0,
             pos = [ 0, 0, 0, 0 ],
-            domObserver = null;
+            domObserver = null,
+            resizeObserver = null;
 
         // init
         var floatRow = headerRow
@@ -4300,6 +4301,11 @@ if (!LABKEY.DataRegions) {
                 domObserver.disconnect();
                 domObserver = null;
             }
+
+            if (resizeObserver) {
+                resizeObserver.disconnect();
+                resizeObserver = null;
+            }
         };
 
         /**
@@ -4333,6 +4339,8 @@ if (!LABKEY.DataRegions) {
                 left: pos[0] - window.pageXOffset + floatRow.width() - floatPaging.width(),
                 top: floatRow.height()
             });
+
+            onScroll();
         };
 
         /**
@@ -4421,6 +4429,10 @@ if (!LABKEY.DataRegions) {
                     m.addedNodes.forEach(domTask);
                 }));
         domObserver.observe(document,{childList: true, subtree: true}); // Issue 13121, 50939
+
+        // Catches layout shifts that add no nodes, like the animated panel drawer above the grid
+        resizeObserver = new ResizeObserver(function() { resizeTask(); });
+        resizeObserver.observe(document.body);
 
         // ensure that resize/scroll fire at the end of initialization
         domTask();
