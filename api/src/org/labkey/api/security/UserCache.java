@@ -158,6 +158,7 @@ class UserCache
         {
             userIdMap = Collections.unmodifiableMap(userIdMap);
             emailMap = Collections.unmodifiableMap(emailMap);
+            displayNameMap = Collections.unmodifiableMap(displayNameMap);
             activeUsers = Collections.unmodifiableList(activeUsers);
         }
 
@@ -200,15 +201,8 @@ class UserCache
                     activeUsers.add(user);
             });
 
-            int realUserCount = 0;
-            int systemUserCount = 0;
-            for (User user : activeUsers)
-            {
-                if (!user.getEmail().endsWith("@local.test"))
-                    realUserCount++;
-                if (user.isSystem())
-                    systemUserCount++;
-            }
+            int realUserCount = (int) activeUsers.stream().filter(u -> !u.getEmail().endsWith("@local.test")).count();
+            int systemUserCount = (int) activeUsers.stream().filter(User::isSystem).count();
 
             return new UserCollections(userIdMap, emailMap, displayNameMap, activeUsers, realUserCount, systemUserCount);
         }
