@@ -1354,21 +1354,15 @@ public abstract class AbstractAssayProvider implements AssayProvider
         if (OptionalFeatureService.get().isFeatureEnabled(DEPRECATED_ARBITRARY_TRANSFORM_SCRIPT_PATHS))
             return null;
 
+        // Fail closed: no usable file root (or a cloud root, which has no @scripts) means no location to trust
         FileContentService fileContentService = FileContentService.get();
-        if (fileContentService == null)
-        {
-            LOG.warn("FileContentService is not available; unable to validate the location of transform script '{}'.", scriptFile.toNioPathForRead());
-            return null;
-        }
-
-        // Returns null when there's no usable file root and for cloud roots, which have no @scripts directory at all
-        // (see ScriptsResourceProvider).
-        java.nio.file.Path scriptsDir = fileContentService.getFileRootPath(container, FileContentService.ContentType.scripts);
+        java.nio.file.Path scriptsDir = fileContentService == null ? null : fileContentService.getFileRootPath(container, FileContentService.ContentType.scripts);
         if (scriptsDir == null)
         {
-            LOG.warn("Skipping the {} location check for transform script '{}': unable to resolve the directory for container '{}'.",
-                    FileContentService.SCRIPTS_LINK, scriptFile.toNioPathForRead(), container.getPath());
-            return null;
+            LOG.warn("Refusing transform script '{}': unable to resolve the {} directory for container '{}'.",
+                    scriptFile.toNioPathForRead(), FileContentService.SCRIPTS_LINK, container.getPath());
+            return "Transform scripts require this folder's " + FileContentService.SCRIPTS_LINK + " directory, which could not be resolved. " +
+                    "An administrator can enable the deprecated '" + DEPRECATED_ARBITRARY_TRANSFORM_SCRIPT_PATHS + "' feature to allow scripts elsewhere.";
         }
 
         // Normalize both sides (strip "." and "..", correct case on case-insensitive file systems) before comparing
