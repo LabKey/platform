@@ -20,6 +20,7 @@
 <%@ page import="org.labkey.api.settings.AppProps" %>
 <%@ page import="org.labkey.api.util.HtmlString" %>
 <%@ page import="org.labkey.api.view.template.ClientDependencies" %>
+<%@ page import="java.lang.Override" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
 <%@ taglib prefix="labkey" uri="http://www.labkey.org/taglib" %>
 <%!
@@ -51,7 +52,7 @@
     (function() {
         Ext4.QuickTips.init();
 
-        var R_EXTENSIONS = 'R,r';
+        const R_TYPE = <%=q(ExternalScriptEngineDefinition.Type.R.name())%>;
 
         // Rserve file sharing constants (these should map to RserveScriptEngine.ModusOperandi enums
         var FILE_EXCHANGE_CLOUD = 'Cloud';
@@ -184,7 +185,7 @@
             else
                 txt = '<b><span class="labkey-disabled">' +  Ext4.htmlEncode(value) + '</span></b><br>';
 
-            if (data.extensions === R_EXTENSIONS)
+            if (data.type === R_TYPE)
             {
                 if ((data.defaultContexts || []).length > 0)
                     txt = txt.concat('<i style="font-weight: bold">default : true</i><br>');
@@ -199,7 +200,7 @@
 
         var getEngineSpecificItems = function(record) {
             var items = [];
-            if (record.extensions === R_EXTENSIONS) {
+            if (record.type === R_TYPE) {
                 if (record.editor === 'docker') {
                     items = items.concat([{
                         name: 'pandocEnabled',
@@ -743,7 +744,7 @@
                     return false;
                 }
 
-                if (record.type === <%=q(ExternalScriptEngineDefinition.Type.R.name())%>) {
+                if (record.type === R_TYPE) {
                     var missing = CONTEXTS.filter(function(context) {
                         return defaultContexts.indexOf(context) === -1 && !getOtherSiteDefault(submitted, context) && !Ext4.getCmp('editEngine_default_' + context).isDisabled();
                     });
@@ -842,7 +843,7 @@
                         defaultR = null;
                         countR = 0;
                         Ext4.each(records, function (rec) {
-                            if (rec.data && rec.data.extensions === R_EXTENSIONS) {
+                            if (rec.data && rec.data.type === R_TYPE) {
                                 if ((rec.data.defaultContexts || []).indexOf('report') !== -1)
                                     defaultR = rec.data;
                                 countR++;
@@ -909,11 +910,10 @@
                     addMenu.removeAll();
                     Ext4.each(kinds, function(kind) {
                         var text = Ext4.htmlEncode(kind.menuLabel);
-                        if (!kind.available)
-                            text += '<br><span class="labkey-disabled">' + Ext4.htmlEncode(kind.unavailableReason) + '</span>';
                         addMenu.add({
                             id: 'add_' + kind.type + '_' + kind.kind,
                             text: text,
+                            // consider not adding the menu item if the engine is not available
                             disabled: !kind.available,
                             handler: function(item) { addEngine(item, kind); }
                         });
@@ -928,7 +928,7 @@
             // A new engine becomes the site default wherever its language has none
             record.supportedContexts = getSupportedContexts(record, record.fileExchange);
             record.defaultContexts = record.supportedContexts.filter(function(context) { return !getOtherSiteDefault(record, context); });
-            if (record.type === <%=q(ExternalScriptEngineDefinition.Type.R.name())%>) {
+            if (record.type === R_TYPE) {
                 if (countR > 0 && !defaultR) {
                     Ext4.Msg.confirm('Site default missing', "None of the existing R engine(s) has been set as 'Site Default'. A site default must be specified in order to add additional R engines. Continue?", function (btn) {
                         if (btn === 'yes')

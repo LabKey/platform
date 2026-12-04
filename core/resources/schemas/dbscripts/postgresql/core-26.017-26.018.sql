@@ -24,9 +24,9 @@ FROM (SELECT DISTINCT ON (Type, CASE WHEN Type = 'External' THEN RowId ELSE 0 EN
          CROSS JOIN (VALUES ('report'), ('transform'), ('pipeline')) AS ctx(Name)
 ON CONFLICT DO NOTHING;
 
--- The engine kind replaces the remote and docker flags in each definition's configuration
+-- The engine kind replaces the remote and docker flags in each definition's configuration; default is now a root mapping
 UPDATE core.ReportEngines
-SET Configuration = ((Configuration::jsonb - 'remote' - 'docker') || jsonb_build_object('kind',
+SET Configuration = ((Configuration::jsonb - 'remote' - 'docker' - 'default') ||jsonb_build_object('kind',
     CASE WHEN Configuration::jsonb ? 'kind' THEN Configuration::jsonb->>'kind'
          WHEN Type = 'R' AND Configuration::jsonb->>'docker' = 'true' THEN 'DOCKER'
          WHEN Type = 'R' AND Configuration::jsonb->>'remote' = 'true' THEN 'RSERVE'

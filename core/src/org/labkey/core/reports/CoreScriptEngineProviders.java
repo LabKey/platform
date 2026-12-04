@@ -29,7 +29,6 @@ import org.labkey.api.reports.ExternalScriptEngineDefinition;
 import org.labkey.api.reports.ExternalScriptEngineDefinition.EngineKind;
 import org.labkey.api.reports.ExternalScriptEngineDefinition.Type;
 import org.labkey.api.reports.ExternalScriptEngineFactory;
-import org.labkey.api.reports.LabKeyScriptEngineManager;
 import org.labkey.api.reports.LabKeyScriptEngineManager.EngineContext;
 import org.labkey.api.reports.ScriptEngineProvider;
 import org.labkey.api.reports.ScriptEngineProvider.Description;
@@ -73,21 +72,20 @@ public final class CoreScriptEngineProviders
 
         Function<ExternalScriptEngineDefinition, ScriptEngine> external = def -> new ExternalScriptEngineFactory(def).getScriptEngine();
 
-        registry.register(Type.R, EngineKind.LOCAL, new LocalProvider(def -> new RScriptEngineFactory(def).getScriptEngine(), () -> localDescription("New R Engine", rLocalTemplate(), null)));
+        registry.register(Type.R, EngineKind.LOCAL, new LocalProvider(def -> new RScriptEngineFactory(def).getScriptEngine(), () -> localDescription("New R Engine", rLocalTemplate())));
         registry.register(Type.R, EngineKind.RSERVE, new RserveProvider());
-        registry.register(Type.Python, EngineKind.LOCAL, new LocalProvider(PythonScriptEngine::new, () -> localDescription("New Python Engine", template("Python Scripting Engine", Type.Python, EngineKind.LOCAL, "Python", "py"), null)));
-        registry.register(Type.Perl, EngineKind.LOCAL, new LocalProvider(external, () -> localDescription("New Perl Engine", perlTemplate(),
-                LabKeyScriptEngineManager.get().getEngineDefinitions(Type.Perl).isEmpty() ? null : "A Perl engine is already configured")));
-        registry.register(Type.External, EngineKind.LOCAL, new LocalProvider(external, () -> localDescription("New External Engine", template("External", Type.External, EngineKind.LOCAL, null, null), null)));
+        registry.register(Type.Python, EngineKind.LOCAL, new LocalProvider(PythonScriptEngine::new, () -> localDescription("New Python Engine", template("Python Scripting Engine", Type.Python, EngineKind.LOCAL, "Python", "py"))));
+        registry.register(Type.Perl, EngineKind.LOCAL, new LocalProvider(external, () -> localDescription("New Perl Engine", perlTemplate())));
+        registry.register(Type.External, EngineKind.LOCAL, new LocalProvider(external, () -> localDescription("New External Engine", template("External", Type.External, EngineKind.LOCAL, null, null))));
         registry.register(Type.Jupyter, EngineKind.REMOTE, new JupyterProvider());
     }
 
     private static final String THIS_SERVER = "This server";
     private static final String R_OUTPUT_FILE = ExternalScriptEngine.SCRIPT_NAME_REPLACEMENT + ".Rout";
 
-    private static Description localDescription(String menuLabel, Map<String, Object> template, @Nullable String unavailableReason)
+    private static Description localDescription(String menuLabel, Map<String, Object> template)
     {
-        return new Description(menuLabel, THIS_SERVER, "local", unavailableReason, template);
+        return new Description(menuLabel, THIS_SERVER, "local", true, template);
     }
 
     private static Map<String, Object> template(String name, Type type, EngineKind kind, @Nullable String languageName, @Nullable String extensions)
@@ -183,7 +181,7 @@ public final class CoreScriptEngineProviders
                 paths.add(Map.of("localURI", FileContentService.get().getSiteDefaultRoot().toURI().toString(), "remoteURI", ""));
             template.put("pathMap", Map.of("localIgnoreCase", FileUtil.isCaseInsensitiveFileSystem(), "remoteIgnoreCase", false, "paths", paths));
 
-            return new Description("New Rserve Engine", "Rserve", "rserve", isAvailable() ? null : "Rserve requires the premium module", template);
+            return new Description("New Rserve Engine", "Rserve", "rserve", isAvailable(), template);
         }
 
         @Override
@@ -245,7 +243,7 @@ public final class CoreScriptEngineProviders
             Map<String, Object> template = template("Jupyter Report Engine", Type.Jupyter, EngineKind.REMOTE, "Python", "ipynb");
             template.put("sandboxed", true);
 
-            return new Description("New Jupyter Report Engine", "Jupyter service", "jupyter", isAvailable() ? null : "Jupyter reports require the premium module", template);
+            return new Description("New Jupyter Report Engine", "Jupyter service", "jupyter", isAvailable(), template);
         }
 
         @Override
@@ -290,6 +288,12 @@ public final class CoreScriptEngineProviders
             {
                 errors.rejectValue("remoteUrl", ERROR_MSG, e.getMessage());
             }
+        }
+
+        @Override
+        public boolean supportsContext(@NotNull ExternalScriptEngineDefinition def, @NotNull EngineContext context)
+        {
+            return context == EngineContext.report;
         }
     }
 }

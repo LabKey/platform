@@ -30,10 +30,9 @@ public interface ScriptEngineProvider
      * How the admin page offers this kind of engine.
      * @param runsOn label for where engines of this kind run, such as "This server"
      * @param editor name of the admin page's form section for this kind
-     * @param unavailableReason why the Add menu entry is disabled, or null when it is available
      * @param template property values a new engine of this kind starts from
      */
-    record Description(@NotNull String menuLabel, @NotNull String runsOn, @NotNull String editor, @Nullable String unavailableReason, @NotNull Map<String, Object> template)
+    record Description(@NotNull String menuLabel, @NotNull String runsOn, @NotNull String editor, boolean available, @NotNull Map<String, Object> template)
     {
     }
 

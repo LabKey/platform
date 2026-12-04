@@ -2221,8 +2221,7 @@ public class CoreController extends SpringActionController
                         kind.put("menuLabel", description.menuLabel());
                         kind.put("runsOn", description.runsOn());
                         kind.put("editor", description.editor());
-                        kind.put("available", description.unavailableReason() == null);
-                        kind.put("unavailableReason", description.unavailableReason());
+                        kind.put("available", description.available());
                         kind.put("template", description.template());
                         return kind;
                     })
