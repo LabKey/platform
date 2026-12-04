@@ -70,14 +70,14 @@ public class PlateStorageServiceImpl implements PlateStorageService
         // A projection query rather than PlateCache.getPlate per id: that loader runs populatePlate, which
         // materializes every well, well group and custom field only for these few scalars to be read off it.
         SQLFragment sql = new SQLFragment()
-                .append("SELECT p.RowId, p.PlateId, p.Name, p.Barcode, p.Container, p.Template, p.Archived,\n")
-                .append("       p.PlateSet AS PlateSetId, ps.Name AS PlateSetName, ps.Type AS PlateSetType,\n")
-                .append("       pt.Description AS PlateTypeName\n")
-                .append("FROM ").append(schema.getTableInfoPlate(), "p").append("\n")
-                .append("LEFT JOIN ").append(schema.getTableInfoPlateSet(), "ps").append(" ON ps.RowId = p.PlateSet\n")
-                .append("LEFT JOIN ").append(schema.getTableInfoPlateType(), "pt").append(" ON pt.RowId = p.PlateType\n")
-                .append("WHERE ").append(cf.getSQLFragment(schema.getSchema(), new SQLFragment("p.Container"))).append("\n")
-                .append("AND p.RowId ").appendInClause(plateRowIds, schema.getSchema().getSqlDialect());
+                .SELECT().unsafeAppend("p.RowId, p.PlateId, p.Name, p.Barcode, p.Container, p.Template, p.Archived,").NL()
+                .unsafeAppend("       p.PlateSet AS PlateSetId, ps.Name AS PlateSetName, ps.Type AS PlateSetType,").NL()
+                .unsafeAppend("       pt.Description AS PlateTypeName").NL()
+                .FROM().append(schema.getTableInfoPlate(), "p").NL()
+                .LEFT_JOIN().append(schema.getTableInfoPlateSet(), "ps").ON().unsafeAppend("ps.RowId = p.PlateSet").NL()
+                .LEFT_JOIN().append(schema.getTableInfoPlateType(), "pt").ON().unsafeAppend("pt.RowId = p.PlateType").NL()
+                .WHERE().append(cf.getSQLFragment(schema.getSchema(), SQLFragment.unsafe("p.Container"))).NL()
+                .AND().unsafeAppend("p.RowId").appendInClause(plateRowIds, schema.getSchema().getSqlDialect());
 
         new SqlSelector(schema.getSchema(), sql).forEach(rs -> {
             long rowId = rs.getLong(PlateTable.Column.RowId.name());
