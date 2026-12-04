@@ -1343,14 +1343,22 @@ public abstract class AbstractAssayProvider implements AssayProvider
      */
     private void validateScriptLocation(Container container, FileLike scriptFile, ValidationException validationErrors)
     {
+        String error = getScriptLocationError(container, scriptFile);
+        if (error != null)
+            validationErrors.addError(new SimpleValidationError(error, null, SEVERITY.ERROR, new HelpTopic("programmaticQC")));
+    }
+
+    /** Returns an error message if the script lies outside the container's @scripts directory, otherwise null. */
+    public static @Nullable String getScriptLocationError(Container container, FileLike scriptFile)
+    {
         if (OptionalFeatureService.get().isFeatureEnabled(DEPRECATED_ARBITRARY_TRANSFORM_SCRIPT_PATHS))
-            return;
+            return null;
 
         FileContentService fileContentService = FileContentService.get();
         if (fileContentService == null)
         {
             LOG.warn("FileContentService is not available; unable to validate the location of transform script '{}'.", scriptFile.toNioPathForRead());
-            return;
+            return null;
         }
 
         // Returns null when there's no usable file root and for cloud roots, which have no @scripts directory at all
@@ -1360,7 +1368,7 @@ public abstract class AbstractAssayProvider implements AssayProvider
         {
             LOG.warn("Skipping the {} location check for transform script '{}': unable to resolve the directory for container '{}'.",
                     FileContentService.SCRIPTS_LINK, scriptFile.toNioPathForRead(), container.getPath());
-            return;
+            return null;
         }
 
         // Normalize both sides (strip "." and "..", correct case on case-insensitive file systems) before comparing
@@ -1368,10 +1376,8 @@ public abstract class AbstractAssayProvider implements AssayProvider
         File normalizedScriptFile = FileUtil.getAbsoluteCaseSensitiveFile(scriptFile.toNioPathForRead().toFile());
 
         if (!URIUtil.isDescendant(scriptsDirFile.toURI(), normalizedScriptFile.toURI()))
-        {
-            validationErrors.addError(new SimpleValidationError("The transform script must exist within this folder's " +
-                    FileContentService.SCRIPTS_LINK + " directory.", null, SEVERITY.ERROR, new HelpTopic("programmaticQC")));
-        }
+            return "The transform script must exist within this folder's " + FileContentService.SCRIPTS_LINK + " directory.";
+        return null;
     }
 
     @NotNull
