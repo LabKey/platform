@@ -101,6 +101,9 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public ApiResponse execute(ParticipantCategorySpecification form, BindException errors) throws Exception
         {
+            if (!form.isNew())
+                throw new IllegalArgumentException("RowId must not be specified when creating a category, use updateParticipantCategory instead");
+
             ApiSimpleResponse resp = new ApiSimpleResponse();
 
             form.setContainer(getContainer().getId());
@@ -1237,11 +1240,13 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public ApiResponse execute(UpdateParticipantGroupForm form, BindException errors) throws Exception
         {
-            ParticipantGroup participantGroup = ParticipantGroupManager.getInstance().getParticipantGroup(getContainer(), getUser(), form.getRowId());
-            if (participantGroup == null)
+            ParticipantGroup cached = ParticipantGroupManager.getInstance().getParticipantGroup(getContainer(), getUser(), form.getRowId());
+            if (cached == null)
             {
                 throw new NotFoundException("Could not find participant group with rowId " + form.getRowId());
             }
+            // Edit a copy: the cached group is shared, and the save may still be rejected
+            ParticipantGroup participantGroup = new ParticipantGroup(cached);
             Set<String> participantIds = new HashSet<>(Arrays.asList(form.getParticipantIds() == null ? participantGroup.getParticipantIds() : form.getParticipantIds()));
             if (form.getEnsureParticipantIds() != null)
             {
