@@ -118,6 +118,7 @@ import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.LimitedUser;
 import org.labkey.api.security.User;
+import org.labkey.api.security.permissions.PlatformDeveloperPermission;
 import org.labkey.api.security.roles.EditorRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
@@ -2183,11 +2184,16 @@ public class XarReader extends AbstractXarImporter
             }
             else
             {
-                // A new assay design can carry transform scripts, so creating one needs the same permission as the designer
-                if (AssayService.get().getProvider(new ExpProtocolImpl(xarProtocol)) != null &&
-                        !getContainer().hasPermission(getUser(), DesignAssayPermission.class))
+                // Match the assay designer: design permission, plus platform developer for transform scripts
+                ExpProtocolImpl xarExpProtocol = new ExpProtocolImpl(xarProtocol);
+                AssayProvider provider = AssayService.get().getProvider(xarExpProtocol);
+                if (provider != null)
                 {
-                    throw new XarFormatException("You must have permission to design assays to import the assay design with LSID '" + protocolLSID + "'.");
+                    if (!getContainer().hasPermission(getUser(), DesignAssayPermission.class))
+                        throw new XarFormatException("You must have permission to design assays to import the assay design with LSID '" + protocolLSID + "'.");
+                    if (!provider.getValidationAndAnalysisScripts(xarExpProtocol, AssayProvider.Scope.ASSAY_DEF).isEmpty() &&
+                            !getContainer().hasPermission(getUser(), PlatformDeveloperPermission.class))
+                        throw new XarFormatException("You must be a platform developer or site admin to import the assay design with LSID '" + protocolLSID + "' because it configures transform scripts.");
                 }
                 protocol = ExperimentServiceImpl.get().saveProtocol(getUser(), xarProtocol);
             }
@@ -2719,6 +2725,16 @@ public class XarReader extends AbstractXarImporter
             }
             assertTrue(ExperimentService.get().getExpProtocols(c).stream().noneMatch(p -> ASSAY_NAME.equals(p.getName())));
 
+            try
+            {
+                importXar(c, assayXar(true), editorDesigner);
+                fail("Non-developer should not be able to import an assay design with transform scripts");
+            }
+            catch (XarFormatException expected)
+            {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("platform developer"));
+            }
+
             importXar(c, assayXar(), editorDesigner);
             getProtocol(c, ASSAY_NAME);
 
@@ -2731,6 +2747,16 @@ public class XarReader extends AbstractXarImporter
 
         private static String assayXar()
         {
+            return assayXar(false);
+        }
+
+        private static String assayXar(boolean withScript)
+        {
+            String script = !withScript ? "" : """
+                            <exp:Properties>
+                                <exp:SimpleVal Name="TransformScript" OntologyEntryURI="urn:lsid:${LSIDAuthority}:GeneralAssayProtocol.Folder-${Container.RowId}:%1$s#TransformScript" ValueType="String">/tmp/transform.R</exp:SimpleVal>
+                            </exp:Properties>
+                """.formatted(ASSAY_NAME);
             return """
                 <exp:ExperimentArchive xmlns:exp="http://cpas.fhcrc.org/exp/xml" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
                     <exp:ProtocolDefinitions>
@@ -2741,10 +2767,11 @@ public class XarReader extends AbstractXarImporter
                             <exp:MaxInputDataPerInstance>1</exp:MaxInputDataPerInstance>
                             <exp:OutputMaterialType>Material</exp:OutputMaterialType>
                             <exp:OutputDataType>Data</exp:OutputDataType>
+                %2$s
                         </exp:Protocol>
                     </exp:ProtocolDefinitions>
                 </exp:ExperimentArchive>
-                """.formatted(ASSAY_NAME);
+                """.formatted(ASSAY_NAME, script);
         }
 
         private static ExpProtocol getProtocol(Container c, String name)
