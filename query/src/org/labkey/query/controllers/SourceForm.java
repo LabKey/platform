@@ -39,6 +39,15 @@ public class SourceForm extends ViewForm implements HasBindParameters
     public String ff_metadataText;
     public QueryAction ff_redirect = QueryAction.sourceQuery;
 
+    // Query properties, edited alongside the source by the React editor. Null means "not supplied, leave alone",
+    // which is what the properties-less callers rely on.
+    public String name;
+    public String description;
+    public Boolean inheritable;
+    public Boolean hidden;
+
+    private boolean _metadataTextSupplied = false;
+
     public SourceForm()
     {
     }
@@ -82,11 +91,61 @@ public class SourceForm extends ViewForm implements HasBindParameters
 
     public void setFf_metadataText(String text)
     {
+        _metadataTextSupplied = true;
         ff_metadataText = PageFlowUtil.wafDecode(text);
+    }
+
+    /**
+     * Whether the caller sent ff_metadataText at all. A null value means "clear the metadata", so a caller that
+     * simply doesn't manage metadata has to be distinguishable from one clearing it.
+     */
+    public boolean hasMetadataText()
+    {
+        return _metadataTextSupplied;
     }
     public void setFf_redirect(String action)
     {
         ff_redirect = QueryAction.valueOf(action);
+    }
+
+    public String getName()
+    {
+        return name;
+    }
+
+    public void setName(String name)
+    {
+        this.name = name;
+    }
+
+    public String getDescription()
+    {
+        return description;
+    }
+
+    public void setDescription(String description)
+    {
+        this.description = description;
+    }
+
+    public Boolean getInheritable()
+    {
+        return inheritable;
+    }
+
+    public void setInheritable(Boolean inheritable)
+    {
+        this.inheritable = inheritable;
+    }
+
+    public Boolean getHidden()
+    {
+        return hidden;
+    }
+
+    public void setHidden(Boolean hidden)
+    {
+        this.hidden = hidden;
     }
 
     public String getDefaultMetadataText()

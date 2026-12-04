@@ -217,6 +217,7 @@ import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.MoveEntitiesPermission;
 import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.PlatformDeveloperPermission;
+import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.security.roles.EditorRole;
@@ -231,6 +232,8 @@ import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.DOM;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.FileUtil;
+import org.labkey.api.util.GUID;
+import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.JavaScriptFragment;
@@ -1295,8 +1298,9 @@ public class QueryController extends SpringActionController
         }
     }
 
-    // CONSIDER : deleting this action after the SQL editor UI changes are finalized, keep in mind that built-in views
-    // use this view as well via the edit metadata page.
+    // Reached from the Schema Browser and from the metadata editor's Edit Source button, which arrives with a
+    // #metadata fragment that the React app maps to a starting tab. Built-in tables come in that way too, so this
+    // must keep working for a query whose SQL is not editable.
     @RequiresPermission(ReadPermission.class)
     @Action(ActionType.SelectMetaData.class)  // Note: This action deals with just meta data; it AJAXes data into place using GetWebPartAction
     public class SourceQueryAction extends SimpleViewAction<SourceForm>
@@ -1333,50 +1337,9 @@ public class QueryController extends SpringActionController
             if (null == _queryDef)
                 throw new NotFoundException("Could not find the query '" + form.getQueryName() + "' in the schema '" + form.getSchemaName() + "'");
 
-            try
-            {
-                if (form.ff_queryText == null)
-                {
-                    form.ff_queryText = _queryDef.getSql();
-                    form.ff_metadataText = _queryDef.getMetadataXml();
-                    if (null == form.ff_metadataText)
-                        form.ff_metadataText = form.getDefaultMetadataText();
-                }
-
-                for (QueryException qpe : _queryDef.getParseErrors(_schema))
-                {
-                    errors.reject(ERROR_MSG, Objects.toString(qpe.getMessage(), qpe.toString()));
-                }
-            }
-            catch (Exception e)
-            {
-                try
-                {
-                    ExceptionUtil.logExceptionToMothership(getViewContext().getRequest(), e);
-                }
-                catch (Throwable t)
-                {
-                    //
-                }
-                errors.reject("ERROR_MSG", e.toString());
-                LOG.error("Error", e);
-            }
-
-            Renderable moduleWarning = null;
-            if (_queryDef instanceof ModuleCustomQueryDefinition mcqd && _queryDef.canEdit(getUser()))
-            {
-                moduleWarning = DIV(cl("labkey-warning-messages"),
-                        "This SQL query is defined in the '" + mcqd.getModuleName() + "' module in directory '" + mcqd.getSqlFile().getParent() + "'.",
-                                BR(),
-                                "Changes to this query will be reflected in all usages across different folders on the server."
-                        );
-            }
-
-            var sourceQueryView = new JspView<>("/org/labkey/query/view/sourceQuery.jsp", this, errors);
-            WebPartView<?> ret = sourceQueryView;
-            if (null != moduleWarning)
-                ret = new VBox(new HtmlView(moduleWarning), sourceQueryView);
-            return ret;
+            // The React app loads everything else, including the parse errors and the module-query warning, through
+            // GetQueryEditorDefinitionAction.
+            return ModuleHtmlView.get(ModuleLoader.getInstance().getModule("core"), ModuleHtmlView.getGeneratedViewPath("queryEditor"));
         }
 
         @Override
@@ -1387,6 +1350,131 @@ public class QueryController extends SpringActionController
             addSchemaActionNavTrail(root, _form.getSchemaKey(), _form.getQueryName());
 
             root.addChild("Edit " + _form.getQueryName());
+        }
+    }
+
+
+    /**
+     * Renames a query definition, rejecting a name already taken by another query or table (Issue 17766) and
+     * rewriting the tableName in its XML metadata to match (Issue 40895). Call after any metadata edit, so the
+     * rewrite lands on the metadata being saved. Returns false, with errors populated, if the name is taken.
+     */
+    private static boolean renameQueryDefinition(QueryDefinition queryDef, String newName, UserSchema schema, Container container, Errors errors) throws XmlException
+    {
+        if (StringUtils.isEmpty(newName) || newName.equalsIgnoreCase(queryDef.getName()))
+            return true;
+
+        if (null != QueryManager.get().getQueryDef(container, schema.getSchemaName(), newName, true)
+                || null != schema.getTable(newName, null))
+        {
+            errors.reject(ERROR_MSG, "A query or table with the name \"" + newName + "\" already exists.");
+            return false;
+        }
+
+        String metadataXml = queryDef.getMetadataXml();
+        if (null != metadataXml)
+        {
+            TablesDocument doc = TablesDocument.Factory.parse(metadataXml);
+            if (null != doc)
+            {
+                for (TableType tableType : doc.getTables().getTableArray())
+                {
+                    if (tableType.getTableName().equalsIgnoreCase(queryDef.getName()))
+                        tableType.setTableName(newName);
+                }
+                XmlOptions xmlOptions = new XmlOptions();
+                xmlOptions.setSavePrettyPrint();
+                // Don't use an explicit namespace, making the XML much more readable
+                xmlOptions.setUseDefaultNamespace();
+                queryDef.setMetadataXml(doc.xmlText(xmlOptions));
+            }
+        }
+
+        queryDef.setName(newName);
+        return true;
+    }
+
+
+    /**
+     * Everything the React query editor needs to render a query: its source, its properties, and what this user is
+     * allowed to change. Read-only; every edit flag here is advisory, and the save and delete actions re-check.
+     */
+    @RequiresPermission(ReadPermission.class)
+    @Action(ActionType.SelectMetaData.class)
+    public static class GetQueryEditorDefinitionAction extends ReadOnlyApiAction<SourceForm>
+    {
+        @Override
+        public ApiResponse execute(SourceForm form, BindException errors)
+        {
+            if (StringUtils.isEmpty(form.getSchemaName()))
+                throw new NotFoundException("schema name not specified");
+            if (StringUtils.isEmpty(form.getQueryName()))
+                throw new NotFoundException("query name not specified");
+
+            QuerySchema querySchema = DefaultSchema.get(getUser(), getContainer(), form.getSchemaKey());
+            if (!(querySchema instanceof UserSchema schema))
+                throw new NotFoundException("Could not find the schema '" + form.getSchemaName() + "' in the folder '" + getContainer().getPath() + "'");
+
+            QueryDefinition queryDef = schema.getQueryDef(form.getQueryName());
+            // getQueryDefForTable fabricates an empty definition for any name, so a typo would come back as a blank
+            // editor instead of a 404. Only fall back for a name the schema actually exposes.
+            if (null == queryDef && Sets.newCaseInsensitiveHashSet(schema.getTableNames()).contains(form.getQueryName()))
+                queryDef = schema.getQueryDefForTable(form.getQueryName());
+            if (null == queryDef)
+                throw new NotFoundException("Could not find the query '" + form.getQueryName() + "' in the schema '" + form.getSchemaName() + "'");
+
+            User user = getUser();
+            boolean canEdit = queryDef.canEdit(user);
+            boolean sqlEditable = queryDef.isSqlEditable();
+            boolean metadataEditable = queryDef.isMetadataEditable();
+
+            String metadataText = queryDef.getMetadataXml();
+            if (null == metadataText)
+                metadataText = form.getDefaultMetadataText();
+
+            ApiSimpleResponse response = new ApiSimpleResponse();
+            response.put("schemaName", queryDef.getSchemaPath().toString());
+            response.put("name", queryDef.getName());
+            response.put("description", queryDef.getDescription());
+            response.put("inheritable", queryDef.canInherit());
+            response.put("hidden", queryDef.isHidden());
+            response.put("queryText", queryDef.getSql());
+            response.put("metadataText", metadataText);
+            response.put("canEdit", canEdit);
+            response.put("canDelete", queryDef.canDelete(user));
+            response.put("canEditSql", canEdit && sqlEditable);
+            response.put("canEditMetadata", queryDef.canEditMetadata(user) && metadataEditable);
+            response.put("userDefined", queryDef.isUserDefined());
+            response.put("sqlEditable", sqlEditable);
+            response.put("metadataEditable", metadataEditable);
+            response.put("sqlHelpUrl", new HelpTopic("labkeySql").getHelpTopicHref());
+            response.put("metadataHelpUrl", new HelpTopic("metadataSql").getHelpTopicHref());
+
+            try
+            {
+                response.put("executeUrl", queryDef.urlFor(QueryAction.executeQuery, getContainer()).toString());
+            }
+            catch (Exception ignored)
+            {
+                // Matches the editor's long-standing tolerance for a query too broken to build a URL for.
+            }
+
+            if (queryDef instanceof ModuleCustomQueryDefinition mcqd && canEdit)
+            {
+                response.put("moduleName", mcqd.getModuleName());
+                response.put("moduleSqlDirectory", mcqd.getSqlFile().getParent());
+            }
+
+            JSONArray parseErrors = new JSONArray();
+            for (QueryException qpe : queryDef.getParseErrors(schema))
+            {
+                parseErrors.put(qpe instanceof QueryParseException qpex
+                        ? qpex.toJSON(queryDef.getSql())
+                        : new JSONObject().put("msg", Objects.toString(qpe.getMessage(), qpe.toString())));
+            }
+            response.put("parseErrors", parseErrors);
+
+            return response;
         }
     }
 
@@ -1565,8 +1653,10 @@ public class QueryController extends SpringActionController
                     queryDef.setSql(form.ff_queryText);
                 }
 
+                // Only touch the metadata when the caller sent the field. Without this a properties-only save, such
+                // as a rename, reads as "set the metadata to null" and silently deletes it.
                 String metadataText = StringUtils.trimToNull(form.ff_metadataText);
-                if (!Objects.equals(metadataText, queryDef.getMetadataXml()))
+                if (form.hasMetadataText() && !Objects.equals(metadataText, queryDef.getMetadataXml()))
                 {
                     if (queryDef.isMetadataEditable())
                     {
@@ -1587,7 +1677,33 @@ public class QueryController extends SpringActionController
                     }
                 }
 
+                // Properties are saved with the source so a single Save can't leave the two half-applied. Null means
+                // the caller didn't supply the field.
+                boolean propertyEdit = form.name != null || form.description != null || form.inheritable != null
+                        || form.hidden != null;
+                if (propertyEdit)
+                {
+                    if (!queryDef.canEdit(getUser()))
+                        throw new UnauthorizedException("Edit permissions are required.");
+                    if (!queryDef.getDefinitionContainer().getId().equals(getContainer().getId()))
+                        throw new NotFoundException("Query not found");
+
+                    if (form.description != null)
+                        queryDef.setDescription(form.description);
+                    if (form.inheritable != null)
+                        queryDef.setCanInherit(form.inheritable);
+                    if (form.hidden != null)
+                        queryDef.setIsHidden(form.hidden);
+
+                    // Last, so the metadata tableName rewrite lands on the metadata set above.
+                    if (!renameQueryDefinition(queryDef, form.name, _schema, getContainer(), errors))
+                        return null;
+                }
+
                 queryDef.save(getUser(), getContainer());
+
+                if (propertyEdit)
+                    response.put("name", queryDef.getName());
 
                 // the query was successfully saved, validate the query but return any errors in the success response
                 List<QueryParseException> parseErrors = new ArrayList<>();
@@ -1619,6 +1735,11 @@ public class QueryController extends SpringActionController
                 errors.reject(ERROR_MSG, "An exception occurred: " + e.getMessage());
                 LOG.error("Error", e);
             }
+            catch (XmlException e)
+            {
+                // Only reachable from the rename path, re-parsing metadata this action already validated.
+                errors.reject(ERROR_MSG, "Could not update the table name in the XML metadata: " + e.getMessage());
+            }
 
             if (errors.hasErrors())
                 return null;
@@ -1629,6 +1750,59 @@ public class QueryController extends SpringActionController
         }
 
      }
+
+
+    /**
+     * What depends on a query, so the editor's delete confirmation can warn before breaking them. Read-only, and
+     * deliberately separate from the delete itself: the modal asks for this only when it opens.
+     */
+    @RequiresPermission(ReadPermission.class)
+    @Action(ActionType.SelectMetaData.class)
+    public static class GetQueryDependentsAction extends ReadOnlyApiAction<SourceForm>
+    {
+        @Override
+        public ApiResponse execute(SourceForm form, BindException errors)
+        {
+            QueryDefinition queryDef = QueryService.get().getQueryDef(getUser(), getContainer(), form.getSchemaName(), form.getQueryName());
+            if (null == queryDef)
+                throw new NotFoundException("Could not find the query '" + form.getQueryName() + "' in the schema '" + form.getSchemaName() + "'");
+
+            ApiSimpleResponse response = new ApiSimpleResponse();
+            response.put("dependents", new JSONArray(queryDef.getDependents(getUser())));
+            response.put("success", true);
+            return response;
+        }
+    }
+
+
+    /** The API behind the editor's delete confirmation; DeleteQueryAction remains for the server-rendered page. */
+    @RequiresAllOf({EditQueriesPermission.class, DeletePermission.class})
+    @Action(ActionType.Configure.class)
+    public static class DeleteQueryApiAction extends MutatingApiAction<SourceForm>
+    {
+        @Override
+        public ApiResponse execute(SourceForm form, BindException errors)
+        {
+            QueryDefinition queryDef = QueryService.get().getQueryDef(getUser(), getContainer(), form.getSchemaName(), form.getQueryName());
+            if (null == queryDef)
+                throw new NotFoundException("Could not find the query '" + form.getQueryName() + "' in the schema '" + form.getSchemaName() + "'");
+            if (!queryDef.canDelete(getUser()))
+                throw new UnauthorizedException("This query can not be deleted.");
+
+            try
+            {
+                queryDef.delete(getUser());
+            }
+            catch (OptimisticConflictException ignored)
+            {
+                // Already gone, which is the outcome the caller asked for.
+            }
+
+            ApiSimpleResponse response = new ApiSimpleResponse();
+            response.put("success", true);
+            return response;
+        }
+    }
 
 
     // Trusted analysts who are editors can create and modify queries
@@ -3044,113 +3218,21 @@ public class QueryController extends SpringActionController
 
     @RequiresPermission(ReadPermission.class)
     @Action(ActionType.Configure.class)
-    public class PropertiesQueryAction extends FormViewAction<PropertiesForm>
+    /**
+     * Query properties now live in the query editor. This stays so the Schema Browser's "edit properties" link and
+     * any bookmarks keep working, and simply hands off.
+     */
+    public static class PropertiesQueryAction extends SimpleRedirectAction<SourceForm>
     {
-        PropertiesForm _form = null;
-        private String _queryName;
-
         @Override
-        public void validateCommand(PropertiesForm target, Errors errors)
+        public ActionURL getRedirectURL(SourceForm form)
         {
-        }
+            if (StringUtils.isEmpty(form.getSchemaName()) || StringUtils.isEmpty(form.getQueryName()))
+                throw new NotFoundException("schemaName and queryName are required.");
 
-        @Override
-        public ModelAndView getView(PropertiesForm form, boolean reshow, BindException errors)
-        {
-            // assertQueryExists requires that it be well-formed
-            // assertQueryExists(form);
-            QueryDefinition queryDef = form.getQueryDef();
-            _form = form;
-            _form.setDescription(queryDef.getDescription());
-            _form.setInheritable(queryDef.canInherit());
-            _form.setHidden(queryDef.isHidden());
-            setHelpTopic("editQueryProperties");
-            _queryName = form.getQueryName();
-
-            return new JspView<>("/org/labkey/query/view/propertiesQuery.jsp", form, errors);
-        }
-
-        @Override
-        public boolean handlePost(PropertiesForm form, BindException errors) throws Exception
-        {
-            // assertQueryExists requires that it be well-formed
-            // assertQueryExists(form);
-            if (!form.canEdit())
-            {
-                throw new UnauthorizedException();
-            }
-            QueryDefinition queryDef = form.getQueryDef();
-            _queryName = form.getQueryName();
-            if (!queryDef.getDefinitionContainer().getId().equals(getContainer().getId()))
-                throw new NotFoundException("Query not found");
-
-			_form = form;
-
-			if (!StringUtils.isEmpty(form.rename) && !form.rename.equalsIgnoreCase(queryDef.getName()))
-			{
-                // issue 17766: check if query or table exist with this name
-                if (null != QueryManager.get().getQueryDef(getContainer(), form.getSchemaName(), form.rename, true)
-                    || null != form.getSchema().getTable(form.rename,null))
-                {
-                    errors.reject(ERROR_MSG, "A query or table with the name \"" + form.rename + "\" already exists.");
-                    return false;
-                }
-
-                // Issue 40895: update queryName in xml metadata
-                updateXmlMetadata(queryDef);
-				queryDef.setName(form.rename);
-				// update form so getSuccessURL() works
-				_form = new PropertiesForm(form.getSchemaName(), form.rename);
-				_form.setViewContext(form.getViewContext());
-                _queryName = form.rename;
-			}
-
-            queryDef.setDescription(form.description);
-            queryDef.setCanInherit(form.inheritable);
-            queryDef.setIsHidden(form.hidden);
-            queryDef.save(getUser(), getContainer());
-            return true;
-        }
-
-        private void updateXmlMetadata(QueryDefinition queryDef) throws XmlException
-        {
-            if (null != queryDef.getMetadataXml())
-            {
-                TablesDocument doc = TablesDocument.Factory.parse(queryDef.getMetadataXml());
-                if (null != doc)
-                {
-                    for (TableType tableType : doc.getTables().getTableArray())
-                    {
-                        if (tableType.getTableName().equalsIgnoreCase(queryDef.getName()))
-                        {
-                            // update tableName in xml
-                            tableType.setTableName(_form.rename);
-                        }
-                    }
-                    XmlOptions xmlOptions = new XmlOptions();
-                    xmlOptions.setSavePrettyPrint();
-                    // Don't use an explicit namespace, making the XML much more readable
-                    xmlOptions.setUseDefaultNamespace();
-                    queryDef.setMetadataXml(doc.xmlText(xmlOptions));
-                }
-            }
-        }
-
-        @Override
-        public ActionURL getSuccessURL(PropertiesForm propertiesForm)
-        {
-            ActionURL url = new ActionURL(BeginAction.class, propertiesForm.getViewContext().getContainer());
-            url.addParameter("schemaName", propertiesForm.getSchemaName());
-            if (null != _queryName)
-                url.addParameter("queryName", _queryName);
-            return url;
-        }
-
-        @Override
-        public void addNavTrail(NavTree root)
-        {
-            new SchemaAction(_form).addNavTrail(root);
-            root.addChild("Edit query properties");
+            return new ActionURL(SourceQueryAction.class, getContainer())
+                    .addParameter("schemaName", form.getSchemaName())
+                    .addParameter(QueryParam.queryName.toString(), form.getQueryName());
         }
     }
 
@@ -8707,7 +8789,7 @@ public class QueryController extends SpringActionController
                     new ExcelWebQueryDefinitionAction(),
                 controller.new SaveQueryViewsAction(),
                 controller.new RenameQueryViewAction(),
-                controller.new PropertiesQueryAction(),
+                new PropertiesQueryAction(),
                 controller.new SelectRowsAction(),
                 new GetDataAction(),
                 controller.new ExecuteSqlAction(),
@@ -8792,6 +8874,217 @@ public class QueryController extends SpringActionController
                 controller.new NewQueryAction(),
                 new SaveSourceQueryAction()
             );
+        }
+    }
+
+    /**
+     * The controls on the query editor's save and delete paths. Each of these is a guard a client can't be trusted to apply, so
+     * they are exercised through a dispatched request rather than by calling the helpers directly.
+     */
+    public static class QueryEditorApiTestCase extends AbstractContainerScopingTest
+    {
+        private static final String SCHEMA = "core";
+        private static final String SQL = "SELECT Users.UserId FROM Users";
+
+        private Container _c;
+        private User _admin;
+
+        @Before
+        public void setUp()
+        {
+            _c = createContainer("queryEditorSave");
+            _admin = getAdmin();
+        }
+
+        private String createQuery(String name) throws Exception
+        {
+            QueryDefinition qd = QueryService.get().createQueryDef(_admin, _c, SchemaKey.fromString(SCHEMA), name);
+            qd.setSql(SQL);
+            qd.save(_admin, _c);
+            return name;
+        }
+
+        private QueryDefinition reload(String name)
+        {
+            return QueryService.get().getQueryDef(_admin, _c, SCHEMA, name);
+        }
+
+        /** The editor posts JSON, and so do these tests: the waf-encoded fields don't survive a URL round trip. */
+        private JSONObject saveBody(String queryName)
+        {
+            return new JSONObject().put("schemaName", SCHEMA).put("queryName", queryName);
+        }
+
+        private MockHttpServletResponse postSave(JSONObject body, User user) throws Exception
+        {
+            return postJson(new ActionURL(SaveSourceQueryAction.class, _c), user, body);
+        }
+
+        private JSONObject postSaveOk(JSONObject body, User user) throws Exception
+        {
+            MockHttpServletResponse response = postSave(body, user);
+            assertStatus(HttpServletResponse.SC_OK, response);
+            return new JSONObject(response.getContentAsString());
+        }
+
+        /** The client wafEncodes both text fields; the form must decode them or every query would save mangled. */
+        @Test
+        public void testQueryTextIsWafDecoded() throws Exception
+        {
+            String name = createQuery("wafDecode");
+            String sql = "SELECT Users.UserId FROM Users WHERE Users.DisplayName <> 'a<b>c'";
+            String xml = "<tables xmlns=\"http://labkey.org/data/xml\"><table tableName=\"" + name
+                    + "\" tableDbType=\"NOT_IN_DB\"><columns/></table></tables>";
+
+            JSONObject response = postSaveOk(saveBody(name)
+                    .put("ff_queryText", PageFlowUtil.wafEncode(sql))
+                    .put("ff_metadataText", PageFlowUtil.wafEncode(xml)), _admin);
+
+            QueryDefinition after = reload(name);
+            assertEquals("SQL should round-trip through wafEncode/wafDecode", sql, after.getSql());
+            assertNotNull("Metadata should round-trip too; save returned " + response, after.getMetadataXml());
+        }
+
+        /** Metadata must not be able to re-label a column as PHI, which would relax, not tighten, access. */
+        @Test
+        public void testPhiAndProtectedMetadataRejected() throws Exception
+        {
+            String name = createQuery("phiMetadata");
+
+            // phi and protected are elements, not attributes; as attributes they are silently ignored.
+            for (String element : List.of("<phi>Limited</phi>", "<protected>true</protected>"))
+            {
+                String xml = "<tables xmlns=\"http://labkey.org/data/xml\"><table tableName=\"" + name
+                        + "\" tableDbType=\"NOT_IN_DB\"><columns><column columnName=\"UserId\">" + element
+                        + "</column></columns></table></tables>";
+                MockHttpServletResponse response = postSave(
+                        saveBody(name).put("ff_metadataText", PageFlowUtil.wafEncode(xml)), _admin);
+
+                assertNotEquals(element + " must be rejected; body was " + response.getContentAsString(),
+                        HttpServletResponse.SC_OK, response.getStatus());
+                assertNull(element + " must not be persisted", reload(name).getMetadataXml());
+            }
+        }
+
+        /** Issue 17766: a rename must not collide with an existing query. */
+        @Test
+        public void testRenameRejectsDuplicateName() throws Exception
+        {
+            String target = createQuery("renameTarget");
+            String source = createQuery("renameSource");
+
+            // A rejected rename comes back as an API error, not a 200 carrying success:false.
+            MockHttpServletResponse response = postSave(saveBody(source).put("name", target), _admin);
+
+            assertNotEquals("Duplicate rename must not succeed", HttpServletResponse.SC_OK, response.getStatus());
+            assertTrue("Error should name the conflict, was: " + response.getContentAsString(),
+                    response.getContentAsString().contains("already exists"));
+            assertNotNull("Original query must survive a rejected rename", reload(source));
+            assertEquals("Target query must be untouched", SQL, reload(target).getSql());
+        }
+
+        /** Issue 40895: a rename has to carry the tableName in the XML metadata with it, or the metadata detaches. */
+        @Test
+        public void testRenameRewritesMetadataTableName() throws Exception
+        {
+            String name = createQuery("renameXml");
+            String renamed = "renameXmlAfter";
+            String xml = "<tables xmlns=\"http://labkey.org/data/xml\"><table tableName=\"" + name
+                    + "\" tableDbType=\"NOT_IN_DB\"><columns/></table></tables>";
+
+            JSONObject first = postSaveOk(saveBody(name).put("ff_metadataText", PageFlowUtil.wafEncode(xml)), _admin);
+            assertNotNull("Metadata must be saved before the rename; save returned " + first,
+                    reload(name).getMetadataXml());
+            postSaveOk(saveBody(name).put("name", renamed), _admin);
+
+            assertNull("Old name must no longer resolve", reload(name));
+            QueryDefinition after = reload(renamed);
+            assertNotNull("Renamed query must resolve", after);
+            assertTrue("tableName in the metadata must follow the rename, was: " + after.getMetadataXml(),
+                    after.getMetadataXml().contains("tableName=\"" + renamed + "\""));
+        }
+
+        /** Properties are optional on the wire; a caller that sends only SQL must not have them wiped. */
+        @Test
+        public void testOmittedPropertiesAreLeftAlone() throws Exception
+        {
+            String name = createQuery("keepProps");
+            QueryDefinition qd = reload(name);
+            qd.setDescription("keep me");
+            qd.setIsHidden(true);
+            qd.save(_admin, _c);
+
+            postSaveOk(saveBody(name).put("ff_queryText", PageFlowUtil.wafEncode(SQL)), _admin);
+
+            QueryDefinition after = reload(name);
+            assertEquals("Description must survive a source-only save", "keep me", after.getDescription());
+            assertTrue("Hidden must survive a source-only save", after.isHidden());
+        }
+
+        @Test
+        public void testDeleteRemovesTheQuery() throws Exception
+        {
+            String name = createQuery("deleteMe");
+
+            MockHttpServletResponse response = postJson(new ActionURL(DeleteQueryApiAction.class, _c),
+                    _admin, saveBody(name));
+
+            assertStatus(HttpServletResponse.SC_OK, response);
+            assertNull("Query should be gone", reload(name));
+        }
+
+        /** Deleting needs EditQueries as well as Delete; an Editor has the latter but not the former. */
+        @Test
+        public void testDeleteRequiresEditQueriesPermission() throws Exception
+        {
+            String name = createQuery("deleteDenied");
+            User editor = createUserInRole(_c, EditorRole.class);
+
+            MockHttpServletResponse response = postJson(new ActionURL(DeleteQueryApiAction.class, _c),
+                    editor, saveBody(name));
+
+            assertNotEquals("An Editor must not be able to delete a query", HttpServletResponse.SC_OK,
+                    response.getStatus());
+            assertNotNull("Query must survive a refused delete", reload(name));
+        }
+
+        /**
+         * The endpoint is a pass-through of QueryDefinition.getDependents, which reports what registered
+         * QueryChangeListeners know about - custom views, reports and the like - not every query whose SQL happens
+         * to name this one. So this pins the contract the editor relies on rather than LabKey's dependency tracking.
+         */
+        @Test
+        public void testDependentsEndpointReturnsAList() throws Exception
+        {
+            String name = createQuery("dependedOn");
+
+            MockHttpServletResponse response = get(new ActionURL(GetQueryDependentsAction.class, _c)
+                    .addParameter("schemaName", SCHEMA).addParameter("queryName", name), _admin);
+
+            assertStatus(HttpServletResponse.SC_OK, response);
+            assertNotNull("Response must carry a dependents array",
+                    new JSONObject(response.getContentAsString()).getJSONArray("dependents"));
+        }
+
+        @Test
+        public void testDependentsRejectsUnknownQuery() throws Exception
+        {
+            ActionURL url = new ActionURL(GetQueryDependentsAction.class, _c)
+                    .addParameter("schemaName", SCHEMA)
+                    .addParameter("queryName", "noSuchQuery" + GUID.makeGUID());
+
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, get(url, _admin));
+        }
+
+        /** getQueryDefForTable fabricates a definition for any name, so the read API has to reject unknown names. */
+        @Test
+        public void testEditorDefinitionRejectsUnknownQuery() throws Exception
+        {
+            ActionURL url = new ActionURL(GetQueryEditorDefinitionAction.class, _c)
+                    .addParameter("schemaName", SCHEMA)
+                    .addParameter("queryName", "noSuchQuery" + GUID.makeGUID());
+
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, get(url, _admin));
         }
     }
 
