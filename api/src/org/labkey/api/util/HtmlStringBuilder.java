@@ -15,6 +15,7 @@
  */
 package org.labkey.api.util;
 
+import com.google.errorprone.annotations.CompileTimeConstant;
 import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
 
@@ -71,7 +72,7 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
         return this;
     }
 
-    public HtmlStringBuilder unsafeAppend(String s)
+    public HtmlStringBuilder unsafeAppend(@CompileTimeConstant String s)
     {
         _sb.append(s);
         return this;
@@ -123,13 +124,14 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
      */
     private final static Pattern tagPattern = Pattern.compile("[a-zA-Z]+");
 
-    public HtmlStringBuilder startTag(@NotNull String tag)
+    public HtmlStringBuilder startTag(@NotNull @CompileTimeConstant String tag)
     {
         assert(tagPattern.matcher(tag).matches());
         _sb.append("<").append(tag).append(">");
         return this;
     }
-    public HtmlStringBuilder endTag(@NotNull String tag)
+
+    public HtmlStringBuilder endTag(@NotNull @CompileTimeConstant String tag)
     {
         assert(tagPattern.matcher(tag).matches());
         _sb.append("</").append(tag).append(">");
