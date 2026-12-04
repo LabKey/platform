@@ -782,13 +782,17 @@ public class StatementUtils
                 }
                 sqlfInsertInto.unsafeAppend(")");
 
-                sqlfInsertInto.unsafeAppend("\nSELECT ");
+                // Merge needs SELECT so it can append WHERE NOT EXISTS; GH Issue 1966: Snowflake batch binding rejects INSERT ... SELECT ?
+                boolean useSelect = Operation.merge == _operation;
+                sqlfInsertInto.unsafeAppend(useSelect ? "\nSELECT " : "\nVALUES (");
                 SQLFragment.SqlSeparator valueComma = SQLFragment.sep("", ", ");
                 for (SQLFragment valueSQL : values)
                 {
                     sqlfInsertInto.append(valueComma.next());
                     sqlfInsertInto.append(valueSQL);
                 }
+                if (!useSelect)
+                    sqlfInsertInto.unsafeAppend(")");
             }
 
             if (_selectIds && null != autoIncrementColumn)
@@ -1476,9 +1480,11 @@ public class StatementUtils
             try (Connection conn = getConnection())
             {
                 m = insertStatement(conn, principalsTable, container, user, true, true);
+                assertInsertUsesValues(m);
                 m.close(); m = null;
 
                 m = insertStatement(conn, testTable, container, user, true, true);
+                assertInsertUsesValues(m);
                 m.close(); m = null;
             }
             finally
@@ -1486,6 +1492,14 @@ public class StatementUtils
                 if (null != m)
                     m.close();
             }
+        }
+
+        // GH Issue 1966
+        private void assertInsertUsesValues(ParameterMapStatement m)
+        {
+            String sql = m.getDebugSql();
+            assertTrue(sql, sql.contains("\nVALUES ("));
+            assertFalse(sql, sql.contains("\nSELECT "));
         }
 
         @Test
