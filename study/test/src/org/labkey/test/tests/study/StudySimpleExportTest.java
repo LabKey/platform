@@ -51,6 +51,7 @@ import org.labkey.test.util.StudyHelper;
 import org.labkey.test.util.TestDataGenerator;
 import org.labkey.test.util.TextSearcher;
 import org.labkey.test.util.ext4cmp.Ext4GridRef;
+import org.labkey.test.pages.query.SourceQueryPage;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -1331,19 +1332,19 @@ public class StudySimpleExportTest extends StudyBaseTest
         createQuery(getCurrentContainerPath(), name, "core").clickSaveAndFinish();
         if (inherit || hidden)
         {
-            editQueryProperties("core", name);
+            SourceQueryPage sourceQueryPage = editQueryProperties("core", name);
             if (inherit)
-                selectOptionByValue(Locator.name("inheritable"), "true");
+                sourceQueryPage.setInheritable(true);
             if (hidden)
-                selectOptionByValue(Locator.name("hidden"), "true");
-            clickButton("Save");
+                sourceQueryPage.setHidden(true);
+            sourceQueryPage.clickSave();
         }
     }
 
     private void verifyQuery(String name, boolean inherit, boolean hidden)
     {
-        editQueryProperties("core", name);
-        assertEquals(String.valueOf(inherit), getSelectedOptionValue(Locator.name("inheritable")));
-        assertEquals(String.valueOf(hidden), getSelectedOptionValue(Locator.name("hidden")));
+        SourceQueryPage sourceQueryPage = editQueryProperties("core", name);
+        assertEquals("Wrong 'inheritable' value", inherit, sourceQueryPage.isInheritable());
+        assertEquals("Wrong 'hidden' value", hidden, sourceQueryPage.isHidden());
     }
 }
