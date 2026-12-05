@@ -1692,11 +1692,11 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 .unlogged(true)
                 // RowId and Container are used in many places so ensure they're created before use. Other indices can
                 // be added as a followup step
-                .addIndex("CREATE UNIQUE INDEX uq_${NAME}_rowid ON temp.${NAME} (rowid)")
-                .addIndex("CREATE INDEX idx_${NAME}_container ON temp.${NAME} (container)")
-                .addDeferredIndex("CREATE INDEX idx_${NAME}_root ON temp.${NAME} (rootmaterialrowid)")
+                .addIndex(SQLFragment.unsafe("CREATE UNIQUE INDEX uq_${NAME}_rowid ON temp.${NAME} (rowid)"))
+                .addIndex(SQLFragment.unsafe("CREATE INDEX idx_${NAME}_container ON temp.${NAME} (container)"))
+                .addDeferredIndex(SQLFragment.unsafe("CREATE INDEX idx_${NAME}_root ON temp.${NAME} (rootmaterialrowid)"))
                 // Deferred despite being UNIQUE. Source data guarantees uniqueness, and this is very expensive to build
-                .addDeferredIndex("CREATE UNIQUE INDEX uq_${NAME}_lsid ON temp.${NAME} (lsid)");
+                .addDeferredIndex(SQLFragment.unsafe("CREATE UNIQUE INDEX uq_${NAME}_lsid ON temp.${NAME} (lsid)"));
 
             getDomainIndexDdl().forEach(builder::addDeferredIndex);
 
@@ -1715,7 +1715,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
      * provisioned table repeats across every aliquot sharing that root. PostgreSQL only: SQL Server refuses an index
      * over a column as wide as a default string property, so a mirrored index there would fail the materialization.
      */
-    private List<String> getDomainIndexDdl()
+    private List<SQLFragment> getDomainIndexDdl()
     {
         if (!getExpSchema().getDbSchema().getSqlDialect().isPostgreSQL())
             return List.of();
@@ -1729,7 +1729,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
         if (null == kind)
             return List.of();
 
-        List<String> ddl = new ArrayList<>();
+        List<SQLFragment> ddl = new ArrayList<>();
         Set<String> distinctColumnLists = new HashSet<>();
 
         // Seeded with the provisioned columns the builder already indexes above: the kind's own indices (rowid, name)
@@ -1744,7 +1744,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 continue;
 
             List<String> names = new ArrayList<>();
-            List<String> identifiers = new ArrayList<>();
+            List<SQLFragment> identifiers = new ArrayList<>();
 
             for (ColumnInfo indexColumn : index.columns())
             {
@@ -1758,14 +1758,15 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 }
 
                 names.add(column.getName());
-                identifiers.add(column.getSelectIdentifier().getSql().getSQL());
+                identifiers.add(new SQLFragment().appendIdentifier(column.getSelectIdentifier()));
             }
 
             if (names.isEmpty() || !distinctColumnLists.add(indexKey(names)))
                 continue;
 
             // Ordinal names because ${NAME} is already 33 of the 63 chars Postgres allows before it silently truncates and collides.
-            ddl.add("CREATE INDEX idx_${NAME}_d" + ddl.size() + " ON temp.${NAME} (" + String.join(", ", identifiers) + ")");
+            ddl.add(SQLFragment.unsafe("CREATE INDEX idx_${NAME}_d").appendValue(ddl.size())
+                .unsafeAppend(" ON temp.${NAME} (").append(identifiers, ", ").unsafeAppend(")"));
         }
 
         return ddl;
@@ -1860,8 +1861,8 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             SQLFragment select,
             @Nullable SQLFragment uptodate,
             Supplier<String> supplier,
-            @Nullable Collection<String> indexes,
-            @Nullable Collection<String> deferredIndexes,
+            @Nullable Collection<SQLFragment> indexes,
+            @Nullable Collection<SQLFragment> deferredIndexes,
             long maxTimeToCache,
             boolean isSelectIntoSql,
             boolean unlogged,
@@ -3127,9 +3128,9 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             insertAliquots(st, "R1", 3);
 
             ExpMaterialTableImpl table = getSamplesTable(st);
-            List<String> ddl = table.getDomainIndexDdl();
+            List<SQLFragment> ddl = table.getDomainIndexDdl();
             assertEquals("Expected the domain's one index to be mirrored: " + ddl, 1, ddl.size());
-            assertFalse("Mirrored index must not be unique: " + ddl.getFirst(), ddl.getFirst().contains("UNIQUE"));
+            assertFalse("Mirrored index must not be unique: " + ddl.getFirst().getSQL(), ddl.getFirst().getSQL().contains("UNIQUE"));
 
             // All four rows share the root's rootProp, so mirroring the domain's unique index as-is would fail the build.
             assertCacheMatchesFreshDerivation(table, st.getLSID());
