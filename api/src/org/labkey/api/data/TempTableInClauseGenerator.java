@@ -18,11 +18,13 @@ package org.labkey.api.data;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.cache.Cache;
 import org.labkey.api.cache.CacheManager;
+import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HashHelpers;
 
@@ -43,7 +45,7 @@ import java.util.stream.Stream;
 public class TempTableInClauseGenerator implements InClauseGenerator
 {
     private static final Cache<String, TempTableInfo> _tempTableCache =
-            CacheManager.getCache(String.class, 200, CacheManager.MINUTE * 5, "IN clause temp tables");
+            CacheManager.getCache(String.class, 200, CacheManager.HOUR, CacheManager.MINUTE * 5, "IN clause temp tables");
 
     // Need to set a supplier instead of setting the default temp schema directly because this class is constructed at
     // dialect init time, before schemas can be referenced.
@@ -132,16 +134,23 @@ public class TempTableInClauseGenerator implements InClauseGenerator
         if (null == sortedParameters)
             return null;
 
-        String cacheKey = getCacheKey(jdbcType, sortedParameters);
+        DbSchema tempSchema = _tempSchemaSupplier.get();
+        // UnloggedTableGeneration only detects resets in the LabKey database
+        boolean unlogged = tempSchema.getScope().isLabKeyScope();
+        // Scope by schema, so an external temp schema never reuses a LabKey table or vice versa
+        String cacheKey = tempSchema.getName() + "_" + getCacheKey(tempSchema, jdbcType, sortedParameters);
+        // A reset empties the table, so a new generation must not hit the old entry
+        if (unlogged)
+            cacheKey += "_" + UnloggedTableGeneration.current();
         TempTableInfo tempTableInfo = _tempTableCache.get(cacheKey);
         if (tempTableInfo == null)
         {
-            DbSchema tempSchema = _tempSchemaSupplier.get();
+            SqlDialect dialect = tempSchema.getSqlDialect();
             tempTableInfo = new TempTableInfo(tempSchema, "InClause", Collections.singletonList(new BaseColumnInfo("Id", jdbcType, 0, false)), null);
-            SQLFragment sqlCreate = SQLFragment.unsafe("CREATE TABLE ");
+            SQLFragment sqlCreate = SQLFragment.unsafe(unlogged ? "CREATE UNLOGGED TABLE " : "CREATE TABLE ");
             sqlCreate.append(tempTableInfo)
                 .unsafeAppend("\n(Id ")
-                .append(tempSchema.getSqlDialect().getSqlTypeNameAsSql(jdbcType))
+                .append(dialect.getSqlTypeNameAsSql(jdbcType))
                 .unsafeAppend(jdbcType == JdbcType.VARCHAR ? "(450)" : "")
                 .unsafeAppend(")");
 
@@ -150,33 +159,23 @@ public class TempTableInClauseGenerator implements InClauseGenerator
             try (var ignored = SpringActionController.ignoreSqlUpdates())
             {
                 new SqlExecutor(tempSchema).execute(sqlCreate);
-            }
-            tempTableInfo.track();
-            String tableName = tempTableInfo.getSelectName();
-            String sql1 = "INSERT INTO " + tableName + " (Id) VALUES (?)";
-            String sql100 = "INSERT INTO " + tableName + " (Id) VALUES (?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?)";
-            try
-            {
-                try (var ignored = SpringActionController.ignoreSqlUpdates())
+                tempTableInfo.track();
+                String tableName = tempTableInfo.getSelectName();
+                if (dialect.supportsArrays())
                 {
-                    if (jdbcType == JdbcType.VARCHAR)
-                        Table.batchExecute1String(tempSchema, sql1, (ArrayList<String>) sortedParameters);
-                    else if (jdbcType == JdbcType.INTEGER)
-                        Table.batchExecute1Integer(tempSchema, sql1, sql100, (ArrayList<Integer>) sortedParameters);
-                    else
-                        Table.batchExecute1Long(tempSchema, sql1, sql100, (ArrayList<Long>) sortedParameters);
+                    // One array-bound statement is several times faster than batched single-row INSERTs
+                    new SqlExecutor(tempSchema).execute(SQLFragment.unsafe("INSERT INTO ").append(tempTableInfo).unsafeAppend(" (Id) ")
+                        .append(dialect.array_unnest(jdbcType, sortedParameters)));
                 }
-            }
-            catch (SQLException e)
-            {
-                throw new RuntimeSQLException(e);
-            }
+                else
+                {
+                    batchInsert(tempSchema, tableName, jdbcType, sortedParameters);
+                }
 
-            String indexSql = "CREATE INDEX IX_Id" + new GUID().toStringNoDashes() + " ON " + tableName + "(Id)";
-            try (var ignored = SpringActionController.ignoreSqlUpdates())
-            {
+                // UNIQUE lets the planner skip de-duplicating ids, but non-PostgreSQL collations may equate values the case-sensitive TreeSet kept apart
+                SQLFragment indexSql = SQLFragment.unsafe(dialect.supportsArrays() ? "CREATE UNIQUE INDEX " : "CREATE INDEX ").appendIdentifier("IX_Id" + new GUID().toStringNoDashes()).unsafeAppend(" ON ").append(tempTableInfo).unsafeAppend("(Id)");
                 new SqlExecutor(tempSchema).execute(indexSql);
-                tempSchema.getSqlDialect().updateStatistics(tempTableInfo); // Immediately analyze the newly populated & indexed table
+                dialect.updateStatistics(tempTableInfo); // Immediately analyze the newly populated & indexed table
             }
 
             TempTableInfo cacheEntry = tempTableInfo;
@@ -191,6 +190,25 @@ public class TempTableInClauseGenerator implements InClauseGenerator
         return tempTableInfo;
     }
 
+    @SuppressWarnings("unchecked")
+    private static void batchInsert(DbSchema tempSchema, String tableName, JdbcType jdbcType, List<?> sortedParameters)
+    {
+        String sql1 = "INSERT INTO " + tableName + " (Id) VALUES (?)";
+        String sql100 = "INSERT INTO " + tableName + " (Id) VALUES (?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?),(?)";
+        try
+        {
+            if (jdbcType == JdbcType.VARCHAR)
+                Table.batchExecute1String(tempSchema, sql1, (List<String>) sortedParameters);
+            else if (jdbcType == JdbcType.INTEGER)
+                Table.batchExecute1Integer(tempSchema, sql1, sql100, (List<Integer>) sortedParameters);
+            else
+                Table.batchExecute1Long(tempSchema, sql1, sql100, (List<Long>) sortedParameters);
+        }
+        catch (SQLException e)
+        {
+            throw new RuntimeSQLException(e);
+        }
+    }
 
     // unique and ordered list
     private List<String> collectStrings(@NotNull Collection<?> paramsCollection)
@@ -255,14 +273,19 @@ public class TempTableInClauseGenerator implements InClauseGenerator
         return params;
     }
 
-    private String getCacheKey(@NotNull JdbcType jdbcType, @NotNull Collection<?> params)
+    // Temp tables exist only in the database that created them, so the key includes the data source
+    private String getCacheKey(@NotNull DbSchema tempSchema, @NotNull JdbcType jdbcType, @NotNull Collection<?> params)
     {
         StringBuilder paramBuilder = new StringBuilder();
+        // Length-prefix each value so different lists can't concatenate to the same string
         for (Object param : params)
-            paramBuilder.append(param);
+        {
+            String s = String.valueOf(param);
+            paramBuilder.append(null == param ? -1 : s.length()).append(':').append(s);
+        }
 
         // Hash the param string to avoid very large cache keys filling up memory
-        return jdbcType.name() + "_" + params.size() + "_" + HashHelpers.hash(paramBuilder.toString());
+        return tempSchema.getScope().getDataSourceName() + "_" + jdbcType.name() + "_" + params.size() + "_" + HashHelpers.hash(paramBuilder.toString());
     }
 
     public static class TestCase
@@ -288,6 +311,46 @@ public class TempTableInClauseGenerator implements InClauseGenerator
             Assert.assertEquals("Validate second string IN clause", 2, new SqlSelector(_scope, secondSQL).getRowCount());
 
             Assert.assertEquals("Validate SQL matches, indicated cached results", firstSQL, secondSQL);
+        }
+
+        @Test
+        public void testTypesWithNull()
+        {
+            record Case(SQLFragment values, List<?> params) {}
+            for (Case c : List.of(
+                new Case(SQLFragment.unsafe("SELECT a FROM (SELECT 'a' UNION SELECT 'b' UNION SELECT 'g') b(a) WHERE a "), Arrays.asList("d", "a", null, "b", "a")),
+                new Case(SQLFragment.unsafe("SELECT a FROM (SELECT 1 UNION SELECT 2 UNION SELECT 7) b(a) WHERE a "), Arrays.asList(4, 1, null, 2, 1)),
+                new Case(SQLFragment.unsafe("SELECT a FROM (SELECT CAST(1 AS BIGINT) UNION SELECT 2 UNION SELECT 7) b(a) WHERE a "), Arrays.asList(4L, 1L, null, 2L, 1L))))
+            {
+                SQLFragment inClause = new TempTableInClauseGenerator().appendInClauseSql(c.values(), c.params());
+                Assert.assertNotNull(c.values().getRawSQL(), inClause);
+                Assert.assertEquals(c.values().getRawSQL(), 2, new SqlSelector(_scope, inClause).getRowCount());
+            }
+        }
+
+        @Test
+        public void testUnlogged()
+        {
+            Assume.assumeTrue(_scope.getSqlDialect().isPostgreSQL());
+            TempTableInfo tti = new TempTableInClauseGenerator().getTempTableInfo(STRINGS);
+            Assert.assertNotNull(tti);
+            SQLFragment sql = SQLFragment.unsafe("SELECT relpersistence FROM pg_class WHERE oid = CAST(? AS regclass)").add(tti.getSelectName());
+            Assert.assertEquals("u", new SqlSelector(_scope, sql).getObject(String.class));
+        }
+
+        @Test
+        public void testUnloggedReset()
+        {
+            Assume.assumeTrue(_scope.getSqlDialect().isPostgreSQL());
+            SQLFragment sql = SQLFragment.unsafe("SELECT a from (SELECT 'a' AS a UNION SELECT 'b' AS a UNION SELECT 'g' AS a) b WHERE a ");
+            // A value unique to this run keeps the TRUNCATE off any table another caller shares
+            List<String> values = List.of("a", "b", new GUID().toString());
+            TempTableInfo before = new TempTableInClauseGenerator().getTempTableInfo(values);
+            Assert.assertNotNull(before);
+            new SqlExecutor(_scope).execute(SQLFragment.unsafe("TRUNCATE ").append(before));
+            UnloggedTableGeneration.simulateResetForTest();
+            SQLFragment after = new TempTableInClauseGenerator().appendInClauseSql(new SQLFragment(sql), values);
+            Assert.assertEquals("A reset must rebuild the emptied temp table", 2, new SqlSelector(_scope, after).getRowCount());
         }
 
         @Test

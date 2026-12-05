@@ -30,7 +30,6 @@ import org.labkey.api.util.MemTracker;
 import org.labkey.api.util.MimeMap;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.HttpView;
-import org.labkey.api.view.NavTreeManager;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.menu.FolderAdminMenu;
 import org.labkey.api.view.menu.NavTreeMenu;
@@ -84,6 +83,7 @@ public class RadeoxRenderer extends BaseRenderEngine implements WikiRenderEngine
     private static final String MISSING_CLASS_NAME = "missing";
     private static final String WIKI_DEPENDENCIES_KEY = "~~wiki.dependencies~~";
     private static final String ANCHORS_KEY = "~~wiki.anchors~~";
+    private static final String VOLATILE_KEY = "~~wiki.volatile~~";
     private final String _sourceDescription;
 
     private String _wikiHrefPrefix = "?name=";
@@ -132,8 +132,9 @@ public class RadeoxRenderer extends BaseRenderEngine implements WikiRenderEngine
         Set<String> anchors = new HashSet<>();
         context.set(ANCHORS_KEY, anchors);
         HtmlString html = HtmlString.unsafe(render(text, context));
+        boolean isVolatile = Boolean.TRUE.equals(context.get(VOLATILE_KEY));
 
-        return new FormattedHtml(html, false, dependencies, anchors);  // TODO: Are there wiki pages we don't want to cache?
+        return new FormattedHtml(html, isVolatile, dependencies, anchors);
     }
 
     private static class NewTabLinkMacro extends LinkMacro
@@ -225,6 +226,9 @@ public class RadeoxRenderer extends BaseRenderEngine implements WikiRenderEngine
 
         public void executeTree(Writer writer, MacroParameter params) throws IOException
         {
+            // Menus are per-user and register per-request click handlers, so the page must never be cached
+            params.getContext().set(VOLATILE_KEY, true);
+
             String treeId = params.get("name", 1);
             NavTreeMenu navTree = null;
             ViewContext ctx = HttpView.currentContext();
@@ -246,7 +250,6 @@ public class RadeoxRenderer extends BaseRenderEngine implements WikiRenderEngine
             else if ("core.siteAdmin".equals(treeId))
                 navTree = new SiteAdminMenu(ctx);
 
-            NavTreeManager.applyExpandState(navTree, ctx);
             if (null == navTree)
             {
                 writer.write("<!-- labkey:tree|id=" + treeId + " no permissions or not found. -->");
@@ -941,7 +944,7 @@ public class RadeoxRenderer extends BaseRenderEngine implements WikiRenderEngine
         private void test(String wiki, String html)
         {
             assertEquals(html, HtmlString.toString(_r.format(wiki).getHtml()));
-            assertEquals(HtmlStringBuilder.of(WikiRenderingService.WIKI_PREFIX).unsafeAppend(html).append(WikiRenderingService.WIKI_SUFFIX).getHtmlString(), _wrs.getFormattedHtml(WikiRendererType.RADEOX, wiki, null));
+            assertEquals(HtmlStringBuilder.of(WikiRenderingService.WIKI_PREFIX).append(HtmlString.unsafe(html)).append(WikiRenderingService.WIKI_SUFFIX).getHtmlString(), _wrs.getFormattedHtml(WikiRendererType.RADEOX, wiki, null));
         }
 
         @Test

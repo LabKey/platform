@@ -122,7 +122,7 @@ class CoreMigrationSchemaHandler extends DefaultMigrationSchemaHandler implement
         // Delete root and shared containers that were needed for bootstrapping
         Table.delete(CoreSchema.getInstance().getTableInfoContainers());
         DbScope targetScope = DbScope.getLabKeyScope();
-        new SqlExecutor(targetScope).execute("ALTER SEQUENCE core.containers_rowid_seq RESTART"); // Reset Containers sequence
+        new SqlExecutor(targetScope).execute(SQLFragment.unsafe("ALTER SEQUENCE core.containers_rowid_seq RESTART")); // Reset Containers sequence
 
         // Delete Guests and Users groups that were needed for bootstrapping
         Table.delete(CoreSchema.getInstance().getTableInfoPrincipals());
@@ -131,10 +131,10 @@ class CoreMigrationSchemaHandler extends DefaultMigrationSchemaHandler implement
     @Override
     public void beforeSchema()
     {
-        new SqlExecutor(getSchema()).execute("ALTER TABLE core.Containers DROP CONSTRAINT FK_Containers_Containers");
-        new SqlExecutor(getSchema()).execute("ALTER TABLE core.ViewCategory DROP CONSTRAINT FK_ViewCategory_Parent");
-        // core.Documents gets populated after all schemas are copied; see afterMigration()
-        new SqlExecutor(getSchema()).execute("ALTER TABLE core.AttachmentPointer DROP CONSTRAINT FK_AttachmentPointer_AttachmentId");
+        new SqlExecutor(getSchema()).execute(SQLFragment.unsafe("ALTER TABLE core.Containers DROP CONSTRAINT FK_Containers_Containers"));
+        new SqlExecutor(getSchema()).execute(SQLFragment.unsafe("ALTER TABLE core.ViewCategory DROP CONSTRAINT FK_ViewCategory_Parent"));
+        // Schema handlers copy attachments in the background after their schemas are copied; see afterMigration()
+        new SqlExecutor(getSchema()).execute(SQLFragment.unsafe("ALTER TABLE core.AttachmentPointers DROP CONSTRAINT FK_AttachmentPointers_AttachmentId"));
     }
 
     @Override
@@ -144,7 +144,8 @@ class CoreMigrationSchemaHandler extends DefaultMigrationSchemaHandler implement
         tablesToCopy.remove(CoreSchema.getInstance().getTableInfoModules());
         tablesToCopy.remove(CoreSchema.getInstance().getTableInfoSqlScripts());
         tablesToCopy.remove(CoreSchema.getInstance().getTableInfoUpgradeSteps());
-        tablesToCopy.remove(CoreSchema.getInstance().getTableInfoDocuments());
+        tablesToCopy.remove(CoreSchema.getInstance().getTableInfoAttachments());
+        tablesToCopy.remove(CoreSchema.getInstance().getTableInfoAttachmentPointers());
 
         return tablesToCopy;
     }
@@ -226,8 +227,8 @@ class CoreMigrationSchemaHandler extends DefaultMigrationSchemaHandler implement
     @Override
     public void afterSchema(DatabaseMigrationConfiguration configuration, DbSchema sourceSchema, DbSchema targetSchema)
     {
-        new SqlExecutor(getSchema()).execute("ALTER TABLE core.Containers ADD CONSTRAINT FK_Containers_Containers FOREIGN KEY (Parent) REFERENCES core.Containers(EntityId)");
-        new SqlExecutor(getSchema()).execute("ALTER TABLE core.ViewCategory ADD CONSTRAINT FK_ViewCategory_Parent FOREIGN KEY (Parent) REFERENCES core.ViewCategory(RowId)");
+        new SqlExecutor(getSchema()).execute(SQLFragment.unsafe("ALTER TABLE core.Containers ADD CONSTRAINT FK_Containers_Containers FOREIGN KEY (Parent) REFERENCES core.Containers(EntityId)"));
+        new SqlExecutor(getSchema()).execute(SQLFragment.unsafe("ALTER TABLE core.ViewCategory ADD CONSTRAINT FK_ViewCategory_Parent FOREIGN KEY (Parent) REFERENCES core.ViewCategory(RowId)"));
     }
 
     @Override
@@ -251,11 +252,11 @@ class CoreMigrationSchemaHandler extends DefaultMigrationSchemaHandler implement
             sql.unsafeAppend(" IN (SELECT EntityId FROM core.Containers)");
         }
 
-        sql.unsafeAppend(" AND (DocumentName IN (?, ?) OR ")
+        sql.unsafeAppend(" AND (Name IN (?, ?) OR ")
             .add(AttachmentCache.FAVICON_FILE_NAME)
             .add(AttachmentCache.STYLESHEET_FILE_NAME)
-            .unsafeAppend("DocumentName LIKE '" + AttachmentCache.LOGO_FILE_NAME_PREFIX + "%' OR ")
-            .unsafeAppend("DocumentName LIKE '" + AttachmentCache.MOBILE_LOGO_FILE_NAME_PREFIX + "%')");
+            .unsafeAppend("Name LIKE '" + AttachmentCache.LOGO_FILE_NAME_PREFIX + "%' OR ")
+            .unsafeAppend("Name LIKE '" + AttachmentCache.MOBILE_LOGO_FILE_NAME_PREFIX + "%')");
         ret.addAll(copyAttachments(configuration, new SQLClause(sql), LookAndFeelResourceType.get()));
 
         return ret;
@@ -275,9 +276,11 @@ class CoreMigrationSchemaHandler extends DefaultMigrationSchemaHandler implement
     @Override
     public void afterMigration(DatabaseMigrationConfiguration configuration)
     {
-        // Now that all schemas have copied their attachments into core.Documents, update that table's sequence
-        DatabaseMigrationService.get().updateSequences(configuration.getSourceScope().getSchema("core", DbSchemaType.Migration).getTable("Documents"), CoreSchema.getInstance().getTableInfoDocuments());
-        new SqlExecutor(getSchema()).execute("ALTER TABLE core.AttachmentPointer ADD CONSTRAINT FK_AttachmentPointer_AttachmentId FOREIGN KEY (AttachmentId) REFERENCES core.Documents (RowId)");
+        // Now that every schema's attachments are copied, update the sequences
+        DbSchema sourceCore = configuration.getSourceScope().getSchema("core", DbSchemaType.Migration);
+        DatabaseMigrationService.get().updateSequences(sourceCore.getTable("Attachments"), CoreSchema.getInstance().getTableInfoAttachments());
+        DatabaseMigrationService.get().updateSequences(sourceCore.getTable("AttachmentPointers"), CoreSchema.getInstance().getTableInfoAttachmentPointers());
+        new SqlExecutor(getSchema()).execute(SQLFragment.unsafe("ALTER TABLE core.AttachmentPointers ADD CONSTRAINT FK_AttachmentPointers_AttachmentId FOREIGN KEY (AttachmentId) REFERENCES core.Attachments (RowId)"));
     }
 
     // MigrationFilter implementation below
@@ -296,7 +299,9 @@ class CoreMigrationSchemaHandler extends DefaultMigrationSchemaHandler implement
         if (guid != null)
             throw new ConfigurationException("GroupFilter is applied globally; you cannot specify a GUID");
 
-        _groupFilterCondition = new SQLFragment(groupFilter);
+        SQLFragment sqlf = new SQLFragment();
+        sqlf.setSqlUnsafe(groupFilter);
+        _groupFilterCondition = sqlf;
     }
 
     // Replace the first contained GUID in each value with a lowercase version
