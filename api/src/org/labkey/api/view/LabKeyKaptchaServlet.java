@@ -15,12 +15,14 @@
  */
 package org.labkey.api.view;
 
+import com.google.code.kaptcha.Constants;
 import com.google.code.kaptcha.Producer;
 import com.google.code.kaptcha.util.Config;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Properties;
@@ -32,6 +34,15 @@ import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
+import org.jetbrains.annotations.Nullable;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.mock.web.MockServletConfig;
 
 /**
  * This servlet uses the settings passed into it via the Producer api.
@@ -112,5 +123,108 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
 
         // write the data out
         ImageIO.write(bi, "jpg", out);
+    }
+
+    public static @Nullable String consumeExpectedText(@Nullable HttpSession session)
+    {
+        return session == null ? null : (String) session.getAttribute(SESSION_KEY_VALUE);
+    }
+
+    public static class TestCase extends Assert
+    {
+        private LabKeyKaptchaServlet _servlet;
+
+        @Before
+        public void setUp() throws ServletException
+        {
+            MockServletConfig config = new MockServletConfig();
+            config.addInitParameter(Constants.KAPTCHA_TEXTPRODUCER_CHAR_LENGTH, "6");
+            _servlet = new LabKeyKaptchaServlet();
+            _servlet.init(config);
+        }
+
+        private MockHttpServletResponse fetch(MockHttpServletRequest req, String method, String queryString) throws Exception
+        {
+            req.setMethod(method);
+            req.setRequestURI("/kaptcha.jpg");
+            req.setQueryString(queryString);
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            _servlet.service(req, resp);
+            return resp;
+        }
+
+        private MockHttpServletResponse fetch(MockHttpSession session, String method, String queryString) throws Exception
+        {
+            MockHttpServletRequest req = new MockHttpServletRequest();
+            req.setSession(session);
+            return fetch(req, method, queryString);
+        }
+
+        private static Object text(MockHttpSession session)
+        {
+            return session.getAttribute(SESSION_KEY_VALUE);
+        }
+
+        @Test
+        public void testRefetchSameUrlKeepsTextAndImage() throws Exception
+        {
+            MockHttpSession session = new MockHttpSession();
+            byte[] first = fetch(session, "GET", "ts=1").getContentAsByteArray();
+            Object expected = text(session);
+            assertNotNull(expected);
+            assertTrue(first.length > 0);
+
+            MockHttpServletResponse head = fetch(session, "HEAD", "ts=1");
+            assertEquals("image/jpeg", head.getContentType());
+            assertEquals(0, head.getContentAsByteArray().length);
+            assertEquals("HEAD changed the expected text", expected, text(session));
+
+            byte[] second = fetch(session, "GET", "ts=1").getContentAsByteArray();
+            assertEquals("Re-GET changed the expected text", expected, text(session));
+            assertArrayEquals("Re-GET of the same URL returned a different image", first, second);
+        }
+
+        @Test
+        public void testHeadOnFreshRequestCreatesNothing() throws Exception
+        {
+            MockHttpServletRequest req = new MockHttpServletRequest();
+            MockHttpServletResponse resp = fetch(req, "HEAD", "ts=1");
+            assertNull("HEAD created a session", req.getSession(false));
+            assertEquals("image/jpeg", resp.getContentType());
+            assertEquals(0, resp.getContentAsByteArray().length);
+
+            MockHttpSession session = new MockHttpSession();
+            fetch(session, "HEAD", "ts=1");
+            assertNull("HEAD stored captcha text", text(session));
+        }
+
+        @Test
+        public void testNewQueryStringRegenerates() throws Exception
+        {
+            MockHttpSession session = new MockHttpSession();
+            byte[] first = fetch(session, "GET", "ts=1").getContentAsByteArray();
+            byte[] second = fetch(session, "GET", "ts=2").getContentAsByteArray();
+            assertNotNull(text(session));
+            assertFalse("A new query string must produce a new image", Arrays.equals(first, second));
+        }
+
+        @Test
+        public void testConsumeExpectedText() throws Exception
+        {
+            assertNull(consumeExpectedText(null));
+
+            MockHttpSession session = new MockHttpSession();
+            fetch(session, "GET", "ts=1");
+            Object expected = text(session);
+            fetch(session, "HEAD", "ts=1");
+            fetch(session, "GET", "ts=1");
+
+            assertEquals(expected, consumeExpectedText(session));
+            assertNull(text(session));
+            assertNull("Second consume must find nothing", consumeExpectedText(session));
+
+            fetch(session, "GET", "ts=1");
+            assertNotNull("GET after consume must generate new text, even for the same URL", text(session));
+        }
     }
 }
