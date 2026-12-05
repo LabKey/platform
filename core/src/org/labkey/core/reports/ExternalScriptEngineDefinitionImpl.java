@@ -16,9 +16,15 @@
 package org.labkey.core.reports;
 
 import org.apache.commons.codec.binary.Base64;
+import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.action.ApiJsonForm;
 import org.labkey.api.action.BaseApiAction;
 import org.labkey.api.action.BaseViewAction;
@@ -33,16 +39,16 @@ import org.labkey.api.reports.report.r.RserveScriptEngine;
 import org.labkey.api.security.Encryption;
 import org.labkey.api.security.Encryption.Algorithm;
 import org.labkey.api.security.Encryption.DecryptionException;
-import org.labkey.api.security.User;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.util.logging.LogHelper;
 import org.springframework.beans.MutablePropertyValues;
 
 import java.io.IOException;
+import java.util.EnumSet;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
-import static org.labkey.api.reports.report.r.RScriptEngine.DOCKER_IMAGE_TYPE;
 import static org.labkey.core.reports.ScriptEngineManagerImpl.ENCRYPTION_MIGRATION_HANDLER;
 
 public class ExternalScriptEngineDefinitionImpl extends Entity implements ExternalScriptEngineDefinition, ApiJsonForm, HasAllowBindParameter
@@ -78,12 +84,10 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
     private String _fileExchange;               // specific to Rserve at the moment
     private String _pathMap;
     private boolean _external;
-    private boolean _remote;
-    private boolean _docker;
+    private EngineKind _kind;
     private boolean _pandocEnabled;
-    private boolean _default;
+    private Set<LabKeyScriptEngineManager.EngineContext> _defaultContextsInput;
     private boolean _sandboxed;
-    private PathMapper _pathMapper;
     private Integer _dockerImageRowId;
     private String _dockerImageConfig;
     private String _remoteUrl;
@@ -167,12 +171,10 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
             }
         }
         addIfNotNull(json, "external", isExternal());
-        addIfNotNull(json, "remote", isRemote());
-        addIfNotNull(json, "docker", isDocker());
+        addIfNotNull(json, "kind", getKind().name());
         addIfNotNull(json, "pandocEnabled", isPandocEnabled());
         addIfNotNull(json, "fileExchange", getFileExchange());
         addIfNotNull(json, "pathMap", _pathMap);
-        addIfNotNull(json, "default", isDefault());
         addIfNotNull(json, "sandboxed", isSandboxed());
         addIfNotNull(json, "dockerImageRowId", getDockerImageRowId());
         addIfNotNull(json, "remoteUrl", getRemoteUrl());
@@ -230,18 +232,14 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         }
         if (json.has("external"))
             setExternal(json.getBoolean("external"));
-        if (json.has("remote"))
-            setRemote(json.getBoolean("remote"));
-        if (json.has("docker"))
-            setDocker(json.getBoolean("docker"));
+        if (json.has("kind"))
+            setKind(EngineKind.valueOf(json.getString("kind")));
         if (json.has("pandocEnabled"))
             setPandocEnabled(json.getBoolean("pandocEnabled"));
         if (json.has("fileExchange"))
             setFileExchange(json.getString("fileExchange"));
         if (json.has("pathMap"))
             setPathMap(json.getString("pathMap"));
-        if (json.has("default"))
-            setDefault(json.getBoolean("default"));
         if (json.has("sandboxed"))
             setSandboxed(json.getBoolean("sandboxed"));
         if (json.has("dockerImageRowId"))
@@ -446,9 +444,7 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
     @Override
     public PathMapper getPathMap()
     {
-        if (_pathMapper != null)
-            return _pathMapper;
-        else if (_pathMap != null)
+        if (_pathMap != null)
         {
             JSONObject pathMapJson = new JSONObject(_pathMap);
             return PathMapperImpl.fromJSON(pathMapJson, true);
@@ -459,16 +455,6 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
     public void setPathMap(String pathMap)
     {
         _pathMap = pathMap;
-    }
-
-    @Override
-    public void setPathMapper(PathMapper pathMap)
-    {
-        if (pathMap != null)
-        {
-            _pathMapper = pathMap;
-            _pathMap = pathMap.toJSON().toString();
-        }
     }
 
     @Override
@@ -484,27 +470,26 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
     }
 
     @Override
-    public boolean isRemote()
+    public EngineKind getKind()
     {
-        return _remote;
+        return _kind != null ? _kind : kindFromFlags(false, false, _type);
     }
 
     @Override
-    public void setRemote(boolean remote)
+    public void setKind(EngineKind kind)
     {
-        _remote = remote;
+        _kind = kind;
     }
 
-    @Override
-    public boolean isDocker()
+    // Startup properties may still pick the kind with these flags; only R engines run differently for them.
+    // Jupyter always runs on its notebook service.
+    static @NotNull EngineKind kindFromFlags(boolean docker, boolean remote, @Nullable Type type)
     {
-        return _docker;
-    }
-
-    @Override
-    public void setDocker(boolean docker)
-    {
-        _docker = docker;
+        if (type == Type.R)
+            return docker ? EngineKind.DOCKER : remote ? EngineKind.RSERVE : EngineKind.LOCAL;
+        if (type == Type.Jupyter)
+            return EngineKind.REMOTE;
+        return EngineKind.LOCAL;
     }
 
     @Override
@@ -519,15 +504,15 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         _pandocEnabled = pandocEnabled;
     }
 
-    @Override
-    public boolean isDefault()
+    /** The contexts the admin page chose this engine as site default for, or null to leave the site defaults as they are. */
+    public @Nullable Set<LabKeyScriptEngineManager.EngineContext> getDefaultContextsInput()
     {
-        return _default;
+        return _defaultContextsInput;
     }
 
-    public void setDefault(boolean aDefault)
+    public void setDefaultContextsInput(@Nullable Set<LabKeyScriptEngineManager.EngineContext> contexts)
     {
-        _default = aDefault;
+        _defaultContextsInput = contexts;
     }
 
     @Override
@@ -570,6 +555,18 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         // Handle pathMap
         if (json.opt("pathMap") != null)
             _pathMap = json.get("pathMap").toString();
+
+        JSONArray contexts = json.optJSONArray("defaultContexts");
+        if (contexts != null)
+        {
+            _defaultContextsInput = EnumSet.noneOf(LabKeyScriptEngineManager.EngineContext.class);
+            for (int i = 0; i < contexts.length(); i++)
+            {
+                LabKeyScriptEngineManager.EngineContext context = EnumUtils.getEnum(LabKeyScriptEngineManager.EngineContext.class, contexts.optString(i));
+                if (context != null)
+                    _defaultContextsInput.add(context);
+            }
+        }
     }
 
     @Override
@@ -596,23 +593,6 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
         _dockerImageConfig = dockerImageConfig;
     }
 
-    public void saveDockerImageConfig(User user) throws IOException
-    {
-        DockerService service = DockerService.get();
-        if (service != null && service.isDockerEnabled())
-        {
-            DockerService.DockerImage image = service.getDockerImage(_dockerImageRowId);
-            if (image != null)
-            {
-                setDockerImageRowId(service.saveDockerImage(user, _dockerImageConfig, image.getImageName(), image.getType(), image.getDescription(), image.getRowId()));
-            }
-            else
-            {
-                setDockerImageRowId(service.saveDockerImage(user, _dockerImageConfig, "Docker - " + getName(), DOCKER_IMAGE_TYPE, "", null));
-            }
-        }
-    }
-
     @Override
     // Allow user property which is used as the remote user for the engine
     public Predicate<String> allowBindParameter()
@@ -623,5 +603,51 @@ public class ExternalScriptEngineDefinitionImpl extends Entity implements Extern
                 return true;
             return name.equalsIgnoreCase("user");
         };
+    }
+
+    public static class TestCase extends Assert
+    {
+        @Test
+        public void testKindFromLegacyFlags()
+        {
+            assertEquals(EngineKind.LOCAL, kindFromFlags(false, false, Type.R));
+            assertEquals(EngineKind.RSERVE, kindFromFlags(false, true, Type.R));
+            assertEquals(EngineKind.DOCKER, kindFromFlags(true, true, Type.R));
+            assertEquals(EngineKind.DOCKER, kindFromFlags(true, false, Type.R));
+            assertEquals(EngineKind.REMOTE, kindFromFlags(false, true, Type.Jupyter));
+            assertEquals(EngineKind.REMOTE, kindFromFlags(false, false, Type.Jupyter));
+            assertEquals(EngineKind.LOCAL, kindFromFlags(true, true, Type.External));
+            assertEquals(EngineKind.LOCAL, kindFromFlags(false, true, Type.Python));
+            assertEquals(EngineKind.LOCAL, kindFromFlags(false, false, null));
+        }
+
+        @Test
+        public void testKindDefaultsByType()
+        {
+            ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
+            def.setType(Type.R);
+            assertEquals(EngineKind.LOCAL, def.getKind());
+            def.setType(Type.Jupyter);
+            assertEquals(EngineKind.REMOTE, def.getKind());
+        }
+
+        @Test
+        public void testConfigurationWritesKindNotFlags() throws IOException
+        {
+            ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
+            def.setType(Type.R);
+            def.setKind(EngineKind.RSERVE);
+            def.updateConfiguration();
+
+            JSONObject json = new JSONObject(def.getConfiguration());
+            assertEquals(EngineKind.RSERVE.name(), json.getString("kind"));
+            assertFalse(json.has("remote"));
+            assertFalse(json.has("docker"));
+
+            ExternalScriptEngineDefinitionImpl copy = new ExternalScriptEngineDefinitionImpl();
+            copy.setType(Type.R);
+            copy.setConfiguration(def.getConfiguration(), false);
+            assertEquals(EngineKind.RSERVE, copy.getKind());
+        }
     }
 }

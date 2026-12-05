@@ -18,6 +18,7 @@ package org.labkey.core.reports;
 import org.apache.commons.beanutils.BeanUtils;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
@@ -28,6 +29,8 @@ import org.junit.Test;
 import org.labkey.api.cache.BlockingCache;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.CompareType;
+import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.PropertyManager;
@@ -45,10 +48,12 @@ import org.labkey.api.premium.PremiumFeatureNotEnabledException;
 import org.labkey.api.premium.PremiumService;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.reports.ExternalScriptEngineDefinition;
+import org.labkey.api.reports.ExternalScriptEngineDefinition.EngineKind;
 import org.labkey.api.reports.ExternalScriptEngineFactory;
 import org.labkey.api.reports.LabKeyScriptEngineManager;
-import org.labkey.api.reports.report.r.RScriptEngineFactory;
-import org.labkey.api.reports.report.r.RemoteRNotEnabledException;
+import org.labkey.api.reports.ScriptEngineProvider;
+import org.labkey.api.reports.ScriptEngineProviderRegistry;
+import org.labkey.api.reports.report.r.RserveScriptEngine;
 import org.labkey.api.script.ScriptService;
 import org.labkey.api.security.Encryption;
 import org.labkey.api.security.Encryption.AESConfig;
@@ -61,13 +66,12 @@ import org.labkey.api.settings.StartupProperty;
 import org.labkey.api.settings.StartupPropertyEntry;
 import org.labkey.api.test.TestWhen;
 import org.labkey.api.util.ConfigurationException;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.logging.LogHelper;
-import org.labkey.core.reports.report.python.PythonScriptEngine;
-import org.labkey.core.reports.report.r.RDockerScriptEngineFactory;
-import org.labkey.core.reports.report.r.RserveScriptEngineFactory;
 import org.labkey.core.script.RhinoLanguageVersion;
 import org.labkey.core.script.RhinoScriptEngine;
+import org.springframework.validation.BindException;
 
 import javax.script.ScriptEngine;
 import javax.script.ScriptEngineFactory;
@@ -76,11 +80,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -107,21 +114,22 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         {
             // strip the engine context off of the end of the containerId
             int colon = key.indexOf(':');
-            String containerId = key.substring(0, colon);
-            String context = key.substring(colon + 1);
-
-            // fetch script engine definitions scoped to the container
-            SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ")
-                .append(CoreSchema.getInstance().getTableInfoReportEngines(), "")
-                .unsafeAppend(" WHERE RowId IN (SELECT EngineId FROM ")
-                .append(CoreSchema.getInstance().getTableInfoReportEngineMap(), "")
-                .unsafeAppend(" WHERE Container = ? AND EngineContext = ?)")
-                .add(containerId)
-                .add(context);
-
-            return unmodifiableList(new SqlSelector(CoreSchema.getInstance().getSchema(), sql).getArrayList(ExternalScriptEngineDefinitionImpl.class));
+            return unmodifiableList(selectScopedEngines(key.substring(0, colon), key.substring(colon + 1)));
         }
     });
+
+    private static List<ExternalScriptEngineDefinition> selectScopedEngines(String containerId, String context)
+    {
+        SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ")
+            .append(CoreSchema.getInstance().getTableInfoReportEngines(), "")
+            .unsafeAppend(" WHERE RowId IN (SELECT EngineId FROM ")
+            .append(CoreSchema.getInstance().getTableInfoReportEngineMap(), "")
+            .unsafeAppend(" WHERE Container = ? AND EngineContext = ?)")
+            .add(containerId)
+            .add(context);
+
+        return new ArrayList<>(new SqlSelector(CoreSchema.getInstance().getSchema(), sql).getArrayList(ExternalScriptEngineDefinitionImpl.class));
+    }
 
     private static final String PASSWORD_FIELD = "password";
 
@@ -232,7 +240,8 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         password,
         remote,
         pandocEnabled,
-        docker
+        docker,
+        kind
     }
 
     ScriptEngineFactory rhino;
@@ -328,42 +337,40 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         ExternalScriptEngineDefinition def = getEngine(container, extension, context);
         if (def != null)
         {
-            if (def.getType().equals(ExternalScriptEngineDefinition.Type.R))
+            ScriptEngineProvider provider = ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind());
+            // The module that registers this kind isn't deployed; callers read null as "no engine configured"
+            if (provider == null)
             {
-                if (def.isDocker())
-                    return new RDockerScriptEngineFactory(def).getScriptEngine();
-                else if (def.isRemote())
-                {
-                    if (PremiumService.get().isRemoteREnabled())
-                        return new RserveScriptEngineFactory(def).getScriptEngine();
-                    else
-                    {
-                        RemoteRNotEnabledException ex = new RemoteRNotEnabledException(def);
-                        LOG.error(ex.getMessage());
-                        throw ex;
-                    }
-                }
-                else
-                    return new RScriptEngineFactory(def).getScriptEngine();
+                LOG.warn("No script engine provider for {} {} engine: {}", def.getType(), def.getKind(), def.getName());
+                return null;
             }
-            else if (def.getType().equals(ExternalScriptEngineDefinition.Type.Jupyter) && !PremiumService.get().isEnabled())
-            {
-                LOG.error("Jupyter Report engine [{}] requested, but premium module not available/enabled.", def.getName());
-                throw new PremiumFeatureNotEnabledException("Jupyter Reports are not available. Please talk to your account representative for additional information.");
-            }
-            else if (isPythonEngine(def))
-                return new PythonScriptEngine(def);
-            else
-                return new ExternalScriptEngineFactory(def).getScriptEngine();
+            provider.ensureAvailable(def);
+            return provider.create(def);
         }
         return null;
     }
 
-    // A Python engine is configured as a generic external engine (there is no dedicated Type.Python), so identify it by
-    // its ".py" file extension. R and Jupyter (.ipynb) are handled by earlier branches, so they won't match here.
-    private static boolean isPythonEngine(ExternalScriptEngineDefinition def)
+    private static boolean hasPythonExtension(@Nullable List<String> extensions)
     {
-        return Arrays.stream(def.getExtensions()).anyMatch("py"::equalsIgnoreCase);
+        return extensions != null && extensions.stream().anyMatch("py"::equalsIgnoreCase);
+    }
+
+    // Admins create Python engines from the External or Perl templates by changing the extension
+    public static void applyPythonType(@NotNull ExternalScriptEngineDefinition def)
+    {
+        if (def instanceof ExternalScriptEngineDefinitionImpl impl && (impl.getType() == ExternalScriptEngineDefinition.Type.External || impl.getType() == ExternalScriptEngineDefinition.Type.Perl) && impl.getExtensions() != null && hasPythonExtension(Arrays.asList(impl.getExtensions())))
+            impl.setType(ExternalScriptEngineDefinition.Type.Python);
+    }
+
+    public static boolean isMapped(@NotNull ExternalScriptEngineDefinition def, @NotNull EngineContext context, boolean includeSiteDefault)
+    {
+        if (def.getRowId() == null)
+            return false;
+        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("EngineId"), def.getRowId());
+        filter.addCondition(FieldKey.fromParts("EngineContext"), context.name());
+        if (!includeSiteDefault)
+            filter.addCondition(FieldKey.fromParts("Container"), ContainerManager.getRoot().getId(), CompareType.NEQ);
+        return new TableSelector(CoreSchema.getInstance().getTableInfoReportEngineMap(), filter, null).exists();
     }
 
     // Locates any specific engines scoped at either the container or project level for an engine context
@@ -403,23 +410,52 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
     {
         ExternalScriptEngineDefinition engine = getScopedEngine(container, extension, context, true);
 
+        if (engine == null)
+            engine = getScopedEngine(ContainerManager.getRoot(), extension, context, false);
+
         if (engine != null)
             return engine;
 
-        // return the configured site level default
-        ExternalScriptEngineDefinition defaultEngine = null;
-        for (ExternalScriptEngineDefinition def : getEngineDefinitions())
-        {
-            if (Arrays.asList(def.getExtensions()).contains(extension) && def.isEnabled())
-            {
-                if (def.isDefault())
-                    return def;
-                else if (defaultEngine == null)
-                    defaultEngine = def;
-            }
-        }
+        // no site default for this language and context
+        return getEngineDefinitions().stream()
+                .filter(def -> def.isEnabled() && Arrays.asList(def.getExtensions()).contains(extension))
+                .findFirst()
+                .orElse(null);
+    }
 
-        return defaultEngine;
+    public static boolean isSiteDefault(@NotNull ExternalScriptEngineDefinition def, @NotNull EngineContext context)
+    {
+        return ENGINE_DEFINITION_CACHE.get(makeCacheKey(ContainerManager.getRoot(), context)).stream()
+                .anyMatch(scoped -> Objects.equals(scoped.getRowId(), def.getRowId()));
+    }
+
+    // As on the admin page, the last engine of a language can be deleted even when it is the site default
+    public boolean isProtectedSiteDefault(@NotNull ExternalScriptEngineDefinition def)
+    {
+        return Arrays.stream(EngineContext.values()).anyMatch(context -> isSiteDefault(def, context)) && hasOtherEngineOfLanguage(def);
+    }
+
+    public boolean hasOtherEngineOfLanguage(@NotNull ExternalScriptEngineDefinition def)
+    {
+        return getEngineDefinitions().stream().anyMatch(other -> other.isExternal() && !Objects.equals(other.getRowId(), def.getRowId()) && isSameLanguage(other, def));
+    }
+
+    public static boolean supportsContext(@NotNull ExternalScriptEngineDefinition def, @NotNull EngineContext context)
+    {
+        ScriptEngineProvider provider = ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind());
+        return provider != null && provider.supportsContext(def, context);
+    }
+
+    private void setSiteDefaults(@NotNull ExternalScriptEngineDefinition def, @NotNull Set<EngineContext> contexts)
+    {
+        Container root = ContainerManager.getRoot();
+        for (EngineContext context : EngineContext.values())
+        {
+            if (contexts.contains(context))
+                setEngineScope(root, def, context);
+            else if (isSiteDefault(def, context))
+                removeEngineScope(root, def, context);
+        }
     }
 
     @Override
@@ -427,39 +463,24 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
     {
         if (def.getRowId() != null)
         {
+            // Mappings that predate the rule stay, so only a new mapping is rejected
+            if (!supportsContext(def, context) && selectScopedEngines(container.getId(), context.name()).stream().noneMatch(scoped -> Objects.equals(scoped.getRowId(), def.getRowId())))
+                throw new IllegalArgumentException("The script engine '" + def.getName() + "' can't run in the " + context + " context");
+
             try (DbScope.Transaction tx = CoreSchema.getInstance().getScope().ensureTransaction())
             {
                 tx.addCommitTask(ENGINE_DEFINITION_CACHE::clear, DbScope.CommitTaskOption.POSTCOMMIT);
 
-                SQLFragment sql = SQLFragment.unsafe("SELECT EngineId FROM ")
+                deleteScopedRows(container, context, def);
+
+                SQLFragment insert = SQLFragment.unsafe("INSERT INTO ")
                         .append(CoreSchema.getInstance().getTableInfoReportEngineMap(), "")
-                        .unsafeAppend(" WHERE Container = ? AND EngineContext = ?")
+                        .unsafeAppend(" (EngineId, Container, EngineContext) VALUES(?,?,?)")
+                        .add(def.getRowId())
                         .add(container)
                         .add(context);
 
-                if (!new SqlSelector(CoreSchema.getInstance().getSchema(), sql).exists())
-                {
-                    SQLFragment insert = SQLFragment.unsafe("INSERT INTO ")
-                            .append(CoreSchema.getInstance().getTableInfoReportEngineMap(), "")
-                            .unsafeAppend(" (EngineId, Container, EngineContext) VALUES(?,?,?)")
-                            .add(def.getRowId())
-                            .add(container)
-                            .add(context);
-
-                    new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(insert);
-                }
-                else
-                {
-                    SQLFragment update = SQLFragment.unsafe("UPDATE ")
-                            .append(CoreSchema.getInstance().getTableInfoReportEngineMap(), "")
-                            .unsafeAppend(" SET EngineId = ? ")
-                            .unsafeAppend(" WHERE Container = ? AND EngineContext = ?")
-                            .add(def.getRowId())
-                            .add(container)
-                            .add(context);
-
-                    new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(update);
-                }
+                new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(insert);
 
                 tx.commit();
             }
@@ -473,16 +494,48 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         {
             tx.addCommitTask(ENGINE_DEFINITION_CACHE::clear, DbScope.CommitTaskOption.POSTCOMMIT);
 
-            SQLFragment sql = SQLFragment.unsafe("DELETE FROM ")
-                    .append(CoreSchema.getInstance().getTableInfoReportEngineMap(), "")
-                    .unsafeAppend(" WHERE Container = ? AND EngineContext = ?")
-                    .add(container)
-                    .add(context);
-
-            new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(sql);
+            deleteScopedRows(container, context, def);
 
             tx.commit();
         }
+    }
+
+    // Deletes the container's mappings for the context in def's language, leaving other languages' mappings in place
+    private static void deleteScopedRows(@NotNull Container container, @NotNull EngineContext context, @NotNull ExternalScriptEngineDefinition def)
+    {
+        List<Integer> engineIds = selectScopedEngines(container.getId(), context.name()).stream()
+                .filter(scoped -> isSameLanguage(scoped, def))
+                .map(ExternalScriptEngineDefinition::getRowId)
+                .toList();
+
+        if (engineIds.isEmpty())
+            return;
+
+        SQLFragment sql = SQLFragment.unsafe("DELETE FROM ")
+                .append(CoreSchema.getInstance().getTableInfoReportEngineMap(), "")
+                .unsafeAppend(" WHERE Container = ? AND EngineContext = ? AND EngineId ")
+                .add(container)
+                .add(context)
+                .appendInClause(engineIds, CoreSchema.getInstance().getSqlDialect());
+
+        new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(sql);
+    }
+
+    // External covers many languages, so External definitions are the same language only when they share an extension
+    static boolean isSameLanguage(@NotNull ExternalScriptEngineDefinition a, @NotNull ExternalScriptEngineDefinition b)
+    {
+        if (a.getType() != b.getType())
+            return false;
+        if (a.getType() != ExternalScriptEngineDefinition.Type.External)
+            return true;
+
+        Set<String> extensions = lowerCaseExtensions(a);
+        return lowerCaseExtensions(b).stream().anyMatch(extensions::contains);
+    }
+
+    private static Set<String> lowerCaseExtensions(ExternalScriptEngineDefinition def)
+    {
+        return def.getExtensions() == null ? Set.of() : Arrays.stream(def.getExtensions()).map(String::toLowerCase).collect(Collectors.toSet());
     }
 
     /**
@@ -518,7 +571,7 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
 
         if (type == ExternalScriptEngineDefinition.Type.R)
         {
-            stream = stream.filter(e -> !e.isRemote() || PremiumService.get().isRemoteREnabled());
+            stream = stream.filter(e -> e.getKind() == EngineKind.LOCAL || PremiumService.get().isRemoteREnabled());
         }
 
         return stream.collect(Collectors.toList());
@@ -577,6 +630,8 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
     {
         if (def.isExternal())
         {
+            applyPythonType(def);
+
             try (DbScope.Transaction tx = CoreSchema.getInstance().getScope().ensureTransaction())
             {
                 tx.addCommitTask(ENGINE_DEFINITION_CACHE::clear, DbScope.CommitTaskOption.POSTCOMMIT);
@@ -585,6 +640,9 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                     Table.update(user, CoreSchema.getInstance().getTableInfoReportEngines(), def, def.getRowId());
                 else
                     Table.insert(user, CoreSchema.getInstance().getTableInfoReportEngines(), def);
+
+                if (def instanceof ExternalScriptEngineDefinitionImpl impl && impl.getDefaultContextsInput() != null)
+                    setSiteDefaults(def, impl.getDefaultContextsInput());
 
                 tx.commit();
             }
@@ -652,21 +710,33 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         if (extensionStr != null)
             extensions = Arrays.asList(StringUtils.split(extensionStr, ","));
         String pathMapStr = props.get(Props.pathMap.name());
-        boolean isRemote = Boolean.valueOf(props.get(Props.remote.name()));
         ExternalScriptEngineDefinition.Type type = ExternalScriptEngineDefinition.Type.External;
 
         if (extensions.contains("r"))
             type = ExternalScriptEngineDefinition.Type.R;
+        else if (hasPythonExtension(extensions))
+            type = ExternalScriptEngineDefinition.Type.Python;
         else if (extensions.contains("pl"))
             type = ExternalScriptEngineDefinition.Type.Perl;
 
-        if ((key != null || isFromStartupProps) && name != null && extensionStr != null && (isRemote || (exePath!=null)))
+        String kindStr = props.get(Props.kind.name());
+        EngineKind kind = kindStr != null
+            ? EnumUtils.getEnumIgnoreCase(EngineKind.class, kindStr.trim())
+            : ExternalScriptEngineDefinitionImpl.kindFromFlags(Boolean.parseBoolean(props.get(Props.docker.name())), Boolean.parseBoolean(props.get(Props.remote.name())), type);
+        if (kind == null)
+            throw new IllegalArgumentException("Unknown script engine kind '" + kindStr + "', expected one of " + Arrays.toString(EngineKind.values()));
+
+        if ((key != null || isFromStartupProps) && name != null && extensionStr != null && (kind != EngineKind.LOCAL || exePath != null))
         {
             try
             {
                 ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
 
-                BeanUtils.populate(def, props);
+                // BeanUtils 1.x has no enum converter
+                Map<String, String> beanProps = new HashMap<>(props);
+                beanProps.remove(Props.kind.name());
+                BeanUtils.populate(def, beanProps);
+                def.setKind(kind);
                 def.setExternal(true);
                 def.setType(type);
                 def.setEnabled(!BooleanUtils.toBoolean(props.get(Props.disabled.name())));
@@ -801,7 +871,8 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
             {
                 ExternalScriptEngineDefinition def = externalFactory.getDefinition();
                 record.put("type", String.valueOf(def.getType()));
-                record.put("remote", def.isRemote());
+                record.put("kind", String.valueOf(def.getKind()));
+                record.put("remote", def.getKind() != EngineKind.LOCAL);
                 record.put("sandboxed", def.isSandboxed());
             }
             else if (factory instanceof ScriptService)
@@ -876,6 +947,345 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
 
             // restore the Script Engine Definitions to how they were originally
             svc.deleteDefinition(User.getSearchUser(), defList.stream().filter((ExternalScriptEngineDefinition def) -> def.getName().equals(SCRIPT_ENGINE_NAME)).findAny().get());
+        }
+
+        @Test
+        public void testStartupKindProperty()
+        {
+            assertEquals(EngineKind.RSERVE, createDefinition(Map.of("name", SCRIPT_ENGINE_NAME, "extensions", "r", "kind", "rserve", "docker", "true"), true).getKind());
+            assertEquals(EngineKind.DOCKER, createDefinition(Map.of("name", SCRIPT_ENGINE_NAME, "extensions", "r", "docker", "true"), true).getKind());
+            assertEquals(EngineKind.LOCAL, createDefinition(Map.of("name", SCRIPT_ENGINE_NAME, "extensions", "r", "exePath", "/usr/bin/R"), true).getKind());
+            assertThrows(IllegalArgumentException.class, () -> createDefinition(Map.of("name", SCRIPT_ENGINE_NAME, "extensions", "r"), true));
+            assertThrows(IllegalArgumentException.class, () -> createDefinition(Map.of("name", SCRIPT_ENGINE_NAME, "extensions", "r", "kind", "bogus"), true));
+        }
+
+        @Test
+        public void testStartupPythonType()
+        {
+            assertEquals(ExternalScriptEngineDefinition.Type.Python, createDefinition(Map.of("name", SCRIPT_ENGINE_NAME, "extensions", "PY", "exePath", "/usr/bin/python3"), true).getType());
+            assertEquals(ExternalScriptEngineDefinition.Type.Python, createDefinition(Map.of("name", SCRIPT_ENGINE_NAME, "extensions", "pl,py", "exePath", "/usr/bin/python3"), true).getType());
+            assertEquals(ExternalScriptEngineDefinition.Type.External, createDefinition(Map.of("name", SCRIPT_ENGINE_NAME, "extensions", "sh", "exePath", "/bin/sh"), true).getType());
+        }
+
+        @Test
+        public void testProvidersCoverLegacyFlags()
+        {
+            for (ExternalScriptEngineDefinition.Type type : ExternalScriptEngineDefinition.Type.values())
+            {
+                for (boolean docker : new boolean[]{false, true})
+                {
+                    for (boolean remote : new boolean[]{false, true})
+                    {
+                        EngineKind kind = ExternalScriptEngineDefinitionImpl.kindFromFlags(docker, remote, type);
+                        // The rstudio module registers Docker
+                        if (kind == EngineKind.DOCKER)
+                            continue;
+                        assertNotNull("No provider for " + type + " " + kind, ScriptEngineProviderRegistry.get().get(type, kind));
+                    }
+                }
+            }
+        }
+
+        @Test
+        public void testProvidersDescribeTheirKind()
+        {
+            List<ScriptEngineProviderRegistry.Registration> registrations = ScriptEngineProviderRegistry.get().getRegistrations();
+            Set<String> menuLabels = new HashSet<>();
+            for (ScriptEngineProviderRegistry.Registration registration : registrations)
+            {
+                ScriptEngineProvider.Description description = registration.provider().describe();
+                String key = registration.type() + " " + registration.kind();
+                assertTrue("Duplicate Add menu label for " + key, menuLabels.add(description.menuLabel()));
+                assertEquals(key, registration.type().name(), description.template().get("type"));
+                assertEquals(key, registration.kind().name(), description.template().get("kind"));
+                assertFalse(key, description.runsOn().isBlank());
+                assertFalse(key, description.editor().isBlank());
+            }
+            assertEquals(EngineKind.LOCAL, registrations.getFirst().kind());
+            assertEquals(ExternalScriptEngineDefinition.Type.R, registrations.getFirst().type());
+        }
+
+        @Test
+        public void testProviderSerialization()
+        {
+            ExternalScriptEngineDefinitionImpl rserve = testDefinition("Serialization Test", ExternalScriptEngineDefinition.Type.R, "r");
+            rserve.setKind(EngineKind.RSERVE);
+            rserve.setMachine("rserve.example");
+            rserve.setPassword("secret");
+            Map<String, Object> record = new HashMap<>();
+            Objects.requireNonNull(ScriptEngineProviderRegistry.get().get(ExternalScriptEngineDefinition.Type.R, EngineKind.RSERVE)).toJSON(rserve, record);
+            assertEquals("rserve.example", record.get("machine"));
+            assertFalse("The Rserve password must not reach the admin page", record.containsKey("password"));
+
+            Map<String, Object> local = new HashMap<>();
+            Objects.requireNonNull(ScriptEngineProviderRegistry.get().get(ExternalScriptEngineDefinition.Type.R, EngineKind.LOCAL)).toJSON(testDefinition("Serialization Test", ExternalScriptEngineDefinition.Type.R, "r"), local);
+            assertTrue(local.isEmpty());
+        }
+
+        @Test
+        public void testProviderValidation()
+        {
+            ExternalScriptEngineDefinitionImpl local = new ExternalScriptEngineDefinitionImpl();
+            local.setType(ExternalScriptEngineDefinition.Type.Perl);
+            local.setExePath("/no/such/program");
+            BindException errors = new BindException(local, "form");
+            Objects.requireNonNull(ScriptEngineProviderRegistry.get().get(local.getType(), local.getKind())).validate(local, errors);
+            assertNotNull(errors.getFieldError("exePath"));
+
+            ExternalScriptEngineDefinitionImpl jupyter = new ExternalScriptEngineDefinitionImpl();
+            jupyter.setType(ExternalScriptEngineDefinition.Type.Jupyter);
+            jupyter.setRemoteUrl("not a url");
+            errors = new BindException(jupyter, "form");
+            Objects.requireNonNull(ScriptEngineProviderRegistry.get().get(jupyter.getType(), jupyter.getKind())).validate(jupyter, errors);
+            assertNotNull(errors.getFieldError("remoteUrl"));
+            assertNull(errors.getFieldError("exePath"));
+        }
+
+        @Test
+        public void testIsSameLanguage()
+        {
+            assertTrue(isSameLanguage(testDefinition("a", ExternalScriptEngineDefinition.Type.R, "r"), testDefinition("b", ExternalScriptEngineDefinition.Type.R, "R")));
+            assertFalse(isSameLanguage(testDefinition("a", ExternalScriptEngineDefinition.Type.R, "r"), testDefinition("b", ExternalScriptEngineDefinition.Type.Python, "py")));
+            assertTrue(isSameLanguage(testDefinition("a", ExternalScriptEngineDefinition.Type.External, "sh"), testDefinition("b", ExternalScriptEngineDefinition.Type.External, "bash,SH")));
+            assertFalse(isSameLanguage(testDefinition("a", ExternalScriptEngineDefinition.Type.External, "sh"), testDefinition("b", ExternalScriptEngineDefinition.Type.External, "rb")));
+        }
+
+        @Test
+        public void testScopesAreLanguageSpecific()
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            User user = User.getSearchUser();
+            Container c = JunitUtil.getTestContainer();
+            List<ExternalScriptEngineDefinition> defs = new ArrayList<>();
+            try
+            {
+                ExternalScriptEngineDefinition r1 = mgr.saveDefinition(user, testDefinition("Scope Test R 1", ExternalScriptEngineDefinition.Type.R, "r"));
+                ExternalScriptEngineDefinition r2 = mgr.saveDefinition(user, testDefinition("Scope Test R 2", ExternalScriptEngineDefinition.Type.R, "r"));
+                ExternalScriptEngineDefinition py = mgr.saveDefinition(user, testDefinition("Scope Test Python", ExternalScriptEngineDefinition.Type.Python, "py"));
+                defs.addAll(List.of(r1, r2, py));
+
+                mgr.setEngineScope(c, r1, EngineContext.report);
+                mgr.setEngineScope(c, py, EngineContext.report);
+                assertEquals(Set.of(r1.getRowId(), py.getRowId()), scopedIds(mgr, c));
+
+                mgr.setEngineScope(c, r2, EngineContext.report);
+                assertEquals(Set.of(r2.getRowId(), py.getRowId()), scopedIds(mgr, c));
+
+                mgr.removeEngineScope(c, r2, EngineContext.report);
+                assertEquals(Set.of(py.getRowId()), scopedIds(mgr, c));
+            }
+            finally
+            {
+                defs.forEach(def -> mgr.deleteDefinition(user, def));
+            }
+        }
+
+        @Test
+        public void testSiteDefaultPerContext()
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            User user = User.getSearchUser();
+            Container c = JunitUtil.getTestContainer();
+            List<ExternalScriptEngineDefinition> defs = new ArrayList<>();
+            try
+            {
+                ExternalScriptEngineDefinitionImpl a = testDefinition("Site Default Test A", ExternalScriptEngineDefinition.Type.External, "sdtest");
+                a.setEnabled(true);
+                a.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
+                defs.add(mgr.saveDefinition(user, a));
+
+                ExternalScriptEngineDefinitionImpl b = testDefinition("Site Default Test B", ExternalScriptEngineDefinition.Type.External, "sdtest");
+                b.setEnabled(true);
+                b.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
+                defs.add(mgr.saveDefinition(user, b));
+
+                for (EngineContext context : EngineContext.values())
+                {
+                    assertTrue(isSiteDefault(b, context));
+                    assertFalse(isSiteDefault(a, context));
+                    assertEquals(b.getRowId(), Objects.requireNonNull(mgr.getEngine(c, "sdtest", context)).getRowId());
+                }
+                assertTrue(mgr.isProtectedSiteDefault(b));
+                assertFalse(mgr.isProtectedSiteDefault(a));
+
+                ExternalScriptEngineDefinitionImpl last = testDefinition("Site Default Test Last", ExternalScriptEngineDefinition.Type.External, "sdlast");
+                last.setEnabled(true);
+                last.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
+                defs.add(mgr.saveDefinition(user, last));
+                assertFalse("The only engine of a language can be deleted", mgr.isProtectedSiteDefault(last));
+
+                b.setDefaultContextsInput(EnumSet.noneOf(EngineContext.class));
+                mgr.saveDefinition(user, b);
+                for (EngineContext context : EngineContext.values())
+                {
+                    assertFalse(isSiteDefault(b, context));
+                    assertNotNull(mgr.getEngine(c, "sdtest", context));
+                }
+            }
+            finally
+            {
+                defs.forEach(def -> mgr.deleteDefinition(user, def));
+            }
+        }
+
+        @Test
+        public void testSiteDefaultChosenPerContext()
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            User user = User.getSearchUser();
+            List<ExternalScriptEngineDefinition> defs = new ArrayList<>();
+            try
+            {
+                ExternalScriptEngineDefinitionImpl a = testDefinition("Context Default Test A", ExternalScriptEngineDefinition.Type.External, "cdtest");
+                a.setEnabled(true);
+                a.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
+                defs.add(mgr.saveDefinition(user, a));
+
+                ExternalScriptEngineDefinitionImpl b = testDefinition("Context Default Test B", ExternalScriptEngineDefinition.Type.External, "cdtest");
+                b.setEnabled(true);
+                b.setDefaultContextsInput(EnumSet.of(EngineContext.transform));
+                defs.add(mgr.saveDefinition(user, b));
+
+                assertTrue(isSiteDefault(a, EngineContext.report));
+                assertTrue(isSiteDefault(a, EngineContext.pipeline));
+                assertFalse("B took over transform", isSiteDefault(a, EngineContext.transform));
+                assertTrue(isSiteDefault(b, EngineContext.transform));
+                assertFalse(isSiteDefault(b, EngineContext.report));
+
+                b.setDefaultContextsInput(EnumSet.noneOf(EngineContext.class));
+                mgr.saveDefinition(user, b);
+                assertFalse(isSiteDefault(b, EngineContext.transform));
+                assertTrue(isSiteDefault(a, EngineContext.report));
+
+                ExternalScriptEngineDefinitionImpl unchanged = (ExternalScriptEngineDefinitionImpl) mgr.getEngineDefinition(a.getRowId(), ExternalScriptEngineDefinition.Type.External);
+                mgr.saveDefinition(user, Objects.requireNonNull(unchanged));
+                assertTrue("A save without a choice leaves the defaults alone", isSiteDefault(a, EngineContext.report));
+                assertTrue(isSiteDefault(a, EngineContext.pipeline));
+            }
+            finally
+            {
+                defs.forEach(def -> mgr.deleteDefinition(user, def));
+            }
+        }
+
+        @Test
+        public void testFolderMappingOverridesSiteDefaultPerContext()
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            User user = User.getSearchUser();
+            Container c = JunitUtil.getTestContainer();
+            List<ExternalScriptEngineDefinition> defs = new ArrayList<>();
+            try
+            {
+                ExternalScriptEngineDefinitionImpl site = testDefinition("Context Resolution Site", ExternalScriptEngineDefinition.Type.External, "sdtest");
+                site.setEnabled(true);
+                site.setDefaultContextsInput(EnumSet.allOf(EngineContext.class));
+                defs.add(mgr.saveDefinition(user, site));
+
+                ExternalScriptEngineDefinitionImpl folder = testDefinition("Context Resolution Folder", ExternalScriptEngineDefinition.Type.External, "sdtest");
+                folder.setEnabled(true);
+                defs.add(mgr.saveDefinition(user, folder));
+
+                mgr.setEngineScope(c, folder, EngineContext.transform);
+                assertEquals(folder.getRowId(), Objects.requireNonNull(mgr.getEngine(c, "sdtest", EngineContext.transform)).getRowId());
+                assertEquals(site.getRowId(), Objects.requireNonNull(mgr.getEngine(c, "sdtest", EngineContext.report)).getRowId());
+                assertEquals(site.getRowId(), Objects.requireNonNull(mgr.getEngine(c, "sdtest", EngineContext.pipeline)).getRowId());
+            }
+            finally
+            {
+                defs.forEach(def -> mgr.deleteDefinition(user, def));
+            }
+        }
+
+        @Test
+        public void testSaveConvertsPythonExtensionToPythonType()
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            User user = User.getSearchUser();
+            List<ExternalScriptEngineDefinition> defs = new ArrayList<>();
+            try
+            {
+                for (ExternalScriptEngineDefinition.Type type : List.of(ExternalScriptEngineDefinition.Type.External, ExternalScriptEngineDefinition.Type.Perl))
+                {
+                    ExternalScriptEngineDefinitionImpl def = testDefinition("Python Conversion " + type, type, "PY");
+                    def.setEnabled(false);
+                    defs.add(mgr.saveDefinition(user, def));
+                    assertNotNull(type + " with a py extension should save as Python", mgr.getEngineDefinition(def.getRowId(), ExternalScriptEngineDefinition.Type.Python));
+                }
+
+                ExternalScriptEngineDefinitionImpl other = testDefinition("Python Conversion Other", ExternalScriptEngineDefinition.Type.External, "sdtest");
+                other.setEnabled(false);
+                defs.add(mgr.saveDefinition(user, other));
+                assertEquals(ExternalScriptEngineDefinition.Type.External, other.getType());
+            }
+            finally
+            {
+                defs.forEach(def -> mgr.deleteDefinition(user, def));
+            }
+        }
+
+        @Test
+        public void testUnsupportedContextRejected()
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            User user = User.getSearchUser();
+            Container c = JunitUtil.getTestContainer();
+            List<ExternalScriptEngineDefinition> defs = new ArrayList<>();
+            try
+            {
+                ExternalScriptEngineDefinitionImpl copying = testDefinition("Context Test Rserve", ExternalScriptEngineDefinition.Type.R, "r");
+                copying.setKind(EngineKind.RSERVE);
+                defs.add(mgr.saveDefinition(user, copying));
+
+                assertTrue(supportsContext(copying, EngineContext.report));
+                assertFalse(supportsContext(copying, EngineContext.pipeline));
+                assertFalse(supportsContext(copying, EngineContext.transform));
+
+                mgr.setEngineScope(c, copying, EngineContext.report);
+                for (EngineContext context : List.of(EngineContext.pipeline, EngineContext.transform))
+                {
+                    try
+                    {
+                        mgr.setEngineScope(c, copying, context);
+                        fail("Expected a mapping for an unsupported context to be rejected: " + context);
+                    }
+                    catch (IllegalArgumentException expected)
+                    {
+                    }
+                }
+
+                ExternalScriptEngineDefinitionImpl sharing = testDefinition("Context Test Rserve Share", ExternalScriptEngineDefinition.Type.R, "r");
+                sharing.setKind(EngineKind.RSERVE);
+                sharing.setFileExchange(RserveScriptEngine.ModusOperandi.FileShare.name());
+                defs.add(mgr.saveDefinition(user, sharing));
+                for (EngineContext context : EngineContext.values())
+                {
+                    assertTrue(supportsContext(sharing, context));
+                    mgr.setEngineScope(c, sharing, context);
+                }
+            }
+            finally
+            {
+                for (EngineContext context : EngineContext.values())
+                    defs.forEach(def -> mgr.removeEngineScope(c, def, context));
+                defs.forEach(def -> mgr.deleteDefinition(user, def));
+            }
+        }
+
+        private static Set<Integer> scopedIds(ScriptEngineManagerImpl mgr, Container c)
+        {
+            return mgr.getScopedEngines(c, EngineContext.report).stream().map(ExternalScriptEngineDefinition::getRowId).collect(Collectors.toSet());
+        }
+
+        private static ExternalScriptEngineDefinitionImpl testDefinition(String name, ExternalScriptEngineDefinition.Type type, String extensions)
+        {
+            ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
+            def.setName(name);
+            def.setType(type);
+            def.setExtensions(extensions);
+            def.setExternal(true);
+            def.setExePath(".");
+            return def;
         }
     }
 }
