@@ -56,6 +56,8 @@ import org.labkey.api.qc.TsvDataExchangeHandler;
 import org.labkey.api.query.DefaultSchema;
 import org.labkey.api.query.PdLookupForeignKey;
 import org.labkey.api.security.permissions.ReadPermission;
+import org.labkey.api.security.permissions.DeletePermission;
+import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.study.Study;
 import org.labkey.api.study.StudyService;
 import org.labkey.api.study.publish.StudyPublishService;
@@ -756,15 +758,27 @@ public class AssayRunUploadForm<ProviderType extends AssayProvider> extends Prot
     {
         if (_reRunId != null && _reRun == null)
         {
-            _reRun = ExperimentService.get().getExpRun(_reRunId);
-            if (_reRun == null)
+            ExpRun reRun = ExperimentService.get().getExpRun(_reRunId);
+            // Must be in this folder and assay, so ids from elsewhere look missing
+            if (reRun == null || !getContainer().equals(reRun.getContainer()) || !getProtocol().equals(reRun.getProtocol()))
             {
                 throw new NotFoundException("Existing run " + _reRunId + " could not be found.");
             }
-            if (!_reRun.getContainer().hasPermission(getUser(), ReadPermission.class))
+            if (!reRun.getContainer().hasPermission(getUser(), ReadPermission.class))
             {
                 throw new UnauthorizedException("You do not have read access for run id " + _reRunId);
             }
+            if (getProvider().getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndReplace &&
+                    !reRun.getContainer().hasPermission(getUser(), UpdatePermission.class))
+            {
+                throw new UnauthorizedException("You do not have permission to replace run " + _reRunId);
+            }
+            if (getProvider().getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndDelete &&
+                    !reRun.getContainer().hasPermission(getUser(), DeletePermission.class))
+            {
+                throw new UnauthorizedException("You do not have permission to delete run " + _reRunId);
+            }
+            _reRun = reRun;
         }
         return _reRun;
     }
