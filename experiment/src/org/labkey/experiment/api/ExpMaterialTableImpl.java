@@ -1674,7 +1674,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
     }
 
     /** Look up (or build and cache) the {@link _MaterializedQueryHelper} for this table's sample type. Caller must ensure {@code _ss != null}. */
-    private _MaterializedQueryHelper getOrCreateMQH()
+    _MaterializedQueryHelper getOrCreateMQH()
     {
         return _materializedQueries.get(_ss.getLSID(), null, (_, _) ->
         {
