@@ -83,6 +83,8 @@ import org.labkey.api.settings.AppProps;
 import org.labkey.api.settings.StandardStartupPropertyHandler;
 import org.labkey.api.settings.StartupProperty;
 import org.labkey.api.settings.StartupPropertyEntry;
+import org.labkey.api.test.TestTimeout;
+import org.labkey.api.test.TestWhen;
 import org.labkey.api.usageMetrics.UsageMetricsService;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.ExceptionUtil;
@@ -2266,6 +2268,8 @@ public class AuthenticationManager
     }
 
     // TODO: Register this!
+    @TestWhen(TestWhen.When.DAILY)
+    @TestTimeout(TestTimeout.DEFAULT * 5) // Throttling makes this take about three minutes
     public static class TestCase extends Assert
     {
         @Test

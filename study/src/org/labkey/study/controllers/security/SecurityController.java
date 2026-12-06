@@ -28,6 +28,7 @@ import org.labkey.api.action.SimpleErrorView;
 import org.labkey.api.action.SimpleViewAction;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.collections.IntHashMap;
+import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.reports.Report;
 import org.labkey.api.reports.report.ReportIdentifier;
 import org.labkey.api.reports.report.ReportUrls;
@@ -85,7 +86,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.stream.Collectors;
 
 import static org.labkey.api.util.DOM.P;
 
@@ -309,7 +309,7 @@ public class SecurityController extends SpringActionController
                         else
                         {
                             sb.unsafeAppend("The import was successful, but the following messages were generated:<br><br>");
-                            sb.unsafeAppend(messages.stream().map(PageFlowUtil::filter).collect(Collectors.joining("<br>")));
+                            sb.append(messages.stream().map(HtmlString::of).collect(LabKeyCollectors.joining(HtmlString.BR)));
                         }
                         _messageText = sb.getHtmlString();
                     }

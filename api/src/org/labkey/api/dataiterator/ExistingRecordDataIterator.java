@@ -306,7 +306,7 @@ public abstract class ExistingRecordDataIterator extends WrapperDataIterator
         private @Nullable Pair<SQLFragment, Map<Integer, String>> getSelectExistingSql(int rows) throws BatchValidationException
         {
             SQLFragment sqlf = SQLFragment.unsafe("WITH _key_columns_ AS (\nSELECT * FROM (VALUES \n");
-            var comma = SQLFragment.sep("", "\n,");
+            SQLFragment.SqlSeparator comma = SQLFragment.sep("", "\n,");
             boolean anyKey = false;
             Map<Integer, String> rowNumContainers = new IntHashMap<>();
             String container;
@@ -370,7 +370,7 @@ public abstract class ExistingRecordDataIterator extends WrapperDataIterator
             sqlf.unsafeAppend("_key_columns_ INNER JOIN ");
             sqlf.append(target.getFromSQL("_target_ "));
             sqlf.unsafeAppend(" ON ");
-            var and = SQLFragment.sep("", " AND ");
+            SQLFragment.SqlSeparator and = SQLFragment.sep("", " AND ");
             for (int p = 0; p < pkColumns.size(); p++)
             {
                 sqlf.append(and.next());
