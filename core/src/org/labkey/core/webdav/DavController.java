@@ -1025,7 +1025,7 @@ public class DavController extends SpringActionController
                 depth = Integer.MAX_VALUE;
 
             HttpServletResponse response = getViewContext().getResponse();
-            response.reset();
+            ResponseHelper.resetContent(response);
             response.setContentType("application/zip");
             ResponseHelper.setContentDisposition(response, ResponseHelper.ContentDispositionType.attachment, zipName + ".zip");
 
