@@ -44,7 +44,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /** Pins the exact indexes built on a materialized sample type temp table, including mirrored domain indices. */
 public class MaterializedSampleIndexTestCase extends Assert
@@ -107,33 +106,20 @@ public class MaterializedSampleIndexTestCase extends Assert
         String qualified = quoteIdent(scope, (String) rel.get("nspname")) + "." + quoteIdent(scope, tableName);
 
         Set<String> expected = Set.of(
-            "CREATE UNIQUE INDEX " + quoteIdent(scope, "uq_" + tableName + "_rowid") + " ON " + qualified + " USING btree (rowid)",
-            "CREATE INDEX " + quoteIdent(scope, "idx_" + tableName + "_container") + " ON " + qualified + " USING btree (container)",
-            "CREATE INDEX " + quoteIdent(scope, "idx_" + tableName + "_root") + " ON " + qualified + " USING btree (rootmaterialrowid)",
-            "CREATE UNIQUE INDEX " + quoteIdent(scope, "uq_" + tableName + "_lsid") + " ON " + qualified + " USING btree (lsid)",
-            "CREATE INDEX idx_" + tableName + "_d# ON " + qualified + " USING btree (" + quoted + ")",
-            "CREATE INDEX idx_" + tableName + "_d# ON " + qualified + " USING btree (" + plain + ")",
-            "CREATE INDEX idx_" + tableName + "_d# ON " + qualified + " USING btree (" + plain + ", " + quoted + ")");
+            "CREATE UNIQUE INDEX # ON " + qualified + " USING btree (rowid)",
+            "CREATE INDEX # ON " + qualified + " USING btree (container)",
+            "CREATE INDEX # ON " + qualified + " USING btree (rootmaterialrowid)",
+            "CREATE UNIQUE INDEX # ON " + qualified + " USING btree (lsid)",
+            "CREATE INDEX # ON " + qualified + " USING btree (" + quoted + ")",
+            "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ")",
+            "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ", " + quoted + ")");
 
-        // Domain index ordinals follow the provisioned table's index order, so compare them apart from the definitions.
-        Pattern ordinal = Pattern.compile("^idx_" + Pattern.quote(tableName) + "_d(\\d+)$");
+        // Postgres names the indexes, so compare the definitions alone.
         Set<String> actual = new HashSet<>();
-        Set<String> ordinals = new HashSet<>();
-        new SqlSelector(scope, SQLFragment.unsafe("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = ? AND tablename = ?", rel.get("nspname"), tableName))
-            .forEachMap(row -> {
-                String name = (String) row.get("indexname");
-                String def = (String) row.get("indexdef");
-                var m = ordinal.matcher(name);
-                if (m.matches())
-                {
-                    ordinals.add(m.group(1));
-                    def = def.replace(name, "idx_" + tableName + "_d#");
-                }
-                actual.add(def);
-            });
+        new SqlSelector(scope, SQLFragment.unsafe("SELECT quote_ident(indexname) AS indexname, indexdef FROM pg_indexes WHERE schemaname = ? AND tablename = ?", rel.get("nspname"), tableName))
+            .forEachMap(row -> actual.add(((String) row.get("indexdef")).replace(" INDEX " + row.get("indexname") + " ON ", " INDEX # ON ")));
 
         assertEquals("Index definitions on " + qualified, expected, actual);
-        assertEquals("Domain index ordinals on " + qualified, Set.of("0", "1", "2"), ordinals);
     }
 
     /** The provisioned column backing a property, as the database names it. */

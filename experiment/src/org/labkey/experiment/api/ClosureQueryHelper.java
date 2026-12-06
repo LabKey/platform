@@ -167,11 +167,9 @@ public class ClosureQueryHelper
         return sql;
     }
 
-    public static SQLFragment selectIntoTempTableSql(SQLFragment from, @Nullable SQLFragment tempTable)
+    public static SQLFragment selectIntoTempTableSql(SQLFragment from, @NotNull SQLFragment tempTable)
     {
-        SQLFragment into = SQLFragment.unsafe(" INTO temp.${NAME} ");
-        if (null != tempTable)
-            into = SQLFragment.unsafe(" INTO temp.").append(tempTable).unsafeAppend(" ");
+        SQLFragment into = SQLFragment.unsafe(" INTO temp.").append(tempTable).unsafeAppend(" ");
         return selectAndInsertSql(from, into, null);
     }
 
