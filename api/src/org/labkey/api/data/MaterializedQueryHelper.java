@@ -79,7 +79,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         private final long _created;
         private final String _cacheKey;
         private final SQLFragment _fromSql;
-        private final String _tableName;
+        private final SQLFragment _tableName;
         private final ArrayList<Invalidator> _invalidators = new ArrayList<>(3);
 
         protected final Lock _loadingLock = new ReentrantLock();
@@ -94,7 +94,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
             _mqh = parent;
             _created = created;
             _cacheKey = cacheKey;
-            _tableName = tableName;
+            _tableName = new SQLFragment().appendIdentifier(tableName);
             _fromSql = sql;
         }
 
@@ -162,24 +162,20 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                 _loadingState.set(LoadingState.LOADING);
 
                 DbSchema temp = DbSchema.getTemp();
-                TempTableTracker.track(_tableName, this);
+                TempTableTracker.track(_tableName.getSQL(), this);
 
                 _mqh.traced("full", () -> {
                     SQLFragment selectInto;
                     if (isSelectInto)
                     {
-                        String sql = selectQuery.getSQL().replace("${NAME}", _tableName);
-                        List<Object> params = selectQuery.getParams();
-                        selectInto = new SQLFragment();
-                        selectInto.setSqlUnsafe(sql);
-                        selectInto.addAll(params);
+                        selectInto = resolveTableName(this, selectQuery);
                     }
                     else
                     {
                         // UNLOGGED skips WAL when populating and indexing the table.
                         selectInto = SQLFragment.unsafe("SELECT * INTO ")
                                 .unsafeAppend(_mqh._unlogged ? "UNLOGGED " : "")
-                                .appendDottedIdentifiers(temp.getName(), _tableName).unsafeAppend("\nFROM (\n");
+                                .appendIdentifier(temp.getName()).unsafeAppend(".").append(_tableName).unsafeAppend("\nFROM (\n");
                         selectInto.append(selectQuery);
                         selectInto.unsafeAppend("\n) _sql_");
                     }
@@ -230,7 +226,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                 {
                     if (!tolerateFailure)
                         throw x;
-                    LOG.error("Failed to create index on materialized table {}. The table is serving queries without it. DDL: {}", _tableName, sql.getSQL(), x);
+                    LOG.error("Failed to create index on materialized table {}. The table is serving queries without it. DDL: {}", _tableName.getSQL(), sql.getSQL(), x);
                 }
             }
         }
@@ -247,7 +243,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
             catch (RuntimeException x)
             {
                 // Statistics are an optimization, so a dialect that can't analyze must not fail the materialization
-                LOG.error("Failed to update statistics for materialized table {}", _tableName, x);
+                LOG.error("Failed to update statistics for materialized table {}", _tableName.getSQL(), x);
             }
         }
 
@@ -641,9 +637,12 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     /** Replace ${NAME} with the view's temp table name. */
     protected static SQLFragment resolveTableName(Materialized m, SQLFragment sqlf)
     {
-        SQLFragment copy = new SQLFragment(sqlf);
-        copy.setSqlUnsafe(sqlf.getSQL().replace("${NAME}", m._tableName));
-        return copy;
+        // getSQL() inlines any CTEs and getParams() includes theirs, so build a flat fragment rather than copying sqlf
+        SQLFragment ret = new SQLFragment();
+        ret.setSqlUnsafe(sqlf.getSQL().replace("${NAME}", m._tableName.getSQL()));
+        ret.addAll(sqlf.getParams());
+        ret.addTempTokens(sqlf);
+        return ret;
     }
 
     /* used by FLow directly for some reason */
