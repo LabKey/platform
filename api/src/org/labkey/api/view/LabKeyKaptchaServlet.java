@@ -23,6 +23,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.Serializable;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.Objects;
@@ -37,6 +38,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.labkey.api.util.SessionHelper;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -60,10 +62,10 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
 
     private Producer kaptchaProducer = null;
 
-    public static final String SESSION_KEY_VALUE = "KAPTCHA_SESSION_KEY";
+    private static final String SESSION_KEY = "KaptchaChallenge";
 
-    private static final String SESSION_KEY_QUERY_STRING = "KaptchaQueryStringKey";
-    private static final String SESSION_KEY_IMAGE = "KaptchaImageKey";
+    // One attribute so text and image are always replaced together
+    private record Challenge(String text, @Nullable String queryString, byte[] image) implements Serializable {}
 
     /*
      * (non-Javadoc)
@@ -98,23 +100,26 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
 
         HttpSession session = req.getSession();
         String queryString = req.getQueryString();
-        byte[] image = (byte[]) session.getAttribute(SESSION_KEY_IMAGE);
+        Challenge challenge;
 
-        // Re-fetches of the same URL (browser re-requests, HEAD-then-GET) must not change the answer
-        if (session.getAttribute(SESSION_KEY_VALUE) == null || image == null || !Objects.equals(queryString, session.getAttribute(SESSION_KEY_QUERY_STRING)))
+        // Lock so overlapping first fetches of one URL can't each serve a different image
+        synchronized (SessionHelper.getSessionLock(session))
         {
-            String capText = this.kaptchaProducer.createText();
-            BufferedImage bi = this.kaptchaProducer.createImage(capText);
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            ImageIO.write(bi, "jpg", bytes);
-            image = bytes.toByteArray();
+            challenge = (Challenge) session.getAttribute(SESSION_KEY);
 
-            session.setAttribute(SESSION_KEY_VALUE, capText);
-            session.setAttribute(SESSION_KEY_QUERY_STRING, queryString);
-            session.setAttribute(SESSION_KEY_IMAGE, image);
+            // Re-fetches of the same URL (browser re-requests, HEAD-then-GET) must not change the answer
+            if (challenge == null || !Objects.equals(queryString, challenge.queryString()))
+            {
+                String capText = this.kaptchaProducer.createText();
+                BufferedImage bi = this.kaptchaProducer.createImage(capText);
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                ImageIO.write(bi, "jpg", bytes);
+                challenge = new Challenge(capText, queryString, bytes.toByteArray());
+                session.setAttribute(SESSION_KEY, challenge);
+            }
         }
 
-        resp.getOutputStream().write(image);
+        resp.getOutputStream().write(challenge.image());
     }
 
     @Override
@@ -138,17 +143,25 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
         resp.setContentType("image/jpeg");
     }
 
+    private static @Nullable String getExpectedText(@Nullable HttpSession session)
+    {
+        Challenge challenge = session == null ? null : (Challenge) session.getAttribute(SESSION_KEY);
+        return challenge == null ? null : challenge.text();
+    }
+
     /** Returns the expected captcha text and removes it, so each image can be checked only once. */
     public static @Nullable String consumeExpectedText(@Nullable HttpSession session)
     {
         if (session == null)
             return null;
 
-        String text = (String) session.getAttribute(SESSION_KEY_VALUE);
-        session.removeAttribute(SESSION_KEY_VALUE);
-        session.removeAttribute(SESSION_KEY_QUERY_STRING);
-        session.removeAttribute(SESSION_KEY_IMAGE);
-        return text;
+        // Lock so parallel posts can't both read the text before either removes it
+        synchronized (SessionHelper.getSessionLock(session))
+        {
+            String text = getExpectedText(session);
+            session.removeAttribute(SESSION_KEY);
+            return text;
+        }
     }
 
     public static class TestCase extends Assert
@@ -181,9 +194,9 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
             return fetch(req, method, queryString);
         }
 
-        private static Object text(MockHttpSession session)
+        private static String text(MockHttpSession session)
         {
-            return session.getAttribute(SESSION_KEY_VALUE);
+            return getExpectedText(session);
         }
 
         @Test
@@ -191,7 +204,7 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
         {
             MockHttpSession session = new MockHttpSession();
             byte[] first = fetch(session, "GET", "ts=1").getContentAsByteArray();
-            Object expected = text(session);
+            String expected = text(session);
             assertNotNull(expected);
             assertTrue(first.length > 0);
 
@@ -236,7 +249,7 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
 
             MockHttpSession session = new MockHttpSession();
             fetch(session, "GET", "ts=1");
-            Object expected = text(session);
+            String expected = text(session);
             fetch(session, "HEAD", "ts=1");
             fetch(session, "GET", "ts=1");
 
