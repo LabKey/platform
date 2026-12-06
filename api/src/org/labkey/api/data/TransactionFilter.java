@@ -26,16 +26,23 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Test;
+import org.labkey.api.data.RequestCancellation.Outcome;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.pipeline.PipelineJobService;
+import org.labkey.api.security.User;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.settings.WriteableAppProps;
+import org.labkey.api.util.AbortedRequestException;
 import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.FileUtil;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HeartBeat;
+import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.QuietCloser;
 import org.labkey.api.util.StartupListener;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
@@ -45,14 +52,20 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import java.io.IOException;
 import java.security.Principal;
 import java.sql.SQLException;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.apache.commons.lang3.StringUtils.trimToEmpty;
 
@@ -63,16 +76,28 @@ public class TransactionFilter implements Filter
     // NOTE: can't use ThreadLocal for this as you can't inspect the values for other threads
     private static final Map<Thread, RequestTracker> _pendingRequests = Collections.synchronizedMap(new WeakHashMap<>());
 
+    private static final long SWEEP_INTERVAL_MS = 5_000;
+    private static final long TEST_SWEEP_INTERVAL_MS = 250;
+    private static final Object SWEEP_LOCK = new Object();
+    private static volatile long _sweepIntervalMs = SWEEP_INTERVAL_MS;
+
     public static final String READ_ONLY_ATTRIBUTE_NAME = "ReadOnlyHttpRequest";
     /** Read-only, but a legitimate export on a large instance can outlast the read-only timeout */
     public static final String EXPORT_ATTRIBUTE_NAME = "ExportHttpRequest";
 
-    /** @param cancellation set once, by the first {@link RequestCancellation#requestCancelled} */
-    public record RequestTracker(HttpServletRequest request, long startTime, AtomicReference<RequestCancellation.Cancelled> cancellation)
+    /**
+     * @param tabId, requestId, and sessionId identify a request the client may cancel; read here, since another thread can't read a recycled request's headers
+     * @param cancellation set once, by the first {@link RequestCancellation#requestCancelled}
+     * @param cancelDeferrals open {@link #deferCancellation} scopes, changed under the tracker's lock
+     * @param deferredCancel a cancel that arrived while deferred, applied when the last scope closes
+     */
+    public record RequestTracker(HttpServletRequest request, long startTime, @Nullable String tabId, @Nullable String requestId, @Nullable String sessionId,
+                                 AtomicReference<RequestCancellation.Cancelled> cancellation, AtomicInteger cancelDeferrals, AtomicReference<RequestCancellation.Source> deferredCancel)
     {
         private RequestTracker(HttpServletRequest request)
         {
-            this(request, System.currentTimeMillis(), new AtomicReference<>());
+            this(request, System.currentTimeMillis(), request.getHeader(RequestCancellation.TAB_ID_HEADER), request.getHeader(RequestCancellation.REQUEST_ID_HEADER),
+                request.getRequestedSessionId(), new AtomicReference<>(), new AtomicInteger(), new AtomicReference<>());
         }
 
         public String toLogString()
@@ -116,8 +141,17 @@ public class TransactionFilter implements Filter
                 Thread timeoutThread = new Thread(() -> {
                     while (!ContextListener.isShuttingDown())
                     {
+                        try
+                        {
+                            AsyncQueryRequest.resendCancelsToDetachedWorkers();
+                        }
+                        catch (RuntimeException e)
+                        {
+                            _log.error("Failed to resend cancels to detached async workers", e);
+                        }
+
                         long timeout = TimeUnit.SECONDS.toMillis(AppProps.getInstance().getReadOnlyHttpRequestTimeout());
-                        if (timeout > 0 && !_pendingRequests.isEmpty())
+                        if (!_pendingRequests.isEmpty())
                         {
                             Map<Thread, RequestTracker> pending;
                             synchronized (_pendingRequests)
@@ -131,18 +165,31 @@ public class TransactionFilter implements Filter
                             {
                                 RequestTracker tracker = entry.getValue();
                                 Thread thread = entry.getKey();
-
-                                if (isTimedOut(thread, tracker, cutoff))
+                                try
                                 {
-                                    _log.info("Timing out request for {} on thread {}", tracker.toLogString(), thread);
-                                    cancelRequest(thread, tracker, RequestCancellation.Source.TIMEOUT);
+                                    RequestCancellation.Cancelled cancelled = tracker.cancellation().get();
+
+                                    // A cancel that lands after a statement is registered but before the database runs it does nothing
+                                    if (cancelled != null)
+                                        cancelRequest(thread, tracker, cancelled.source());
+                                    else if (timeout > 0 && isTimedOut(thread, tracker, cutoff))
+                                    {
+                                        _log.info("Timing out request for {} on thread {}", tracker.toLogString(), thread);
+                                        cancelRequest(thread, tracker, RequestCancellation.Source.TIMEOUT);
+                                    }
+                                }
+                                catch (RuntimeException e)
+                                {
+                                    _log.error("Failed to cancel request on thread {}", thread, e);
                                 }
                             }
                         }
                         try
                         {
-                            //noinspection BusyWait
-                            Thread.sleep(5_000);
+                            synchronized (SWEEP_LOCK)
+                            {
+                                SWEEP_LOCK.wait(_sweepIntervalMs);
+                            }
                         }
                         catch (InterruptedException e)
                         {
@@ -226,10 +273,75 @@ public class TransactionFilter implements Filter
     }
 
     /**
+     * Cancels a user's in-flight read-only requests from one browser tab, at the client's request
+     * @param sessionId the HTTP session the requests must have been sent with
+     * @param requestIds null to cancel every request from the tab, e.g. when it closes
+     * @return what the cancel did to each request id, for logging only; sending it to the client would confirm another user's request exists
+     */
+    public static Map<String, Outcome> cancelRequests(int userId, @NotNull String sessionId, @NotNull String tabId, @Nullable Collection<String> requestIds, @NotNull RequestCancellation.Source source)
+    {
+        Map<Thread, RequestTracker> pending;
+        synchronized (_pendingRequests)
+        {
+            pending = new HashMap<>(_pendingRequests);
+        }
+
+        Map<String, Outcome> outcomes = new LinkedHashMap<>();
+        pending.forEach((thread, tracker) -> {
+            String requestId = tracker.requestId();
+            if (requestId == null || !tabId.equals(tracker.tabId()) || !sessionId.equals(tracker.sessionId()) || (requestIds != null && !requestIds.contains(requestId)))
+                return;
+
+            Outcome outcome = getUncancellableOutcome(tracker, userId);
+            if (outcome == null)
+                outcome = cancelRequest(thread, tracker, source) ? Outcome.CANCELLED : Outcome.ALREADY_FINISHED;
+            outcomes.put(requestId, outcome);
+        });
+
+        // Finished before the cancel arrived, or running on another server
+        if (requestIds != null)
+            requestIds.forEach(requestId -> outcomes.putIfAbsent(requestId, Outcome.NOT_FOUND));
+
+        outcomes.forEach((requestId, outcome) -> {
+            if (outcome != Outcome.CANCELLED)
+                RequestCancellation.cancelIgnored(source, outcome, requestId, userId);
+        });
+        return outcomes;
+    }
+
+    /** @return why the user may not cancel this request, or null if they may */
+    private static @Nullable Outcome getUncancellableOutcome(RequestTracker tracker, int userId)
+    {
+        try
+        {
+            HttpServletRequest request = tracker.request();
+            if (!(request.getUserPrincipal() instanceof User user) || user.getUserId() != userId)
+                return Outcome.WRONG_USER;
+            // The client marks only reads cancellable, but nothing stops it sending any request's id
+            if (!Boolean.TRUE.equals(request.getAttribute(READ_ONLY_ATTRIBUTE_NAME)))
+                return Outcome.NOT_READ_ONLY;
+            if (Boolean.TRUE.equals(request.getAttribute(EXPORT_ATTRIBUTE_NAME)))
+                return Outcome.EXPORT;
+            return null;
+        }
+        catch (IllegalStateException e)
+        {
+            return Outcome.ALREADY_FINISHED; // The request has already been recycled
+        }
+    }
+
+    /**
      * Stops a request and its database work. An interrupt alone stops a query only on the AsyncQueryRequest path; a
      * thread blocked in a JDBC read elsewhere (e.g. selectDistinct) needs the database to cancel its statement.
+     * @return false if the request had already finished
      */
-    private static void cancelRequest(Thread thread, RequestTracker tracker, RequestCancellation.Source source)
+    private static boolean cancelRequest(Thread thread, RequestTracker tracker, RequestCancellation.Source source)
+    {
+        return cancelRequest(thread, tracker, source, false);
+    }
+
+    /** @param deferred true when applying a cancel that {@link #deferCancellation} held off, so nothing was signalled yet */
+    private static boolean cancelRequest(Thread thread, RequestTracker tracker, RequestCancellation.Source source, boolean deferred)
     {
         boolean first;
         RequestCancellation.Cancelled cancelled;
@@ -240,19 +352,28 @@ public class TransactionFilter implements Filter
         synchronized (tracker)
         {
             if (_pendingRequests.get(thread) != tracker)
-                return;
+                return false;
 
-            first = RequestCancellation.requestCancelled(thread, tracker, source);
+            first = RequestCancellation.requestCancelled(thread, tracker, source) || deferred;
+            cancelled = tracker.cancellation().get();
             if (!first)
                 RequestCancellation.cancelledRequestStillRunning(thread, tracker);
-            cancelled = tracker.cancellation().get();
+
+            if (tracker.cancelDeferrals().get() > 0)
+            {
+                // A resend of a cancel already applied needs no replay; the sweep keeps resending once the deferral closes
+                if (first)
+                    tracker.deferredCancel().compareAndSet(null, source);
+                return true;
+            }
 
             // Resent on later sweeps, since a cancel that arrives between statements does nothing
             Map<DbScope, Set<ConnectionWrapper>> connections = ConnectionWrapper.getConnectionsByScopeForEffectiveThread(thread);
             unsignalled = RequestCancellation.cancelQueriesViaOwningConnection(connections, source, cancelled, first);
 
-            // Never close the thread's connections from here: the pool would hand one out while the thread is still mid-call on it
-            if (connections.isEmpty())
+            // Never close the thread's connections from here: the pool would hand one out while the thread is still mid-call on it.
+            // A deferred cancel lands between statements, where only the ban stops the request's next one.
+            if (connections.isEmpty() || deferred)
                 DbScope.banNewConnections(thread);
             PipelineJobService.get().killProcessesForThread(thread);
             thread.interrupt();
@@ -260,18 +381,78 @@ public class TransactionFilter implements Filter
 
         // Connect outside the lock, but signal inside it, so the request can't finish and hand this thread's connections to its next request first
         RequestCancellation.cancelQueriesViaNewConnection(unsignalled, source, cancelled, first, signal -> {
-            //noinspection SynchronizationOnLocalVariableOrMethodParameter
             synchronized (tracker)
             {
-                if (_pendingRequests.get(thread) == tracker)
+                // A deferral may have started while connecting; the sweep resends once it closes
+                if (_pendingRequests.get(thread) == tracker && tracker.cancelDeferrals().get() == 0)
                     signal.run();
             }
         });
+        return true;
+    }
+
+    /**
+     * Holds off cancelling the current request until closed, then applies any cancel that arrived meanwhile. For work a
+     * cancel can't stop early, only break, such as writing an audit row; an earlier cancel's ban doesn't apply inside it either.
+     */
+    public static @NotNull QuietCloser deferCancellation()
+    {
+        // An AsyncQueryRequest worker runs its query on the request's behalf
+        Thread thread = DbScope.getEffectiveThread();
+        RequestTracker tracker = _pendingRequests.get(thread);
+        if (tracker == null)
+            return () -> {};
+
+        //noinspection SynchronizationOnLocalVariableOrMethodParameter
+        synchronized (tracker)
+        {
+            tracker.cancelDeferrals().incrementAndGet();
+        }
+
+        AtomicBoolean closed = new AtomicBoolean();
+        return () -> {
+            if (!closed.compareAndSet(false, true))
+                return;
+
+            RequestCancellation.Source deferred;
+            //noinspection SynchronizationOnLocalVariableOrMethodParameter
+            synchronized (tracker)
+            {
+                if (tracker.cancelDeferrals().decrementAndGet() > 0)
+                    return;
+                deferred = tracker.deferredCancel().getAndSet(null);
+            }
+            if (deferred != null)
+                cancelRequest(thread, tracker, deferred, true);
+        };
+    }
+
+    static boolean isCancellationDeferred(Thread thread)
+    {
+        RequestTracker tracker = _pendingRequests.get(thread);
+        return tracker != null && tracker.cancelDeferrals().get() > 0;
     }
 
     public static int getPendingRequestCount()
     {
         return _pendingRequests.size();
+    }
+
+    /** Server-wide, for tests that wait on the request timeout sweep. Close the result to restore the default interval. */
+    static AutoCloseable shortenSweepInterval()
+    {
+        setSweepInterval(TEST_SWEEP_INTERVAL_MS);
+        return () -> setSweepInterval(SWEEP_INTERVAL_MS);
+    }
+
+    private static void setSweepInterval(long ms)
+    {
+        _sweepIntervalMs = ms;
+        // Wakes the sweep so the new interval applies now rather than after the current wait
+        synchronized (SWEEP_LOCK)
+        {
+            SWEEP_LOCK.notifyAll();
+        }
     }
 
     public static void shutDown(long msWaitForRequests)
@@ -287,14 +468,16 @@ public class TransactionFilter implements Filter
 
     public static class TestCase extends Assert
     {
+        private static final String SESSION_ID = "TransactionFilterTestSession";
+
         @Test
         public void testIsTimedOut() throws Exception
         {
-            RequestCancellation.TestCase.runOnRequestThread(() -> {
+            RequestTestUtil.runOnRequestThread(() -> {
                 Thread thread = Thread.currentThread();
                 AtomicReference<RequestTracker> finished = new AtomicReference<>();
 
-                RequestCancellation.TestCase.doRequest(new MockHttpServletRequest("GET", "/test"), null, () -> {
+                RequestTestUtil.doRequest(new MockHttpServletRequest("GET", "/test"), null, () -> {
                     RequestTracker tracker = getRequestSummary(thread);
                     finished.set(tracker);
                     assertTrue("Read-only request past the cutoff", isTimedOut(thread, tracker, tracker.startTime() + 1));
@@ -302,17 +485,17 @@ public class TransactionFilter implements Filter
                 });
                 assertFalse("Finished request", isTimedOut(thread, finished.get(), Long.MAX_VALUE));
 
-                RequestCancellation.TestCase.doRequest(new MockHttpServletRequest("GET", "/test"), null, () -> {
+                RequestTestUtil.doRequest(new MockHttpServletRequest("GET", "/test"), null, () -> {
                     RequestTracker tracker = getRequestSummary(thread);
                     tracker.request().setAttribute(EXPORT_ATTRIBUTE_NAME, true);
                     assertFalse("Export", isTimedOut(thread, tracker, Long.MAX_VALUE));
                 });
 
-                RequestCancellation.TestCase.doRequest(new MockHttpServletRequest("POST", "/test"), null, () ->
+                RequestTestUtil.doRequest(new MockHttpServletRequest("POST", "/test"), null, () ->
                     assertFalse("Mutating request", isTimedOut(thread, getRequestSummary(thread), Long.MAX_VALUE)));
 
                 MockHttpServletRequest recycled = new MockHttpServletRequest("GET", "/test");
-                RequestCancellation.TestCase.doRequest(recycled, null, () -> {
+                RequestTestUtil.doRequest(recycled, null, () -> {
                     // A closed mock request throws on getAttribute(), like a request Tomcat has recycled
                     recycled.close();
                     assertFalse("Recycled request", isTimedOut(thread, getRequestSummary(thread), Long.MAX_VALUE));
@@ -328,29 +511,29 @@ public class TransactionFilter implements Filter
 
             int originalTimeout = AppProps.getInstance().getReadOnlyHttpRequestTimeout();
             setReadOnlyTimeout(2);
-            try
+            try (AutoCloseable _ = shortenSweepInterval())
             {
-                RequestCancellation.TestCase.runOnRequestThread(() -> {
+                RequestTestUtil.runOnRequestThread(() -> {
                     Thread thread = Thread.currentThread();
 
-                    RequestCancellation.TestCase.doRequest(null, () -> {
+                    RequestTestUtil.doRequest(null, () -> {
                         long start = System.currentTimeMillis();
                         try
                         {
-                            new SqlSelector(scope, "SELECT pg_sleep(30)").getObject(Object.class);
+                            new SqlSelector(scope, SQLFragment.unsafe("SELECT pg_sleep(30)")).getObject(Object.class);
                             fail("Query wasn't cancelled");
                         }
                         catch (RuntimeException ignored) {} // Checked by its source below
-                        // Timeout, HeartBeat's up-to-2 s lag, and the sweep's 5 s interval, with slack
+                        // Timeout, HeartBeat's up-to-2 s lag, and the sweep's interval, with slack
                         assertTrue("Cancel took too long", System.currentTimeMillis() - start < 15_000);
                         assertEquals(RequestCancellation.Source.TIMEOUT, RequestCancellation.getSource(thread));
                     });
                     assertTrue("Connection wasn't released", ConnectionWrapper.getConnectionsByScopeForThread(thread).isEmpty());
 
-                    RequestCancellation.TestCase.doRequest(null, () -> {
+                    RequestTestUtil.doRequest(null, () -> {
                         getRequestSummary(thread).request().setAttribute(EXPORT_ATTRIBUTE_NAME, true);
                         // Long enough for a sweep after the timeout despite HeartBeat's lag
-                        new SqlSelector(scope, "SELECT pg_sleep(12)").getObject(Object.class);
+                        new SqlSelector(scope, SQLFragment.unsafe("SELECT pg_sleep(5)")).getObject(Object.class);
                         assertNull("Export was cancelled", RequestCancellation.getSource(thread));
                     });
                 });
@@ -372,29 +555,23 @@ public class TransactionFilter implements Filter
             RequestCancellation._skipDriverCancel = true;
             try
             {
-                RequestCancellation.TestCase.runOnRequestThread(() -> {
+                RequestTestUtil.runOnRequestThread(() -> {
                     Thread requestThread = Thread.currentThread();
                     Thread canceller = new Thread(() -> {
                         try
                         {
-                            long start = System.currentTimeMillis();
-                            while (ConnectionWrapper.getConnectionsByScopeForEffectiveThread(requestThread).isEmpty() && System.currentTimeMillis() - start < 10_000)
-                                //noinspection BusyWait
-                                Thread.sleep(100);
-                            // Let the statement reach the server
-                            Thread.sleep(500);
-                            ConnectionWrapper.getConnectionsByScopeForEffectiveThread(requestThread).values().forEach(c -> c.forEach(w -> spids.add(w.getSPID())));
+                            RequestTestUtil.awaitStatementStarted(requestThread).values().forEach(c -> c.forEach(w -> spids.add(w.getSPID())));
                             cancelRequest(requestThread, getRequestSummary(requestThread), RequestCancellation.Source.TIMEOUT);
                         }
                         catch (InterruptedException ignored) {}
                     }, "TransactionFilter test canceller");
                     canceller.start();
 
-                    RequestCancellation.TestCase.doRequest(null, () -> {
+                    RequestTestUtil.doRequest(null, () -> {
                         long start = System.currentTimeMillis();
                         try
                         {
-                            new SqlSelector(scope, "SELECT pg_sleep(30)").getObject(Object.class);
+                            new SqlSelector(scope, SQLFragment.unsafe("SELECT pg_sleep(30)")).getObject(Object.class);
                         }
                         catch (RuntimeException e)
                         {
@@ -411,13 +588,204 @@ public class TransactionFilter implements Filter
             }
 
             assertNotNull("Query wasn't cancelled", queryFailure.get());
-            boolean cancelled = false;
-            for (Throwable t = queryFailure.get(); t != null && !cancelled; t = ExceptionUtil.getCause(t))
-                cancelled = t instanceof SQLException e && SqlDialect.isCancelException(e);
-            assertTrue("Query failed with something other than a cancel: " + queryFailure.get(), cancelled);
+            assertTrue("Query failed with something other than a cancel: " + queryFailure.get(),
+                JunitUtil.hasCause(queryFailure.get(), t -> t instanceof SQLException e && SqlDialect.isCancelException(e)));
 
             assertFalse("Request had no connections", spids.isEmpty());
-            assertEquals("Cancelled session went back to the pool", 0, RequestCancellation.TestCase.countLiveBackends(scope, spids));
+            assertEquals("Cancelled session went back to the pool", 0, RequestTestUtil.countLiveBackends(scope, spids));
+        }
+
+        /** Even with no request timeout, the sweep must resend a cancel that reached the request's connection while it was idle */
+        @Test
+        public void testSweepResendsLostCancel() throws Exception
+        {
+            DbScope scope = DbScope.getLabKeyScope();
+
+            int originalTimeout = AppProps.getInstance().getReadOnlyHttpRequestTimeout();
+            setReadOnlyTimeout(0);
+            try (AutoCloseable _ = shortenSweepInterval())
+            {
+                RequestTestUtil.runOnRequestThread(() -> {
+                    Thread thread = Thread.currentThread();
+
+                    RequestTestUtil.doRequest(null, () -> {
+                        // Holds a connection, so the cancel signals it rather than banning new ones
+                        try (TableResultSet rs = new SqlSelector(scope, SQLFragment.unsafe("SELECT 1")).getResultSet(false))
+                        {
+                            assertTrue(rs.next());
+                            assertTrue(cancelRequest(thread, getRequestSummary(thread), RequestCancellation.Source.WS_MESSAGE));
+                            // Like the async worker, which never sees the request thread's interrupt
+                            assertTrue("Request wasn't interrupted", Thread.interrupted());
+
+                            long start = System.currentTimeMillis();
+                            try
+                            {
+                                new SqlSelector(scope, SQLFragment.unsafe("SELECT pg_sleep(30)")).getObject(Object.class);
+                                fail("Query wasn't cancelled");
+                            }
+                            catch (RuntimeException ignored) {} // Checked by its source below
+                            // The sweep's interval, with slack
+                            assertTrue("Cancel took too long", System.currentTimeMillis() - start < 15_000);
+                            assertEquals(RequestCancellation.Source.WS_MESSAGE, RequestCancellation.getSource(thread));
+                        }
+                        catch (SQLException e)
+                        {
+                            throw new RuntimeException(e);
+                        }
+                    });
+                    assertTrue("Connection wasn't released", ConnectionWrapper.getConnectionsByScopeForThread(thread).isEmpty());
+                });
+            }
+            finally
+            {
+                setReadOnlyTimeout(originalTimeout);
+            }
+        }
+
+        /** A client may cancel only its user's read-only, non-export requests, and only from the tab that sent them */
+        @Test
+        public void testCancelRequestsRefused() throws Exception
+        {
+            int userId = TestContext.get().getUser().getUserId();
+            String tabId = GUID.makeGUID();
+            List<String> ids = List.of("r1");
+
+            RequestTestUtil.runOnRequestThread(() -> {
+                Thread thread = Thread.currentThread();
+
+                RequestTestUtil.doRequest(cancellableRequest("GET", tabId, "r1"), null, () -> {
+                    assertEquals(Outcome.WRONG_USER, cancelRequests(userId + 1, SESSION_ID, tabId, ids, RequestCancellation.Source.WS_MESSAGE).get("r1"));
+                    assertEquals("Other tab", Outcome.NOT_FOUND, cancelRequests(userId, SESSION_ID, GUID.makeGUID(), ids, RequestCancellation.Source.WS_MESSAGE).get("r1"));
+                    assertEquals("Other session", Outcome.NOT_FOUND, cancelRequests(userId, "OtherSession", tabId, ids, RequestCancellation.Source.WS_MESSAGE).get("r1"));
+                    getRequestSummary(thread).request().setAttribute(EXPORT_ATTRIBUTE_NAME, true);
+                    assertEquals(Outcome.EXPORT, cancelRequests(userId, SESSION_ID, tabId, ids, RequestCancellation.Source.WS_MESSAGE).get("r1"));
+                    assertNull("Refused cancel was applied", RequestCancellation.getSource(thread));
+                });
+
+                RequestTestUtil.doRequest(cancellableRequest("POST", tabId, "r1"), null, () ->
+                    assertEquals(Outcome.NOT_READ_ONLY, cancelRequests(userId, SESSION_ID, tabId, ids, RequestCancellation.Source.WS_MESSAGE).get("r1")));
+            });
+
+            assertEquals("Finished request", Outcome.NOT_FOUND, cancelRequests(userId, SESSION_ID, tabId, ids, RequestCancellation.Source.WS_MESSAGE).get("r1"));
+        }
+
+        /** A cancel by request id, or for the whole tab when its socket closes, stops a query that ignores an interrupt */
+        @Test
+        public void testCancelRequests() throws Exception
+        {
+            int userId = TestContext.get().getUser().getUserId();
+            String tabId = GUID.makeGUID();
+
+            assertCancelledWhileQuerying(cancellableRequest("GET", tabId, "r1"),
+                () -> cancelRequests(userId, SESSION_ID, tabId, List.of("r1", "r2"), RequestCancellation.Source.WS_MESSAGE),
+                Map.of("r1", Outcome.CANCELLED, "r2", Outcome.NOT_FOUND), RequestCancellation.Source.WS_MESSAGE);
+
+            assertCancelledWhileQuerying(cancellableRequest("GET", tabId, "r3"),
+                () -> cancelRequests(userId, SESSION_ID, tabId, null, RequestCancellation.Source.WS_CLOSE),
+                Map.of("r3", Outcome.CANCELLED), RequestCancellation.Source.WS_CLOSE);
+        }
+
+        /** A deferred cancel waits for the last deferral to close, then bans the request's next connection, which only a deferral may still get */
+        @Test
+        public void testCancelDeferred() throws Exception
+        {
+            DbScope scope = DbScope.getLabKeyScope();
+
+            RequestTestUtil.runOnRequestThread(() -> {
+                Thread thread = Thread.currentThread();
+
+                RequestTestUtil.doRequest(null, () -> {
+                    try (TableResultSet rs = new SqlSelector(scope, SQLFragment.unsafe("SELECT 1")).getResultSet(false))
+                    {
+                        assertTrue(rs.next());
+                        try (QuietCloser outer = deferCancellation())
+                        {
+                            try (QuietCloser inner = deferCancellation())
+                            {
+                                assertTrue(cancelRequest(thread, getRequestSummary(thread), RequestCancellation.Source.WS_MESSAGE));
+                                assertEquals("Cancel wasn't recorded", RequestCancellation.Source.WS_MESSAGE, RequestCancellation.getSource(thread));
+                            }
+                            assertFalse("Cancel applied before the last deferral closed", thread.isInterrupted());
+                        }
+                        assertTrue("Deferred cancel wasn't applied", Thread.interrupted());
+                    }
+                    catch (SQLException e)
+                    {
+                        throw new RuntimeException(e);
+                    }
+
+                    // Like an audit insert, work inside a deferral still gets a connection despite the ban
+                    try (QuietCloser ignored = deferCancellation())
+                    {
+                        assertEquals(Integer.valueOf(1), new SqlSelector(scope, SQLFragment.unsafe("SELECT 1")).getObject(Integer.class));
+                    }
+
+                    try
+                    {
+                        new SqlSelector(scope, SQLFragment.unsafe("SELECT 1")).getObject(Integer.class);
+                        fail("Query after the deferred cancel wasn't stopped");
+                    }
+                    catch (RuntimeException e)
+                    {
+                        assertTrue("Query failed with something other than the ban: " + e, JunitUtil.hasCause(e, t -> t instanceof AbortedRequestException));
+                    }
+                });
+                assertTrue("Connection wasn't released", ConnectionWrapper.getConnectionsByScopeForThread(thread).isEmpty());
+            });
+        }
+
+        private static MockHttpServletRequest cancellableRequest(String method, String tabId, String requestId)
+        {
+            MockHttpServletRequest request = new MockHttpServletRequest(method, "/test");
+            request.setUserPrincipal(TestContext.get().getUser());
+            request.setRequestedSessionId(SESSION_ID);
+            request.addHeader(RequestCancellation.TAB_ID_HEADER, tabId);
+            request.addHeader(RequestCancellation.REQUEST_ID_HEADER, requestId);
+            return request;
+        }
+
+        /** Runs a query that only the database can stop, like selectDistinct's, and cancels it from another thread */
+        private static void assertCancelledWhileQuerying(MockHttpServletRequest request, Supplier<Map<String, Outcome>> cancel, Map<String, Outcome> expected, RequestCancellation.Source source) throws Exception
+        {
+            DbScope scope = DbScope.getLabKeyScope();
+            AtomicReference<Map<String, Outcome>> outcomes = new AtomicReference<>();
+
+            RequestTestUtil.runOnRequestThread(() -> {
+                Thread thread = Thread.currentThread();
+                Thread canceller = new Thread(() -> {
+                    try
+                    {
+                        RequestTestUtil.awaitStatementStarted(thread);
+                        outcomes.set(cancel.get());
+                    }
+                    catch (InterruptedException ignored) {}
+                }, "TransactionFilter test canceller");
+
+                RequestTestUtil.doRequest(request, null, () -> {
+                    canceller.start();
+                    long start = System.currentTimeMillis();
+                    try
+                    {
+                        new SqlSelector(scope, SQLFragment.unsafe("SELECT pg_sleep(30)")).getObject(Object.class);
+                        fail("Query wasn't cancelled");
+                    }
+                    catch (RuntimeException ignored) {} // Checked by its source below
+                    assertTrue("Cancel took too long", System.currentTimeMillis() - start < 15_000);
+                    assertEquals(source, RequestCancellation.getSource(thread));
+                });
+
+                try
+                {
+                    canceller.join(15_000);
+                }
+                catch (InterruptedException e)
+                {
+                    throw new RuntimeException(e);
+                }
+                assertTrue("Connection wasn't released", ConnectionWrapper.getConnectionsByScopeForThread(thread).isEmpty());
+            });
+
+            assertEquals(expected, outcomes.get());
         }
 
         private static void setReadOnlyTimeout(int seconds)

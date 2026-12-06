@@ -16,6 +16,7 @@
 
 package org.labkey.api.jsp;
 
+import com.google.errorprone.annotations.CompileTimeConstant;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
@@ -27,6 +28,7 @@ import org.labkey.api.action.UrlProvider;
 import org.labkey.api.data.Container;
 import org.labkey.api.security.User;
 import org.labkey.api.util.ButtonBuilder;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.DOM.Renderable;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.DemoMode;
@@ -163,20 +165,9 @@ public abstract class JspBase extends JspContext implements HasViewContext
      * @param s Valid, properly encoded HTML
      * @return An HtmlString that wraps the parameter without encoding
      */
-    public HtmlString unsafe(String s)
+    public HtmlString unsafe(@CompileTimeConstant String s)
     {
         return HtmlString.unsafe(s);
-    }
-
-    /**
-     * Convenience method for asserting that a CharSequence contains valid, properly encoded HTML.
-     *
-     * @param cs Valid, properly encoded HTML
-     * @return An HtmlString that wraps the parameter without encoding
-     */
-    public HtmlString unsafe(CharSequence cs)
-    {
-        return HtmlString.unsafe(cs.toString());
     }
 
     /**
@@ -711,11 +702,12 @@ public abstract class JspBase extends JspContext implements HasViewContext
 
         if (errorHTML.isEmpty())
             return errorHTML;
-        else
-            return HtmlStringBuilder.of(HtmlString.unsafe("\n<tr><td" + (colspan > 1 ? " colspan=" + colspan : "") + ">"))
-                .append(errorHTML)
-                .unsafeAppend("</td></tr>\n<tr><td" + (colspan > 1 ? " colspan=" + colspan : "") + ">&nbsp;</td></tr>")
-                .getHtmlString();
+
+        DOM._Attributes cellAttrs = DOM.at(colspan > 1, DOM.Attribute.colspan, colspan);
+        return DOM.createHtmlFragment(
+            DOM.TR(DOM.TD(cellAttrs, errorHTML)),
+            DOM.TR(DOM.TD(cellAttrs, HtmlString.NBSP))
+        );
     }
 
     private @NotNull HtmlString _formatErrorList(List<ObjectError> l, boolean fieldNames)

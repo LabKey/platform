@@ -33,8 +33,8 @@ public class StudyDatasetLinkedColumn extends ExprColumn
 
     public StudyDatasetLinkedColumn(TableInfo parent, String name, Dataset dataset, String rowIdName, User user)
     {
-        super(parent, name, new SQLFragment("(CASE WHEN " + "StudyDataJoin$" + dataset.getContainer().getRowId() +
-                "._key IS NOT NULL THEN " + dataset.getDatasetId() + " ELSE NULL END)"), JdbcType.INTEGER);
+        super(parent, name, SQLFragment.unsafe("(CASE WHEN ").appendDottedIdentifiers("StudyDataJoin$" + dataset.getContainer().getRowId(), "_key")
+                .unsafeAppend(" IS NOT NULL THEN ").appendValue(dataset.getDatasetId()).unsafeAppend(" ELSE NULL END)"), JdbcType.INTEGER);
 
         _dataset = dataset;
         _rowIdName = rowIdName;
@@ -67,8 +67,8 @@ public class StudyDatasetLinkedColumn extends ExprColumn
 
         joinSql.appendComment("<StudyDatasetColumn.join " + studyContainer.getPath() + ">", getSqlDialect());
         joinSql.unsafeAppend(" LEFT OUTER JOIN ").append(datasetTable.getFromSQL(datasetAlias)).unsafeAppend(" ON ");
-        joinSql.append(datasetAlias).unsafeAppend("._key = CAST(").append(parentAlias).unsafeAppend(".").append(_rowIdName).unsafeAppend(" AS ");
-        joinSql.append(getSqlDialect().getSqlTypeName(JdbcType.VARCHAR)).unsafeAppend("(200))");
+        joinSql.appendIdentifier(datasetAlias).unsafeAppend("._key = CAST(").appendDottedIdentifiers(parentAlias, getSqlDialect().makeDatabaseIdentifier(_rowIdName)).unsafeAppend(" AS ");
+        joinSql.append(getSqlDialect().getSqlTypeNameAsSql(JdbcType.VARCHAR)).unsafeAppend("(200))");
         joinSql.appendComment("</StudyDatasetColumn.join>", getSqlDialect());
         map.put(datasetAlias, joinSql);
     }

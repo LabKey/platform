@@ -50,6 +50,7 @@ import org.labkey.api.util.Formats;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HeartBeat;
 import org.labkey.api.util.HtmlString;
+import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.MemTracker;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
@@ -452,12 +453,13 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
     @Override
     public void waitForIdle() throws InterruptedException
     {
-        if (_runQueue.isEmpty() && _itemQueue.size() < 4)
-            return;
         synchronized (_idleEvent)
         {
-            _idleWaiting = true;
-            _idleEvent.wait();
+            while (!_runQueue.isEmpty() || _itemQueue.size() >= 4)
+            {
+                _idleWaiting = true;
+                _idleEvent.wait();
+            }
         }
     }
 
@@ -1283,6 +1285,7 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
     }
 
     /** @param failuresBeforeBackoff number of initial failures that retry immediately */
+    @SuppressWarnings("WaitNotInLoop") // a notify on syncObject deliberately cuts the delay short
     private static void postFailureDelay(Throwable e, String logPrefix, Logger log, int consecutiveFailures, int failuresBeforeBackoff, final Object syncObject)
     {
         long delayMs = TimeUnit.SECONDS.toMillis(30L * Math.min(10, Math.max(0, consecutiveFailures - failuresBeforeBackoff)));
@@ -1616,8 +1619,7 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
 
         IndexerRateAccumulator historyAccumulator = new IndexerRateAccumulator(history.getLast().getStart());
         SimpleDateFormat f = new SimpleDateFormat("h:mm a");
-        StringBuilder hourly = new StringBuilder();
-        hourly.append("<table>");
+        HtmlStringBuilder hourly = HtmlStringBuilder.of(HtmlString.unsafe("<table>"));
         int completedHours = 0;
         long currentHour = System.currentTimeMillis();
         currentHour -= currentHour % DateUtils.MILLIS_PER_HOUR; // Not the same as _currentHour if indexing hasn't yet taken place this hour
@@ -1628,8 +1630,8 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
             start -= start % DateUtils.MILLIS_PER_HOUR;
             String fStart = f.format(start);
             String fCount = Formats.commaf0.format(r.getCount());
-            hourly.append("<tr><td align=right>").append(fStart).append("&nbsp;</td>");
-            hourly.append("<td align=right>").append(fCount).append(getPopup(fStart + " " + StringUtilsLabKey.pluralize(r.getCount(), "document"), r)).append("</td></tr>");
+            hourly.unsafeAppend("<tr><td align=right>").append(fStart).unsafeAppend("&nbsp;</td>");
+            hourly.unsafeAppend("<td align=right>").append(fCount).append(getPopup(fStart + " " + StringUtilsLabKey.pluralize(r.getCount(), "document"), r)).unsafeAppend("</td></tr>");
             // Accumulate all history into a single counter, skipping the current hour's accumulator since it's incomplete
             if (start < currentHour)
             {
@@ -1638,15 +1640,15 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
             }
         }
 
-        hourly.append("</table>");
+        hourly.unsafeAppend("</table>");
 
         // If we've accumulated multiple hours (usually 24) of history, display it as a single roll-up
         if (completedHours > 1)
         {
             String fCount = StringUtilsLabKey.pluralize(historyAccumulator.getCount(), "document");
-            map.put("Indexing history added/updated (total for " + completedHours + " completed hours)", fCount + getPopup(fCount, historyAccumulator));
+            map.put("Indexing history added/updated (total for " + completedHours + " completed hours)", HtmlStringBuilder.of(fCount).append(getPopup(fCount, historyAccumulator)).getHtmlString());
         }
-        map.put("Indexing history added/updated (each hour)", hourly.toString());
+        map.put("Indexing history added/updated (each hour)", hourly.getHtmlString());
         map.put("Maximum allowed document size", getFileSizeLimit());
 
         return map;
@@ -1677,7 +1679,7 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
 
         // TODO: Maintenance task to remove documents for participants that have been deleted
 
-        SQLFragment delete = new SQLFragment(
+        SQLFragment delete = SQLFragment.unsafe(
         """
                 DELETE FROM search.CrawlResources
                 WHERE parent IN (

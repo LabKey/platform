@@ -334,7 +334,7 @@ public class CohortManager
                             .SELECT_DISTINCT().append(cohortLabelCol.getValueSql("CO")).NL()
                             .FROM().append(cohortDatasetTinfo.getFromSQL("CO")).NL()
                             .WHERE().append(cohortLabelCol.getValueSql("CO")).IS_NOT_NULL()
-                                .AND().append(cohortLabelCol.getValueSql("CO")).NOT().IN().LP()
+                                .AND().append(cohortLabelCol.getValueSql("CO")).NOT_IN().LP()
                                     .SELECT().unsafeAppend("Label").FROM().append(StudySchema.getInstance().getTableInfoCohort())
                                     .WHERE().unsafeAppend("Container = ?").RP()
                             .add(study.getContainer().getId());
@@ -539,7 +539,7 @@ public class CohortManager
                     updateSql.WHERE().unsafeAppend("ParticipantId = ? AND VisitRowId = ? AND Container = ?");
                 else
                     updateSql.WHERE().unsafeAppend("ParticipantId = ? AND Container = ?");
-                Table.batchExecute(StudySchema.getInstance().getSchema(), updateSql.getSQL(), participantVisitParams);
+                Table.batchExecute(StudySchema.getInstance().getSchema(), updateSql, participantVisitParams);
             }
 
             // update Participant:
@@ -549,7 +549,7 @@ public class CohortManager
                         .UPDATE().append(tableParticipant)
                         .SET().unsafeAppend("InitialCohortId = ?, CurrentCohortId = ?")
                         .WHERE().unsafeAppend("ParticipantId = ? AND Container = ?");
-                Table.batchExecute(StudySchema.getInstance().getSchema(), updateSql.getSQL(), participantParams);
+                Table.batchExecute(StudySchema.getInstance().getSchema(), updateSql, participantParams);
             }
         }
         catch (SQLException e)

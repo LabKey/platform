@@ -93,7 +93,6 @@ public class StatementDataIterator extends AbstractDataIterator
     ArrayList<Object> _keyValues;
     Integer _rowIdIndex = null;
     Integer _objectIdIndex = null;
-    Integer _objectUriIndex = null;
     protected int _batchSize = -1;
     int _currentBatchSize = 0;
     int _currentTxSize = 0;
@@ -120,7 +119,7 @@ public class StatementDataIterator extends AbstractDataIterator
     public void setUseAsynchronousExecute(boolean useAsynchronousExecute)
     {
         if (_dialect.allowAsynchronousExecute())
-            _useAsynchronousExecute = useAsynchronousExecute && null == _rowIdIndex && null == _objectIdIndex && null == _objectUriIndex;
+            _useAsynchronousExecute = useAsynchronousExecute && null == _rowIdIndex && null == _objectIdIndex;
     }
 
 
@@ -169,19 +168,6 @@ public class StatementDataIterator extends AbstractDataIterator
         _useAsynchronousExecute = false;
     }
 
-    public void setObjectUriColumn(int index, ColumnInfo col)
-    {
-        if (-1 == index)
-        {
-            _keyColumnInfo.add(null);
-            _keyValues.add(null);
-            index = _keyColumnInfo.size()-1;
-        }
-        _keyColumnInfo.set(index,col);
-        _objectUriIndex = index;
-        _useAsynchronousExecute = false;
-    }
-
 
     void init()
     {
@@ -213,7 +199,7 @@ public class StatementDataIterator extends AbstractDataIterator
         _currentStmt = _stmts[0];
         _currentBinding = _bindings[0];
 
-        if (_batchSize < 1 && null == _rowIdIndex && null == _objectIdIndex && null == _objectUriIndex)
+        if (_batchSize < 1 && null == _rowIdIndex && null == _objectIdIndex)
             _batchSize = Math.max(10, 10000/Math.max(2, _currentBinding.length));
 
         Integer contextTxSize = null;
@@ -414,8 +400,6 @@ public class StatementDataIterator extends AbstractDataIterator
                 _keyValues.set(_rowIdIndex, _currentStmt.getRowId());
             if (null != _objectIdIndex)
                 _keyValues.set(_objectIdIndex, _currentStmt.getObjectId());
-            if (null != _objectUriIndex)
-                _keyValues.set(_objectUriIndex, _currentStmt.getObjectURI());
 
             checkBackgroundException();
             return hasNextRow;
@@ -678,15 +662,15 @@ public class StatementDataIterator extends AbstractDataIterator
             try
             {
                 conn = scope.getConnection();
-                new SqlExecutor(tempdb).execute("CREATE TABLE " + tableName + " (X INT, Y INT)");
-                new SqlExecutor(tempdb).execute("INSERT INTO " + tableName + " (X,Y) VALUES (0,0)");
+                new SqlExecutor(tempdb).execute(SQLFragment.unsafe("CREATE TABLE ").appendIdentifier(tableName).unsafeAppend(" (X INT, Y INT)"));
+                new SqlExecutor(tempdb).execute(SQLFragment.unsafe("INSERT INTO ").appendIdentifier(tableName).unsafeAppend(" (X,Y) VALUES (0,0)"));
 
 
-                SQLFragment updateX = new SQLFragment("UPDATE " + tableName + " SET X=X+?");
+                SQLFragment updateX = SQLFragment.unsafe("UPDATE ").appendIdentifier(tableName).unsafeAppend(" SET X=X+?");
                 updateX.add(new Parameter("I", JdbcType.INTEGER));
                 ParameterMapStatement pm1 = new ParameterMapStatement(tempdb.getScope(), conn, updateX, null);
 
-                SQLFragment updateY = new SQLFragment("UPDATE " + tableName + " SET Y=Y+?");
+                SQLFragment updateY = SQLFragment.unsafe("UPDATE ").appendIdentifier(tableName).unsafeAppend(" SET Y=Y+?");
                 updateY.add(new Parameter("I", JdbcType.INTEGER));
                 ParameterMapStatement pm2 = new ParameterMapStatement(tempdb.getScope(), conn, updateY, null);
 
@@ -705,7 +689,7 @@ public class StatementDataIterator extends AbstractDataIterator
 
                 new Pump(sdi,context).run();
 
-                Map<String,Object> result = new SqlSelector(tempdb,"SELECT X, Y FROM " + tableName).getMap();
+                Map<String,Object> result = new SqlSelector(tempdb, SQLFragment.unsafe("SELECT X, Y FROM ").appendIdentifier(tableName)).getMap();
                 assertNotNull(result.get("X"));
                 assertNotNull(result.get("Y"));
                 int x = ((Number)result.get("X")).intValue();
@@ -722,7 +706,7 @@ public class StatementDataIterator extends AbstractDataIterator
             {
                 if (null != conn)
                     scope.releaseConnection(conn);
-                new SqlExecutor(tempdb).execute("DROP TABLE " + tableName);
+                new SqlExecutor(tempdb).execute(SQLFragment.unsafe("DROP TABLE ").appendIdentifier(tableName));
             }
         }
 

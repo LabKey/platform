@@ -141,13 +141,12 @@ public class GenerateUniqueDataIterator<V> extends WrapperDataIterator
 
     private List<V> getValidatedList(List<V> proposedValues)
     {
-        SQLFragment sqlf = new SQLFragment("WITH _values_ AS (\nSELECT * FROM (VALUES \n");
-        String comma = "";
+        SQLFragment sqlf = SQLFragment.unsafe("WITH _values_ AS (\nSELECT * FROM (VALUES \n");
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", "\n,");
         for (V v : proposedValues)
         {
-            sqlf.append(comma).unsafeAppend("(?)");
+            sqlf.append(comma.next()).unsafeAppend("(?)");
             sqlf.add(v);
-            comma = "\n,";
         }
         sqlf.unsafeAppend("\n) AS _x (value))\n");
 
@@ -206,12 +205,12 @@ public class GenerateUniqueDataIterator<V> extends WrapperDataIterator
 
     public static class TestCase extends Assert
     {
-        private DataIterator make100Rows()
+        private DataIteratorBuilder make100Rows()
         {
             ArrayList<Map<String,Object>> maps = new ArrayList<>();
             for (int i=0 ; i<100 ; i++)
                 maps.add(CaseInsensitiveHashMap.of("key",i));
-            return new ListofMapsDataIterator(Set.of("key"), maps);
+            return MapDataIterator.of(Set.of("key"), maps);
         }
 
         AtomicInteger valueGenerator = new AtomicInteger();
@@ -228,7 +227,7 @@ public class GenerateUniqueDataIterator<V> extends WrapperDataIterator
         {
             // get set<> of current container rowids
             var setExisting = new TreeSet<Integer>();
-            new SqlSelector(CoreSchema.getInstance().getSchema(), "SELECT rowid from core.containers").fillSet(setExisting);
+            new SqlSelector(CoreSchema.getInstance().getSchema(), SQLFragment.unsafe("SELECT rowid from core.containers")).fillSet(setExisting);
             valueGenerator.set(setExisting.first());
 
             // the generate unique dataiterator and make sure there are no collisions

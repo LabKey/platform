@@ -69,26 +69,25 @@ public class GroupTableInfo extends VirtualTable
     public SQLFragment getFromSQL()
     {
         checkReadBeforeExecute();
-        SQLFragment sql = new SQLFragment("SELECT ");
-        String sep = "";
+        SQLFragment sql = SQLFragment.unsafe("SELECT ");
+        SQLFragment.SqlSeparator sep = SQLFragment.sep("", ",\n");
         
         //add the group-by columns
         for(ColumnInfo col : getGroupByColumns())
         {
-            sql.append(sep);
-            sql.append(ALIAS_SOURCE);
+            sql.append(sep.next());
+            sql.appendIdentifier(ALIAS_SOURCE);
             sql.unsafeAppend(".");
             sql.appendIdentifier(col.getAlias());
-            sep = ",\n";
         }
 
         //add the measures
         for(CrosstabMeasure measure : getMeasures())
         {
-            sql.append(sep);
+            sql.append(sep.next());
             sql.append(measure.getSqlExpression(ALIAS_SOURCE));
             sql.unsafeAppend(" AS ");
-            sql.append(AggregateColumnInfo.getColumnName(null, measure));
+            sql.appendIdentifier(AggregateColumnInfo.getColumnName(null, measure));
         }
 
         //from the source table select
@@ -97,18 +96,17 @@ public class GroupTableInfo extends VirtualTable
 
         sql.append(QueryService.get().getSelectBuilder(source).columns(getDistinctColumns()).filter(_sourceFilter).buildSqlFragment());
         sql.unsafeAppend("\n) AS ");
-        sql.append(ALIAS_SOURCE);
+        sql.appendIdentifier(ALIAS_SOURCE);
 
         //group by
         sql.unsafeAppend("\nGROUP BY ");
-        sep = "";
+        sep = SQLFragment.sep("", ",\n");
         for(ColumnInfo col : getGroupByColumns())
         {
-            sql.append(sep);
-            sql.append(ALIAS_SOURCE);
+            sql.append(sep.next());
+            sql.appendIdentifier(ALIAS_SOURCE);
             sql.unsafeAppend(".");
             sql.appendIdentifier(col.getAlias());
-            sep = ",\n";
         }
 
         return sql;

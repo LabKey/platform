@@ -29,7 +29,7 @@
 <rss version="2.0">
 <channel>
     <title><%=h(laf.getShortName())%>: <%=h(laf.getDescription())%></title>
-    <link><%=h(ActionURL.getBaseServerURL())%></link>
+    <link><%=h(ActionURL.getBaseServerURLWithContextPath())%></link>
     <description><%=h(laf.getShortName())%>: <%=h(laf.getDescription())%></description>
 <%
     for (AnnouncementModel ann : bean.announcementModels)
@@ -38,7 +38,7 @@
         <title><%=h(ann.getTitle())%></title>
         <link><%=h(bean.url)%><%=ann.getRowId()%>&amp;_print=1</link>
         <description><%=h(ann.getBody())%></description>
-        <pubDate><%=unsafe(ann.getCreated().toString())%></pubDate>
+        <pubDate><%=h(ann.getCreated())%></pubDate>
     </item><%
     }%>
 </channel>

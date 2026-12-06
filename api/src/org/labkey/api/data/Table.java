@@ -70,6 +70,7 @@ import java.sql.Types;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
@@ -297,15 +298,26 @@ public class Table
         }
     }
 
-    // Careful: Caller must track and clean up parameters (e.g., close InputStreams) after execution is complete
+    /** Careful: Caller must track and clean up parameters (e.g., close InputStreams) after execution is complete
+     * @deprecated use batchExecute(DbSchema, SQLFragment, Iterable&lt;? extends Collection<?>>)
+     */
+    @Deprecated
     public static void batchExecute(DbSchema schema, String sql, Iterable<? extends Collection<?>> paramList) throws SQLException
+    {
+        SQLFragment sqlf = new SQLFragment();
+        sqlf.setSqlUnsafe(sql);
+        batchExecute(schema, sqlf, paramList);
+    }
+
+    // Careful: Caller must track and clean up parameters (e.g., close InputStreams) after execution is complete
+    public static void batchExecute(DbSchema schema, SQLFragment sql, Iterable<? extends Collection<?>> paramList) throws SQLException
     {
         Connection conn = schema.getScope().getConnection();
         PreparedStatement stmt = null;
 
         try (Parameter.ParameterList jdbcParameters = new Parameter.ParameterList())
         {
-            stmt = conn.prepareStatement(sql);
+            stmt = conn.prepareStatement(sql.getSQL());
             int paramCounter = 0;
             for (Collection<?> params : paramList)
             {
@@ -832,7 +844,7 @@ public class Table
         SQLFragment columnSQL = new SQLFragment();
         SQLFragment valueSQL = new SQLFragment();
         ColumnInfo autoIncColumn = null;
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ", ");
 
         //noinspection unchecked
         Map<String, Object> fields = fieldsIn instanceof Map ?
@@ -867,7 +879,7 @@ public class Table
                 throw new RuntimeValidationException("A value is required for field '" + column.getName() + "'", column.getName());
             }
 
-            columnSQL.append(comma);
+            columnSQL.append(comma.next());
             columnSQL.appendIdentifier(column.getSelectIdentifier());
             valueSQL.append(comma);
             if (null == value || value instanceof String s && s.isEmpty())
@@ -885,29 +897,28 @@ public class Table
                         throw new RuntimeValidationException(msg, column.getName()); // CONSIDER: would prefer throwing ValidationException instead, but it's not a RuntimeException
                 }
 
-                valueSQL.append("?");
+                valueSQL.unsafeAppend("?");
                 if (value instanceof Parameter.JdbcParameterValue)
                     valueSQL.add(value);
                 else
                     valueSQL.add(new Parameter.TypedValue(value, column.getJdbcType()));
             }
-            comma = ", ";
         }
 
-        if (comma.isEmpty())
+        if (columnSQL.isEmpty())
         {
             // NO COLUMNS TO INSERT
             throw new IllegalArgumentException("Table.insert called with no column data. table=" + table + " object=" + fieldsIn);
         }
 
         insertSQL.unsafeAppend("INSERT INTO ");
-        insertSQL.append(table.getSelectName());
+        insertSQL.append(table.getSQLName());
         insertSQL.unsafeAppend("\n\t(");
         insertSQL.append(columnSQL);
         insertSQL.unsafeAppend(")\n\t");
         insertSQL.unsafeAppend("VALUES (");
         insertSQL.append(valueSQL);
-        insertSQL.append(")");
+        insertSQL.unsafeAppend(")");
 
         // CONSIDER reselect version column
         if (null != autoIncColumn)
@@ -979,7 +990,7 @@ public class Table
 
         SQLFragment setSQL = new SQLFragment();
         SQLFragment whereSQL = new SQLFragment();
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ", ");
 
         // UNDONE -- rowVersion
         List<ColumnInfo> columnPK;
@@ -1015,22 +1026,21 @@ public class Table
             }
         }
 
-        String whereAND = "WHERE ";
+        SQLFragment.SqlSeparator whereAND = SQLFragment.sep("WHERE ", " AND ");
 
         if (null != filter)
         {
             SQLFragment fragment = filter.getSQLFragment(table.getSqlDialect(), null, createMetaDataNameMap(table));
             whereSQL.append(fragment);
-            whereAND = " AND ";
+            whereAND.next();
         }
 
         for (ColumnInfo col : columnPK)
         {
-            whereSQL.append(whereAND);
+            whereSQL.append(whereAND.next());
             whereSQL.appendIdentifier(col.getSelectIdentifier());
             whereSQL.unsafeAppend("=?");
             whereSQL.add(keys.get(col.getName()), col.getJdbcType());
-            whereAND = " AND ";
         }
 
         //noinspection unchecked
@@ -1051,11 +1061,10 @@ public class Table
                 SQLFragment expr = column.getVersionUpdateExpression();
                 if (null != expr)
                 {
-                    setSQL.append(comma);
+                    setSQL.append(comma.next());
                     setSQL.appendIdentifier(column.getSelectIdentifier());
                     setSQL.unsafeAppend("=");
                     setSQL.append(expr);
-                    comma = ", ";
                     hasFieldsToSet = true;
                     continue;
                 }
@@ -1066,16 +1075,15 @@ public class Table
                 // CONSIDER column.isImportHash()
                 if (DataIntegrationService.Columns.TransformImportHash.getColumnName().equals(column.getName()))
                 {
-                    setSQL.append(comma);
+                    setSQL.append(comma.next());
                     setSQL.appendIdentifier(column.getSelectIdentifier());
                     setSQL.unsafeAppend("=NULL");
-                    comma = ", ";
                 }
                 continue;
             }
 
             Object value = fields.get(column.getName());
-            setSQL.append(comma);
+            setSQL.append(comma.next());
             setSQL.appendIdentifier(column.getSelectIdentifier());
             setSQL.unsafeAppend("=");
 
@@ -1101,7 +1109,6 @@ public class Table
                     setSQL.add(new Parameter.TypedValue(value, column.getJdbcType()));
             }
 
-            comma = ", ";
             hasFieldsToSet = true;
         }
 
@@ -1172,7 +1179,7 @@ public class Table
         if (containerColumn == null)
             throw new IllegalArgumentException("Table " + fullTableName(table) + " has no column named '" + SpecialColumn.Container.name() + "'.");
 
-        SQLFragment dataUpdate = new SQLFragment("UPDATE ").append(table)
+        SQLFragment dataUpdate = SQLFragment.unsafe("UPDATE ").append(table)
                 .unsafeAppend(" SET  ").appendIdentifier(containerColumn.getSelectIdentifier())
                 .unsafeAppend(" = ")
                 .appendValue(targetContainer);
@@ -1231,14 +1238,14 @@ public class Table
         assert assertInDb(table);
         SqlExecutor sqlExecutor = new SqlExecutor(table.getSchema());
 
-        return sqlExecutor.execute("DELETE FROM " + table.getSelectName());
+        return sqlExecutor.execute(SQLFragment.unsafe("DELETE FROM ").append(table));
     }
 
     public static int delete(TableInfo table, Filter filter)
     {
         assert assertInDb(table);
         SQLFragment where = filter.getSQLFragment(table.getSqlDialect(), null, createMetaDataNameMap(table));
-        SQLFragment deleteSQL = new SQLFragment("DELETE FROM ").append(table).unsafeAppend("\n\t").append(where);
+        SQLFragment deleteSQL = SQLFragment.unsafe("DELETE FROM ").append(table).unsafeAppend("\n\t").append(where);
 
         return new SqlExecutor(table.getSchema()).execute(deleteSQL);
     }
@@ -1294,7 +1301,7 @@ public class Table
     {
         SQLFragment sqlSelect = getSelectSQL(tinfo, null, null, null);
         SQLFragment sqlSelectInto = new SQLFragment();
-        sqlSelectInto.unsafeAppend("SELECT * INTO ").append(tableName).unsafeAppend(" FROM (");
+        sqlSelectInto.unsafeAppend("SELECT * INTO ").appendIdentifier(tableName).unsafeAppend(" FROM (");
         sqlSelectInto.append(sqlSelect);
         sqlSelectInto.unsafeAppend(") _from_");
 
@@ -1551,7 +1558,7 @@ public class Table
 
             aggregateMap = new TableSelector(tinfo, Collections.emptyList(), null, null).getAggregates(aggregates);
 
-            String sql =
+            SQLFragment sql = SQLFragment.unsafe(
                 """
                 SELECT CAST(COUNT(*) AS BIGINT) AS CountStar,
                 CAST(COUNT(C.RowId) AS BIGINT) AS CountRowId,
@@ -1569,7 +1576,7 @@ public class Table
                 MIN(C.Name) AS MinName
                 FROM core.Containers C
                 LEFT OUTER JOIN core.Containers P ON C.parent = P.entityid
-                """;
+                """);
             Map<String, Object> expected = new SqlSelector(tinfo.getSchema(), sql).getMap();
 
             verifyAggregates(expected, aggregateMap);
@@ -1728,18 +1735,18 @@ public class Table
 
         SQLFragment sqlfWhere = new SQLFragment();
         sqlfWhere.unsafeAppend("\nWHERE " );
-        String and = "";
+        SQLFragment.SqlSeparator and = SQLFragment.sep("", " AND ");
         for (int i=0 ; i<columnPK.size() ; i++)
         {
             ColumnInfo pk = columnPK.get(i);
             Parameter p = paramPK.get(i);
-            sqlfWhere.append(and); and = " AND ";
+            sqlfWhere.append(and.next());
             sqlfWhere.appendIdentifier(pk.getSelectIdentifier()).unsafeAppend("=?");
             sqlfWhere.add(p);
         }
         if (null != table.getColumn("container"))
         {
-            sqlfWhere.append(and);
+            sqlfWhere.append(and.next());
             sqlfWhere.unsafeAppend("container=?");
             sqlfWhere.add(paramContainer);
         }
@@ -1776,7 +1783,7 @@ public class Table
             }
 
             String fn = null==objectIdColumnName ? "deleteObject" : "deleteObjectByid";
-            SQLFragment deleteArguments = new SQLFragment("?, ");
+            SQLFragment deleteArguments = SQLFragment.unsafe("?, ");
             deleteArguments.add(paramContainer);
             deleteArguments.append(sqlfSelectKey);
             sqlfDeleteObject = d.execute(ExperimentService.get().getSchema(), fn, deleteArguments);
@@ -1786,7 +1793,7 @@ public class Table
         // BASE TABLE delete
         //
 
-        sqlfDeleteTable = new SQLFragment("DELETE ").append(table);
+        sqlfDeleteTable = SQLFragment.unsafe("DELETE ").append(table);
         sqlfDelete.append(sqlfWhere);
 
         if (null != sqlfDeleteObject)
@@ -1899,14 +1906,14 @@ public class Table
 
             assertFalse(dic.getErrors().hasErrors());
 
-            new SqlExecutor(testTable.getSchema()).execute("DELETE FROM test.testtable WHERE EntityId = '" + extract.guid + "'");
+            new SqlExecutor(testTable.getSchema()).execute(SQLFragment.unsafe("DELETE FROM test.testtable WHERE EntityId = ").appendValue(extract.guid, testTable.getSqlDialect()));
         }
     }
 
 
     public static class LogExceptionTestCase extends Assert
     {
-        private static final SQLFragment SELECT = new SQLFragment("SELECT 1");
+        private static final SQLFragment SELECT = SQLFragment.unsafe("SELECT 1");
 
         // How PgJDBC reports a backend killed mid-query
         private static SQLException backendTerminated()
@@ -1917,7 +1924,6 @@ public class Table
         @Test
         public void testBackendTerminated()
         {
-            assertTrue(SqlDialect.isConnectionLostException(backendTerminated()));
             assertEquals(Level.ERROR, getExceptionLogLevel(SELECT, backendTerminated(), Level.WARN));
             assertEquals(Level.ERROR, getExceptionLogLevel(null, backendTerminated(), Level.WARN));
         }
@@ -1928,7 +1934,7 @@ public class Table
             assertNull(getExceptionLogLevel(SELECT, backendTerminated(), Level.OFF));
             assertNull(getExceptionLogLevel(SELECT, new SQLException("relation does not exist", "42P01"), Level.OFF));
 
-            SQLFragment insert = new SQLFragment("INSERT INTO t VALUES (1)");
+            SQLFragment insert = SQLFragment.unsafe("INSERT INTO t VALUES (1)");
             SQLException duplicate = new SQLException("duplicate key value violates unique constraint", "23505");
             assertEquals(Level.WARN, getExceptionLogLevel(insert, duplicate, Level.WARN));
             assertNull(getExceptionLogLevel(insert, duplicate, Level.ERROR));
@@ -1944,18 +1950,13 @@ public class Table
         }
 
         @Test
-        public void testShutdown()
+        public void testConnectionLost()
         {
-            assertTrue(SqlDialect.isConnectionLostException(new SQLException("terminating connection due to administrator command", "57P01")));
-            assertTrue(SqlDialect.isConnectionLostException(new SQLException("terminating connection because of crash of another server process", "57P02")));
-        }
-
-        @Test
-        public void testOtherErrors()
-        {
-            assertFalse(SqlDialect.isConnectionLostException(new SQLException("canceling statement due to user request", "57014")));
-            assertFalse(SqlDialect.isConnectionLostException(new SQLException("relation does not exist", "42P01")));
-            assertFalse(SqlDialect.isConnectionLostException(new SQLException("no state")));
+            // Backend killed mid-query, then shutdown and crash of another server process
+            for (String state : List.of("08006", "57P01", "57P02"))
+                assertTrue(state, SqlDialect.isConnectionLostException(new SQLException("lost", state)));
+            for (String state : Arrays.asList("57014", "42P01", null))
+                assertFalse(state, SqlDialect.isConnectionLostException(new SQLException("other", state)));
         }
     }
 }

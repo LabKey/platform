@@ -20,6 +20,7 @@ import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.assay.AbstractAssayProvider;
 import org.labkey.api.assay.AssayTableMetadata;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
@@ -45,11 +46,15 @@ import org.labkey.api.data.WrappedColumnInfo;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.dataiterator.DataIterator;
 import org.labkey.api.dataiterator.DataIteratorContext;
+import org.labkey.api.dataiterator.DataIteratorUtil;
+import org.labkey.api.dataiterator.MergeKeyColumns;
+import org.labkey.api.dataiterator.SimpleTranslator;
 import org.labkey.api.exp.PropertyDescriptor;
 import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.exp.property.DomainUtil;
+import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.qc.DataState;
 import org.labkey.api.qc.QCStateManager;
 import org.labkey.api.query.AliasManager;
@@ -67,6 +72,7 @@ import org.labkey.api.query.QueryUpdateServiceException;
 import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.UserIdQueryForeignKey;
 import org.labkey.api.query.UserSchema;
+import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserPrincipal;
 import org.labkey.api.security.permissions.DeletePermission;
@@ -88,6 +94,7 @@ import org.labkey.api.study.TimepointType;
 import org.labkey.api.study.assay.FileLinkDisplayColumn;
 import org.labkey.api.study.assay.SpecimenForeignKey;
 import org.labkey.api.study.model.ParticipantGroup;
+import org.labkey.api.study.query.PtidObfuscatingDisplayColumn;
 import org.labkey.api.util.ContainerContext;
 import org.labkey.api.util.DemoMode;
 import org.labkey.api.util.HtmlString;
@@ -102,23 +109,31 @@ import org.labkey.study.controllers.StudyController;
 import org.labkey.study.importer.StudyImportContext;
 import org.labkey.study.model.DatasetDataIteratorBuilder;
 import org.labkey.study.model.DatasetDefinition;
+import org.labkey.study.model.DatasetLsidImportHelper;
+import org.labkey.study.model.ParticipantIdImportHelper;
+import org.labkey.study.model.SequenceNumImportHelper;
+import org.labkey.study.model.StudyImpl;
 import org.labkey.study.writer.StudyArchiveDataTypes;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static org.labkey.api.util.IntegerUtils.asLongElseNull;
 
 /** Wraps a DatasetSchemaTableInfo and makes it Query-ized. Represents a single dataset's data */
-public class DatasetTableImpl extends BaseStudyTable implements DatasetTable
+public class DatasetTableImpl extends BaseStudyTable implements DatasetTable, MergeKeyColumns.Provider
 {
     public static final String QCSTATE_ID_COLNAME = "QCState";
     public static final String QCSTATE_LABEL_COLNAME = "QCStateLabel";
@@ -216,7 +231,7 @@ public class DatasetTableImpl extends BaseStudyTable implements DatasetTable
                         return _url;
                     }
                 };
-                column.setImportAliasesSet(Set.of("ptid","participantid"));
+                column.setSystemImportAliasesSet(Set.of("ptid","participantid"));
                 column.setInputType("text");
                 // TODO, need a way for a lookup to have a "text" input
                 column.setDisplayColumnFactory(colInfo -> {
@@ -337,6 +352,10 @@ public class DatasetTableImpl extends BaseStudyTable implements DatasetTable
 
                     if (pd != null)
                     {
+                        // GH Issue 1928: use the property's current validators rather than the storage column's copy
+                        if (!col.isMvIndicatorColumn())
+                            col.setValidators(PropertyService.get().getPropertyValidators(pd));
+
                         if (pd.getPropertyType() == PropertyType.MULTI_LINE)
                         {
                             col.setDisplayColumnFactory(colInfo -> {
@@ -402,6 +421,7 @@ public class DatasetTableImpl extends BaseStudyTable implements DatasetTable
         var autoJoinColumn = new AliasedColumn(this, "DataSets", _rootTable.getColumn("ParticipantId"));
         autoJoinColumn.setPropertyURI(null);
         autoJoinColumn.setImportAliasesSet(Set.of());// not a #participantid column
+        autoJoinColumn.setSystemImportAliasesSet(Set.of());
         autoJoinColumn.setDescription("Contains lookups to each Dataset that can be joined by the " + _dsd.getLabel() + " Dataset's '" + _dsd.getKeyTypeDescription() + "' combination.");
         autoJoinColumn.setKeyField(false);
         autoJoinColumn.setIsUnselectable(true);
@@ -613,6 +633,76 @@ public class DatasetTableImpl extends BaseStudyTable implements DatasetTable
         return _dsd;
     }
 
+    private static final String LSID_COLUMN = "lsid";
+
+    /** Adds the LSID that dataset import computes from participant, visit, and key, so triggers can route MERGE rows */
+    @Override
+    public @Nullable MergeKeyColumns addMergeKeyColumns(DataIterator input, DataIteratorContext context)
+    {
+        Map<String, Integer> inputMap = DataIteratorUtil.createColumnAndPropertyMap(input);
+        StudyImpl study = _dsd.getStudy();
+        boolean timeKey = !study.getTimepointType().isVisitBased() && _dsd.getUseTimeKeyField();
+        Integer ptidIndex = DatasetDataIteratorBuilder.findColumnInMap(inputMap, getColumn(study.getSubjectColumnName()));
+        Integer seqIndex = DatasetDataIteratorBuilder.findColumnInMap(inputMap, getColumn("SequenceNum"));
+        Integer dateIndex = DatasetDataIteratorBuilder.findColumnInMap(inputMap, getColumn("Date"));
+        String keyName = _dsd.getKeyPropertyName();
+        Integer keyIndex = keyName == null ? null : DatasetDataIteratorBuilder.findColumnInMap(inputMap, getColumn(keyName));
+        // Import honors a supplied Container only in this case, so the LSID must too
+        Integer suppliedContainerIndex = inputMap.get("Container");
+        boolean targetMultiple = Boolean.TRUE == context.getConfigParameters().get(QueryUpdateService.ConfigParameters.TargetMultipleContainers);
+        JdbcType containerType = suppliedContainerIndex == null ? null : input.getColumnInfo(suppliedContainerIndex).getJdbcType();
+        Integer containerIndex = study.isDataspaceStudy() && targetMultiple && (JdbcType.GUID == containerType || JdbcType.VARCHAR == containerType) ? suppliedContainerIndex : null;
+
+        if (ptidIndex == null)
+            return null;
+        if (!_dsd.isDemographicData())
+        {
+            if (seqIndex == null && dateIndex == null)
+                return null;
+            if (timeKey ? dateIndex == null : keyName != null && keyIndex == null)
+                return null;
+        }
+
+        Callable<Object> ptid;
+        try
+        {
+            ptid = new ParticipantIdImportHelper(study, getUserSchema().getUser(), _dsd).getCallable(input, ptidIndex);
+        }
+        catch (ValidationException e)
+        {
+            return null;
+        }
+        Callable<Object> seq = new SequenceNumImportHelper(study, _dsd).getCallable(input, seqIndex, dateIndex);
+        DatasetLsidImportHelper lsid = new DatasetLsidImportHelper(_dsd);
+
+        SimpleTranslator translator = new SimpleTranslator(input, context);
+        translator.setDebugName("DatasetTableImpl.addMergeKeyColumns");
+        // Import recomputes the LSID and ignores any supplied one, so this does too
+        translator.selectAll(new CaseInsensitiveHashSet(LSID_COLUMN));
+        translator.addColumn(new BaseColumnInfo(LSID_COLUMN, JdbcType.VARCHAR), (Supplier<Object>) () -> {
+            try
+            {
+                Object participant = ptid.call();
+                Object sequenceNum = seq.call();
+                Object date = dateIndex == null ? null : input.get(dateIndex);
+                if (participant != null && (_dsd.isDemographicData() || sequenceNum instanceof Number))
+                {
+                    return lsid.translateLsid(participant.toString(), sequenceNum instanceof Number n ? n.doubleValue() : null,
+                            date instanceof Date d ? d : null, keyIndex == null ? null : input.get(keyIndex),
+                            containerIndex == null ? null : Objects.toString(input.get(containerIndex), null));
+                }
+            }
+            catch (Exception ignored)
+            {
+                // Import reports the bad value; the row just won't match an existing one
+            }
+            // A null key is a row error, and duplicate keys are too, so give unmatched rows a key of their own
+            return "unmatched:" + input.get(0);
+        });
+
+        return new MergeKeyColumns(translator, Set.of(LSID_COLUMN));
+    }
+
     @Override
     public DataIterator getPrimaryKeyDataIterator(DataIterator dit, DataIteratorContext context)
     {
@@ -794,7 +884,9 @@ public class DatasetTableImpl extends BaseStudyTable implements DatasetTable
                     // TODO: I'd like to pass in innerAlias to toSQLFragment(), but I can't so I'm string replacing and hoping...
                     // don't use String.replaceAll(), $ is a special character (in 2nd parameter) and will throw
                     String sql = Strings.CS.replace(temp.getRawSQL(), "ParticipantId", innerAlias + ".ParticipantId");
-                    frag = new SQLFragment().setSqlUnsafe(sql).addAll(temp.getParams());
+                    frag = new SQLFragment();
+                    frag.setSqlUnsafe(sql);
+                    frag.addAll(temp.getParams());
                 }
                 else
                 {

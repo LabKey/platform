@@ -32,6 +32,7 @@ import org.labkey.api.audit.AuditLogService;
 import org.labkey.api.audit.TransactionAuditProvider;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.collections.CsvSet;
+import org.labkey.api.data.AbstractTableInfo;
 import org.labkey.api.data.BatchSize;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.CompareType;
@@ -45,10 +46,15 @@ import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
+import org.labkey.api.data.WorkbookContainerType;
+import org.labkey.api.data.triggers.FillIfMissingTrigger;
+import org.labkey.api.data.triggers.RecordingTrigger;
+import org.labkey.api.data.triggers.Trigger;
 import org.labkey.api.dataiterator.DataIteratorBuilder;
 import org.labkey.api.dataiterator.DataIteratorContext;
 import org.labkey.api.dataiterator.DetailedAuditLogDataIterator;
 import org.labkey.api.dataiterator.ImportProgress;
+import org.labkey.api.exceptions.OptimisticConflictException;
 import org.labkey.api.exp.ObjectProperty;
 import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.list.ListDefinition;
@@ -56,6 +62,7 @@ import org.labkey.api.exp.list.ListItem;
 import org.labkey.api.exp.list.ListService;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
+import org.labkey.api.exp.property.Lookup;
 import org.labkey.api.exp.property.PropertyValidatorDef;
 import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.exp.property.ValidatorContext;
@@ -68,21 +75,33 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.InvalidKeyException;
 import org.labkey.api.query.PropertyValidationError;
 import org.labkey.api.query.QueryService;
+import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.query.QueryUpdateServiceException;
+import org.labkey.api.query.QueryUpdateServiceTestUtil;
+import org.labkey.api.query.SchemaKey;
+import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationError;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.reader.DataLoader;
 import org.labkey.api.security.ElevatedUser;
+import org.labkey.api.security.MutableSecurityPolicy;
+import org.labkey.api.security.SecurityManager;
+import org.labkey.api.security.SecurityPolicyManager;
 import org.labkey.api.security.User;
+import org.labkey.api.security.UserManager;
+import org.labkey.api.security.ValidEmail;
 import org.labkey.api.security.permissions.DeletePermission;
 import org.labkey.api.security.permissions.MoveEntitiesPermission;
+import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.security.roles.EditorRole;
+import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.test.TestTimeout;
 import org.labkey.api.usageMetrics.ExperimentMetricArea;
 import org.labkey.api.usageMetrics.SimpleMetricsService;
 import org.labkey.api.util.GUID;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.StringUtilsLabKey;
@@ -95,12 +114,21 @@ import org.labkey.list.view.ListItemAttachmentParent;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
+import java.util.GregorianCalendar;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.labkey.api.data.BatchSize.Kind.AUDIT;
@@ -120,6 +148,11 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
 
     /** Non-null while a multi-row operation is in flight; see {@link RowAuditBatch}. */
     private RowAuditBatch _auditBatch;
+    // Shared across updateRow() calls, so a lookup validator loads its target once per batch instead of once per row
+    private ValidatorContext _updateValidatorContext;
+
+    /** Container ids by entity id for the rows a per-row update or delete is about to change, since {@link #getRow} leaves them out */
+    private Map<String, String> _rowContainerIds = Map.of();
 
     public ListQueryUpdateService(ListTable queryTable, TableInfo dbTable, @NotNull ListDefinition list)
     {
@@ -200,30 +233,59 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
         for (Map<String, Object> rowKeys : keys)
             keyValues.add(null == rowKeys ? null : getKeyValue(rowKeys));
 
-        TableInfo queryTable = getQueryTable();
-        FieldKey keyField = FieldKey.fromParts(_list.getKeyName());
-        ColumnInfo keyColumn = queryTable.getColumn(keyField);
-        Map<String, ColumnInfo> listColumns = getListColumns(queryTable);
-        List<Object> distinctKeys = keyValues.stream().filter(Objects::nonNull).distinct().toList();
-
-        // Keyed by string because the request may carry a Long where the column returns an Integer
-        Map<String, Map<String, Object>> rowsByKey = new HashMap<>();
-        for (List<Object> batch : ListUtils.partition(distinctKeys, BatchSize.get(ROWS)))
-        {
-            SimpleFilter filter = new SimpleFilter(keyField, batch, CompareType.IN);
-            new TableSelector(queryTable, filter, null).forEachMap(raw ->
-                    rowsByKey.put(String.valueOf(keyColumn.getValue(raw)), toListRow(listColumns, raw)));
-        }
+        Map<String, ListRowMatch> rowsByKey = selectRowsByKey(keyValues.stream().filter(Objects::nonNull).distinct().toList());
 
         List<Map<String, Object>> result = new ArrayList<>(keys.size());
         for (Object keyValue : keyValues)
         {
-            Map<String, Object> row = null == keyValue ? null : rowsByKey.get(String.valueOf(keyValue));
-            if (null != row)
-                result.add(row);
+            ListRowMatch match = null == keyValue ? null : rowsByKey.get(String.valueOf(keyValue));
+            if (null != match)
+                result.add(match.row());
         }
 
         return result;
+    }
+
+    /** A selected list row, its key value as the key column returned it, and the id of the container that holds it */
+    private record ListRowMatch(Object key, String containerId, Map<String, Object> row) {}
+
+    /** Selects the rows for the given distinct keys in batches, keyed by string because the request may carry a Long where the column returns an Integer */
+    private Map<String, ListRowMatch> selectRowsByKey(List<Object> distinctKeys)
+    {
+        TableInfo queryTable = getQueryTable();
+        FieldKey keyField = FieldKey.fromParts(_list.getKeyName());
+        Map<String, ColumnInfo> listColumns = getListColumns(queryTable);
+        return selectRowsByKey(queryTable, queryTable.getColumn(keyField), TableSelector.ALL_COLUMNS, distinctKeys, raw -> toListRow(listColumns, raw));
+    }
+
+    /**
+     * Like {@link #selectRowsByKey(List)}, but from the storage table, so rows the query table's container filter hides are found too, as
+     * {@link DefaultQueryUpdateService#getRow} finds them; each match's row holds just the entity id
+     */
+    private Collection<ListRowMatch> selectRowLocations(List<Object> distinctKeys)
+    {
+        TableInfo dbTable = getDbTable();
+        ColumnInfo keyColumn = dbTable.getPkColumns().getFirst();
+        return selectRowsByKey(dbTable, keyColumn, Set.of(keyColumn.getName(), ID, "container"), distinctKeys, raw -> {
+            Map<String, Object> row = new CaseInsensitiveHashMap<>();
+            row.put(ID, raw.get(ID));
+            return row;
+        }).values();
+    }
+
+    private Map<String, ListRowMatch> selectRowsByKey(TableInfo table, ColumnInfo keyColumn, Set<String> selectColumns, List<Object> distinctKeys, Function<Map<String, Object>, Map<String, Object>> toRow)
+    {
+        Map<String, ListRowMatch> rowsByKey = new HashMap<>();
+        for (List<Object> batch : ListUtils.partition(distinctKeys, BatchSize.get(ROWS)))
+        {
+            SimpleFilter filter = new SimpleFilter(keyColumn.getFieldKey(), batch, CompareType.IN);
+            new TableSelector(table, selectColumns, filter, null).forEachMap(raw -> {
+                Object key = keyColumn.getValue(raw);
+                rowsByKey.put(String.valueOf(key), new ListRowMatch(key, Objects.toString(raw.get("container"), null), toRow.apply(raw)));
+            });
+        }
+
+        return rowsByKey;
     }
 
 
@@ -460,7 +522,17 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
         // updateRow() audits as the list user, so the batch must format and log as that user too
         try (RowAuditBatch ignored = beginAuditBatch(listUser))
         {
-            result = super.updateRows(listUser, container, rows, oldKeys, errors, configParameters, extraScriptContext);
+            // Check every row's container before any row is updated
+            List<Map<String, Object>> keys = null == oldKeys ? rows : oldKeys;
+            _rowContainerIds = verifyRowContainers(user, container, selectRowLocations(getDistinctKeyValues(keys, new BatchValidationException())), UpdatePermission.class);
+            try
+            {
+                result = super.updateRows(listUser, container, rows, oldKeys, errors, configParameters, extraScriptContext);
+            }
+            finally
+            {
+                _rowContainerIds = Map.of();
+            }
         }
 
         if (!result.isEmpty())
@@ -480,7 +552,7 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             dps.put(dp.getPropertyURI(), dp);
         }
 
-        ValidatorContext validatorCache = new ValidatorContext(container, user);
+        ValidatorContext validatorCache = getUpdateValidatorContext(container, user);
 
         ListItm itm = new ListItm();
         itm.setEntityId((String) oldRow.get(ID));
@@ -542,7 +614,17 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
         if (null == newRowKey && null != oldRowKey)
             rowCopy.put(_list.getKeyName(), oldRowKey);
 
-        Map<String, Object> result = super.updateRow(getListUser(user, container), container, rowCopy, oldRow, true, false);
+        // Without the row's own container, DefaultQueryUpdateService would move a workbook row into the request container
+        Map<String, Object> oldRowWithContainer = oldRow;
+        String rowContainerId = _rowContainerIds.get((String) oldRow.get(ID));
+        if (null != rowContainerId)
+        {
+            oldRowWithContainer = new CaseInsensitiveHashMap<>(oldRow);
+            oldRowWithContainer.put("container", rowContainerId);
+            rowCopy.putIfAbsent("container", rowContainerId);
+        }
+
+        Map<String, Object> result = super.updateRow(getListUser(user, container), container, rowCopy, oldRowWithContainer, true, false);
 
         if (null != result)
         {
@@ -554,19 +636,21 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
 
                 try
                 {
+                    ListItemAttachmentParent parent = new ListItemAttachmentParent(entityId, Objects.requireNonNullElse(ContainerManager.getForId(rowContainerId), container));
+
                     // Remove prior attachment -- only includes columns which are modified in this update
                     for (ColumnInfo col : modifiedAttachmentColumns)
                     {
                         Object value = oldRow.get(col.getName());
                         if (null != value)
                         {
-                            AttachmentService.get().deleteAttachment(new ListItemAttachmentParent(entityId, _list.getContainer()), value.toString(), user);
+                            AttachmentService.get().deleteAttachment(parent, value.toString(), user);
                         }
                     }
 
                     // Update attachments
                     if (!attachmentFiles.isEmpty())
-                        AttachmentService.get().addAttachments(new ListItemAttachmentParent(entityId, _list.getContainer()), attachmentFiles, user);
+                        AttachmentService.get().addAttachments(parent, attachmentFiles, user);
                 }
                 catch (AttachmentService.DuplicateFilenameException | AttachmentService.FileTooLargeException e)
                 {
@@ -591,6 +675,13 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
         }
 
         return result;
+    }
+
+    private ValidatorContext getUpdateValidatorContext(Container container, User user)
+    {
+        if (_updateValidatorContext == null || !_updateValidatorContext.getContainer().equals(container) || !_updateValidatorContext.getUser().equals(user))
+            _updateValidatorContext = new ValidatorContext(container, user);
+        return _updateValidatorContext;
     }
 
     // TODO: Consolidate with ColumnValidator and OntologyManager.validateProperty()
@@ -828,7 +919,7 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
                         throw new UnauthorizedException("You do not have permission to read list rows in all source containers.");
                 }
 
-                containerRows.computeIfAbsent(containerId, k -> new ArrayList<>());
+                containerRows.computeIfAbsent(containerId, _ -> new ArrayList<>());
                 containerRows.get(containerId).add(new ListRecord(result.getObject(fieldKey), result.getString("EntityId")));
             }
         }
@@ -884,10 +975,142 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
     public List<Map<String, Object>> deleteRows(User user, Container container, List<Map<String, Object>> keys, @Nullable Map<Enum, Object> configParameters, @Nullable Map<String, Object> extraScriptContext)
             throws InvalidKeyException, BatchValidationException, QueryUpdateServiceException, SQLException
     {
+        if (!hasDeleteRowsPermission(user) || !_list.isVisible(user))
+            throw new UnauthorizedException("You do not have permission to delete data from this table.");
+
         try (RowAuditBatch ignored = beginAuditBatch(user))
         {
-            return super.deleteRows(user, container, keys, configParameters, extraScriptContext);
+            // Trigger scripts expect a call per row
+            if (getQueryTable().hasTriggers(container))
+            {
+                // Check every row's container before any row reaches a trigger
+                _rowContainerIds = verifyRowContainers(user, container, selectRowLocations(getDistinctKeyValues(keys, new BatchValidationException())), DeletePermission.class);
+                try
+                {
+                    return super.deleteRows(user, container, keys, configParameters, extraScriptContext);
+                }
+                finally
+                {
+                    _rowContainerIds = Map.of();
+                }
+            }
+
+            return deleteRowsInBatches(user, container, keys, configParameters);
         }
+    }
+
+    /**
+     * Throws unless every other container holding one of the rows allows changes from this one (Issue 15301: workbooks only) and grants the user the permission
+     * @return each row's container id by entity id
+     */
+    private Map<String, String> verifyRowContainers(User user, Container container, Collection<ListRowMatch> rows, Class<? extends Permission> perm)
+    {
+        Map<String, String> containerIds = new HashMap<>();
+        Set<String> verifiedContainerIds = new HashSet<>();
+        for (ListRowMatch row : rows)
+        {
+            if (null == row.containerId())
+                throw new IllegalStateException("No container for list row " + row.key());
+
+            if (!container.getId().equals(row.containerId()) && verifiedContainerIds.add(row.containerId()))
+            {
+                Container rowContainer = UserSchema.translateRowSuppliedContainer(row.containerId(), container, user, getQueryTable(), perm, null);
+                if (null != rowContainer && !container.allowRowMutationForContainer(rowContainer))
+                {
+                    // Same messages as DefaultQueryUpdateService.deleteRow() and updateRow()
+                    throw new UnauthorizedException(DeletePermission.class.equals(perm)
+                            ? "The row is from the container: " + rowContainer.getId() + " which does not allow deletes from the container: " + container.getPath()
+                            : "The row is from the wrong container.");
+                }
+            }
+
+            containerIds.put((String) row.row().get(ID), row.containerId());
+        }
+
+        return containerIds;
+    }
+
+    /** Key values for the given key maps, once each in request order; an invalid key adds a row error instead */
+    private List<Object> getDistinctKeyValues(List<Map<String, Object>> keys, BatchValidationException errors)
+    {
+        List<Object> distinctKeys = new ArrayList<>(keys.size());
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < keys.size(); i++)
+        {
+            Map<String, Object> key = keys.get(i);
+            try
+            {
+                Object keyValue = null == key ? null : getKeyValue(key);
+                if (null != keyValue && seen.add(String.valueOf(keyValue)))
+                    distinctKeys.add(keyValue);
+            }
+            catch (InvalidKeyException ex)
+            {
+                errors.addRowError(new ValidationException(ex.getMessage()).fillIn(getQueryTable().getPublicSchemaName(), getQueryTable().getName(), key, i));
+            }
+        }
+
+        return distinctKeys;
+    }
+
+    /** The per-row path's effects, but batched SELECTs and DELETEs instead of one of each per row; every row's container is checked before the first DELETE */
+    private List<Map<String, Object>> deleteRowsInBatches(User user, Container container, List<Map<String, Object>> keys, @Nullable Map<Enum, Object> configParameters)
+            throws BatchValidationException
+    {
+        BatchValidationException errors = new BatchValidationException();
+        List<Object> distinctKeys = getDistinctKeyValues(keys, errors);
+        if (errors.hasErrors())
+            throw errors;
+
+        Map<String, ListRowMatch> rowsByKey = selectRowsByKey(distinctKeys);
+        List<ListRowMatch> found = distinctKeys.stream().map(k -> rowsByKey.get(String.valueOf(k))).filter(Objects::nonNull).toList();
+        verifyRowContainers(user, container, found, DeletePermission.class);
+
+        // Keys the container filter hid can still name rows in other folders, which must be rejected rather than skipped
+        List<Object> hiddenKeys = distinctKeys.stream().filter(k -> !rowsByKey.containsKey(String.valueOf(k))).toList();
+        if (!hiddenKeys.isEmpty())
+            verifyRowContainers(user, container, selectRowLocations(hiddenKeys), DeletePermission.class);
+
+        ColumnInfo pkColumn = getDbTable().getPkColumns().getFirst();
+        boolean hasAttachments = hasAttachmentProperties();
+        List<Map<String, Object>> result = new ArrayList<>(found.size());
+
+        for (List<ListRowMatch> batch : ListUtils.partition(found, BatchSize.get(ROWS)))
+        {
+            SimpleFilter filter = new SimpleFilter(pkColumn.getFieldKey(), batch.stream().map(ListRowMatch::key).toList(), CompareType.IN);
+
+            if (Table.delete(getDbTable(), filter) != batch.size())
+                throw OptimisticConflictException.create(Table.ERROR_DELETED);
+
+            List<String> entityIds = new ArrayList<>(batch.size());
+            List<AttachmentParent> attachmentParents = new ArrayList<>();
+            for (ListRowMatch match : batch)
+            {
+                Map<String, Object> row = match.row();
+                aliasColumns(_columnMapping, row);
+                result.add(row);
+
+                String entityId = (String) row.get(ID);
+                if (null != entityId)
+                {
+                    auditRowChange(user, container, AUDIT_COMMENT_DELETE, entityId, row, null);
+                    entityIds.add(entityId);
+
+                    // Attachments belong to the row's container, which can be a workbook of the request's
+                    if (hasAttachments)
+                        attachmentParents.add(new ListItemAttachmentParent(entityId, Objects.requireNonNullElse(ContainerManager.getForId(match.containerId()), container)));
+                }
+            }
+
+            if (!attachmentParents.isEmpty())
+                AttachmentService.get().deleteAttachments(attachmentParents);
+
+            ListManager.get().deleteItemIndex(_list, entityIds);
+        }
+
+        addAuditEvent(user, container, QueryService.AuditAction.DELETE, configParameters, result, null, null);
+
+        return result;
     }
 
     @Override
@@ -895,6 +1118,11 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
     {
         if (!_list.isVisible(user))
             throw new UnauthorizedException("You do not have permission to delete data from this table.");
+
+        // Restores the container for DefaultQueryUpdateService's per-row container check
+        String rowContainerId = null == oldRowMap ? null : _rowContainerIds.get((String) oldRowMap.get(ID));
+        if (null != rowContainerId)
+            oldRowMap.put("container", rowContainerId);
 
         Map<String, Object> result = super.deleteRow(getListUser(user, container), container, oldRowMap);
 
@@ -911,7 +1139,7 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
 
                 // Remove attachments
                 if (hasAttachmentProperties())
-                    AttachmentService.get().deleteAttachments(new ListItemAttachmentParent(entityId, container));
+                    AttachmentService.get().deleteAttachments(new ListItemAttachmentParent(entityId, Objects.requireNonNullElse(ContainerManager.getForId(rowContainerId), container)));
 
                 // Clean up Search indexer
                 if (!result.isEmpty())
@@ -1044,18 +1272,82 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
                 super.getDomain();
     }
 
+    /** Stateless helpers for the TestCases below; each subclass keeps its own static fixture and lifecycle */
+    abstract static class ListTestSupport extends Assert
+    {
+        static final String KEY_NAME = "Key";
+        static final String VALUE_FIELD = "value";
+
+        /** A list with an auto-increment key and one string field */
+        static ListDefinition createList(Container c, User user, String listName) throws Exception
+        {
+            return createList(c, user, listName, ListDefinition.KeyType.AutoIncrementInteger, Map.of(VALUE_FIELD, PropertyType.STRING));
+        }
+
+        static ListDefinition createList(Container c, User user, String listName, ListDefinition.KeyType keyType, Map<String, PropertyType> fields) throws Exception
+        {
+            ListDefinition list = ListService.get().createList(c, listName, keyType);
+            list.setKeyName(KEY_NAME);
+
+            Domain domain = list.getDomain();
+            assertNotNull(domain);
+            for (Map.Entry<String, PropertyType> field : fields.entrySet())
+            {
+                DomainProperty dp = domain.addProperty();
+                dp.setName(field.getKey());
+                dp.setType(PropertyService.get().getType(c, field.getValue().getXmlName()));
+                dp.setPropertyURI(ListDomainKind.createPropertyURI(listName, field.getKey(), c, list.getKeyType()).toString());
+            }
+            list.save(user);
+
+            return list;
+        }
+
+        static void deleteProject(String projectName)
+        {
+            Container project = ContainerManager.getForPath(projectName);
+
+            if (null != project)
+                ContainerManager.deleteAll(project, TestContext.get().getUser());
+        }
+
+        static List<Map<String, Object>> insertRows(QueryUpdateService qus, User user, Container c, int count) throws Exception
+        {
+            List<Map<String, Object>> rows = new ArrayList<>(count);
+            for (int i = 0; i < count; i++)
+                rows.add(CaseInsensitiveHashMap.of(VALUE_FIELD, "row-" + i));
+
+            BatchValidationException errors = new BatchValidationException();
+            List<Map<String, Object>> inserted = qus.insertRows(user, c, rows, errors, null, null);
+            if (errors.hasErrors())
+                throw errors.getLastRowError();
+
+            return inserted;
+        }
+
+        static Map<String, Object> keyMap(Object key)
+        {
+            return CaseInsensitiveHashMap.of(KEY_NAME, key);
+        }
+
+        static int auditCount(ListDefinition list, Container c, User user, String comment)
+        {
+            SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(ListAuditProvider.COLUMN_NAME_LIST_ID), list.getListId());
+            filter.addCondition(FieldKey.fromParts(AbstractAuditTypeProvider.COLUMN_NAME_COMMENT), comment);
+
+            return AuditLogService.get().getAuditEvents(c, user, ListManager.LIST_AUDIT_EVENT, filter, null).size();
+        }
+    }
+
     /**
      * RowAuditBatch accumulates row audit events and flushes in AUDIT batch size chunks, so an operation has to
      * cross that boundary for the mid-operation flush to run at all. A batch that gets dropped, or replayed by the
      * flush in close(), changes the audit row count - which is what these assertions watch.
      */
     @TestTimeout(TestTimeout.DEFAULT * 5)
-    public static class AuditBatchTestCase extends Assert
+    public static class AuditBatchTestCase extends ListTestSupport
     {
         private static final String PROJECT_NAME = "ListAuditBatchTest Project";
-        private static final String LIST_NAME = "Audit batch list";
-        private static final String KEY_NAME = "Key";
-        private static final String VALUE_FIELD = "value";
 
         private static final int BATCH_SIZE = 5;
         // Enough to force flushes from add() and leave a partial batch for close()
@@ -1070,17 +1362,9 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
         {
             _user = TestContext.get().getUser();
 
-            deleteTestContainer();
+            deleteProject(PROJECT_NAME);
             _container = ContainerManager.ensureContainer(PROJECT_NAME, _user);
-
-            _list = ListService.get().createList(_container, LIST_NAME, ListDefinition.KeyType.AutoIncrementInteger);
-            _list.setKeyName(KEY_NAME);
-
-            DomainProperty dp = _list.getDomain().addProperty();
-            dp.setName(VALUE_FIELD);
-            dp.setType(PropertyService.get().getType(_container, PropertyType.STRING.getXmlName()));
-            dp.setPropertyURI(ListDomainKind.createPropertyURI(LIST_NAME, VALUE_FIELD, _container, _list.getKeyType()).toString());
-            _list.save(_user);
+            _list = createList(_container, _user, "Audit batch list");
         }
 
         @AfterClass
@@ -1090,23 +1374,7 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             _container = null;
             _user = null;
 
-            deleteTestContainer();
-        }
-
-        private static void deleteTestContainer()
-        {
-            Container project = ContainerManager.getForPath(PROJECT_NAME);
-
-            if (null != project)
-                ContainerManager.deleteAll(project, TestContext.get().getUser());
-        }
-
-        private int auditCount(String comment)
-        {
-            SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(ListAuditProvider.COLUMN_NAME_LIST_ID), _list.getListId());
-            filter.addCondition(FieldKey.fromParts("Comment"), comment);
-
-            return AuditLogService.get().getAuditEvents(_container, _user, ListManager.LIST_AUDIT_EVENT, filter, null).size();
+            deleteProject(PROJECT_NAME);
         }
 
         @Test
@@ -1115,11 +1383,6 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             TableInfo table = _list.getTable(_user);
             assertNotNull("expected the list table to resolve", table);
 
-            List<Map<String, Object>> rows = new ArrayList<>(ROW_COUNT);
-            for (int i = 0; i < ROW_COUNT; i++)
-                rows.add(CaseInsensitiveHashMap.<Object>of(VALUE_FIELD, "row-" + i));
-
-            BatchValidationException errors = new BatchValidationException();
             List<Map<String, Object>> inserted;
             List<Map<String, Object>> deleted;
 
@@ -1128,18 +1391,14 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
                 // Without a transaction LogManager declines to batch, so the batched insert path only runs inside one
                 try (DbScope.Transaction tx = table.getSchema().getScope().ensureTransaction())
                 {
-                    inserted = table.getUpdateService().insertRows(_user, _container, rows, errors, null, null);
-                    if (errors.hasErrors())
-                        throw errors.getLastRowError();
+                    inserted = insertRows(table.getUpdateService(), _user, _container, ROW_COUNT);
                     tx.commit();
                 }
 
                 assertEquals("expected every row to be inserted", ROW_COUNT, inserted.size());
-                assertEquals("one insert audit event per row", ROW_COUNT, auditCount(AUDIT_COMMENT_INSERT));
+                assertEquals("one insert audit event per row", ROW_COUNT, auditCount(_list, _container, _user, AUDIT_COMMENT_INSERT));
 
-                List<Map<String, Object>> keys = new ArrayList<>(ROW_COUNT);
-                for (Map<String, Object> row : inserted)
-                    keys.add(CaseInsensitiveHashMap.<Object>of(KEY_NAME, row.get(KEY_NAME)));
+                List<Map<String, Object>> keys = inserted.stream().map(row -> keyMap(row.get(KEY_NAME))).toList();
 
                 try (DbScope.Transaction tx = table.getSchema().getScope().ensureTransaction())
                 {
@@ -1149,18 +1408,15 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             }
 
             assertEquals("expected every row to be deleted", ROW_COUNT, deleted.size());
-            assertEquals("one delete audit event per row", ROW_COUNT, auditCount(AUDIT_COMMENT_DELETE));
-            assertEquals("deleting rows must not emit insert events", ROW_COUNT, auditCount(AUDIT_COMMENT_INSERT));
+            assertEquals("one delete audit event per row", ROW_COUNT, auditCount(_list, _container, _user, AUDIT_COMMENT_DELETE));
+            assertEquals("deleting rows must not emit insert events", ROW_COUNT, auditCount(_list, _container, _user, AUDIT_COMMENT_INSERT));
         }
     }
 
     @TestTimeout(TestTimeout.DEFAULT * 5)
-    public static class GetRowsTestCase extends Assert
+    public static class GetRowsTestCase extends ListTestSupport
     {
         private static final String PROJECT_NAME = "ListGetRowsTest Project";
-        private static final String LIST_NAME = "Get rows list";
-        private static final String KEY_NAME = "Key";
-        private static final String VALUE_FIELD = "value";
 
         private static final int BATCH_SIZE = 4;
         // Crosses batch boundaries so results from separate queries have to merge back into key order
@@ -1175,17 +1431,9 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
         {
             _user = TestContext.get().getUser();
 
-            deleteTestContainer();
+            deleteProject(PROJECT_NAME);
             _container = ContainerManager.ensureContainer(PROJECT_NAME, _user);
-
-            _list = ListService.get().createList(_container, LIST_NAME, ListDefinition.KeyType.AutoIncrementInteger);
-            _list.setKeyName(KEY_NAME);
-
-            DomainProperty dp = _list.getDomain().addProperty();
-            dp.setName(VALUE_FIELD);
-            dp.setType(PropertyService.get().getType(_container, PropertyType.STRING.getXmlName()));
-            dp.setPropertyURI(ListDomainKind.createPropertyURI(LIST_NAME, VALUE_FIELD, _container, _list.getKeyType()).toString());
-            _list.save(_user);
+            _list = createList(_container, _user, "Get rows list");
         }
 
         @AfterClass
@@ -1195,15 +1443,7 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             _container = null;
             _user = null;
 
-            deleteTestContainer();
-        }
-
-        private static void deleteTestContainer()
-        {
-            Container project = ContainerManager.getForPath(PROJECT_NAME);
-
-            if (null != project)
-                ContainerManager.deleteAll(project, TestContext.get().getUser());
+            deleteProject(PROJECT_NAME);
         }
 
         @Test
@@ -1214,20 +1454,13 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             ListQueryUpdateService qus = (ListQueryUpdateService) table.getUpdateService();
             assertNotNull(qus);
 
-            List<Map<String, Object>> rows = new ArrayList<>(ROW_COUNT);
-            for (int i = 0; i < ROW_COUNT; i++)
-                rows.add(CaseInsensitiveHashMap.<Object>of(VALUE_FIELD, "row-" + i));
-
-            BatchValidationException errors = new BatchValidationException();
-            List<Map<String, Object>> inserted = qus.insertRows(_user, _container, rows, errors, null, null);
-            if (errors.hasErrors())
-                throw errors.getLastRowError();
+            List<Map<String, Object>> inserted = insertRows(qus, _user, _container, ROW_COUNT);
 
             // Reversed to prove request order wins over DB order; Long keys exercise the Integer column match
             List<Map<String, Object>> keys = new ArrayList<>();
             for (Map<String, Object> row : inserted.reversed())
-                keys.add(CaseInsensitiveHashMap.<Object>of(KEY_NAME, ((Number) row.get(KEY_NAME)).longValue()));
-            keys.add(CaseInsensitiveHashMap.<Object>of(KEY_NAME, -1L)); // absent key is skipped, as getRow() returns null
+                keys.add(keyMap(((Number) row.get(KEY_NAME)).longValue()));
+            keys.add(keyMap(-1L)); // absent key is skipped, as getRow() returns null
 
             List<Map<String, Object>> expected = new ArrayList<>();
             for (Map<String, Object> key : keys)
@@ -1242,6 +1475,554 @@ public class ListQueryUpdateService extends DefaultQueryUpdateService
             {
                 assertEquals(expected, qus.getRows(_user, _container, keys));
             }
+        }
+    }
+
+    @TestTimeout(TestTimeout.DEFAULT * 5)
+    public static class BatchedDeleteTestCase extends ListTestSupport
+    {
+        private static final String PROJECT_NAME = "ListBatchedDeleteTest Project";
+
+        private static final int BATCH_SIZE = 4;
+        // Crosses batch boundaries so each batch's SELECT and DELETE have to agree
+        private static final int ROW_COUNT = BATCH_SIZE * 2 + 2;
+
+        private static User _user;
+        private static Container _container;
+        private static ListDefinition _list;
+
+        @BeforeClass
+        public static void setup() throws Exception
+        {
+            _user = TestContext.get().getUser();
+
+            deleteProject(PROJECT_NAME);
+            _container = ContainerManager.ensureContainer(PROJECT_NAME, _user);
+            _list = createList(_container, _user, "Batched delete list");
+        }
+
+        @AfterClass
+        public static void cleanup()
+        {
+            _list = null;
+            _container = null;
+            _user = null;
+
+            deleteProject(PROJECT_NAME);
+        }
+
+        private long rowCount(TableInfo table)
+        {
+            return new TableSelector(table).getRowCount();
+        }
+
+        @Test
+        public void deletesAcrossBatchesInRequestOrder() throws Exception
+        {
+            TableInfo table = _list.getTable(_user);
+            assertNotNull("expected the list table to resolve", table);
+            QueryUpdateService qus = table.getUpdateService();
+            assertNotNull(qus);
+
+            List<Map<String, Object>> inserted = insertRows(qus, _user, _container, ROW_COUNT);
+            long before = rowCount(table);
+            int auditsBefore = auditCount(_list, _container, _user, AUDIT_COMMENT_DELETE);
+
+            // Reversed to prove request order wins over DB order; Long keys exercise the Integer column match
+            List<Object> expectedKeys = new ArrayList<>();
+            List<Map<String, Object>> keys = new ArrayList<>();
+            for (Map<String, Object> row : inserted.reversed())
+            {
+                expectedKeys.add(((Number) row.get(KEY_NAME)).intValue());
+                keys.add(keyMap(((Number) row.get(KEY_NAME)).longValue()));
+            }
+            keys.add(keys.getFirst()); // a repeated key is deleted once, as the per-row path finds it gone the second time
+            keys.add(keyMap(-1L)); // absent key is skipped
+
+            List<Map<String, Object>> deleted;
+            try (AutoCloseable ignored = BatchSize.override(ROWS, BATCH_SIZE);
+                 DbScope.Transaction tx = table.getSchema().getScope().ensureTransaction())
+            {
+                deleted = qus.deleteRows(_user, _container, keys, null, null);
+                tx.commit();
+            }
+
+            assertEquals("every row deleted once, in request order", expectedKeys, deleted.stream().map(row -> ((Number) row.get(KEY_NAME)).intValue()).toList());
+            assertEquals("deleted rows should be gone", before - ROW_COUNT, rowCount(table));
+            assertEquals("one delete audit event per row", auditsBefore + ROW_COUNT, auditCount(_list, _container, _user, AUDIT_COMMENT_DELETE));
+        }
+
+        /** An auto-increment list treats a missing key as no key, as the per-row path does */
+        @Test
+        public void missingKeyIsSkipped() throws Exception
+        {
+            TableInfo table = _list.getTable(_user);
+            assertNotNull("expected the list table to resolve", table);
+            QueryUpdateService qus = table.getUpdateService();
+            assertNotNull(qus);
+
+            List<Map<String, Object>> inserted = insertRows(qus, _user, _container, 2);
+            long before = rowCount(table);
+
+            int key = ((Number) inserted.getFirst().get(KEY_NAME)).intValue();
+            List<Map<String, Object>> keys = List.of(keyMap(key), CaseInsensitiveHashMap.of(VALUE_FIELD, "no key"));
+
+            List<Map<String, Object>> deleted;
+            try (DbScope.Transaction tx = table.getSchema().getScope().ensureTransaction())
+            {
+                deleted = qus.deleteRows(_user, _container, keys, null, null);
+                tx.commit();
+            }
+
+            assertEquals("only the keyed row should be deleted", List.of(key), deleted.stream().map(row -> ((Number) row.get(KEY_NAME)).intValue()).toList());
+            assertEquals("only the keyed row should be gone", before - 1, rowCount(table));
+        }
+    }
+
+    /**
+     * An update or delete naming rows in other containers may only change rows in the request container's workbooks, whether or not the table's container filter reaches them.
+     * The user is an Editor in the project and in the editable subfolder, so rejecting that subfolder's rows can only come from the container rule.
+     */
+    @TestTimeout(TestTimeout.DEFAULT * 5)
+    public static class RowContainerCheckTestCase extends ListTestSupport
+    {
+        private static final String PROJECT_NAME = "ListRowContainerCheckTest Project";
+        private static final String EMAIL = "listrowcontainercheck@listdelete.test";
+        private static final String UPDATED = "updated";
+        /** Reaches subfolder rows, as a grid with that filter does */
+        private static final ContainerFilter.Type WIDE = ContainerFilter.Type.CurrentAndSubfolders;
+        /** Hides subfolder rows, as the delete and update APIs' filters do */
+        private static final ContainerFilter.Type NARROW = ContainerFilter.Type.Current;
+
+        private static User _admin;
+        private static User _user;
+        private static Container _project;
+        private static Container _readOnlyFolder;
+        private static Container _editableFolder;
+        private static Container _unreadableFolder;
+        private static Container _workbook;
+        private static ListDefinition _list;
+
+        @BeforeClass
+        public static void setup() throws Exception
+        {
+            cleanup();
+            _admin = TestContext.get().getUser();
+            _user = SecurityManager.addUser(new ValidEmail(EMAIL), null).getUser();
+
+            _project = ContainerManager.createContainer(ContainerManager.getRoot(), PROJECT_NAME, _admin);
+            MutableSecurityPolicy projectPolicy = new MutableSecurityPolicy(_project.getPolicy());
+            projectPolicy.addRoleAssignment(_user, EditorRole.class);
+            SecurityPolicyManager.savePolicyForTests(projectPolicy, _admin);
+
+            // Readable, so the wide filter selects its rows, but not editable
+            _readOnlyFolder = ContainerManager.createContainer(_project, "Read only", _admin);
+            MutableSecurityPolicy readOnlyPolicy = new MutableSecurityPolicy(_readOnlyFolder);
+            readOnlyPolicy.addRoleAssignment(_user, ReaderRole.class);
+            SecurityPolicyManager.savePolicyForTests(readOnlyPolicy, _admin);
+
+            // An admin-created folder starts admin-only, so inherit the project's Editor assignment explicitly
+            _editableFolder = ContainerManager.createContainer(_project, "Editable", _admin);
+            SecurityManager.setInheritPermissions(_editableFolder);
+
+            // Left admin-only, so even the wide filter hides its rows
+            _unreadableFolder = ContainerManager.createContainer(_project, "Unreadable", _admin);
+
+            _workbook = ContainerManager.createContainer(_project, null, null, null, WorkbookContainerType.NAME, _admin);
+
+            _list = createList(_project, _admin, "Container check list");
+        }
+
+        @AfterClass
+        public static void cleanup() throws Exception
+        {
+            _list = null;
+            _workbook = null;
+            _unreadableFolder = null;
+            _editableFolder = null;
+            _readOnlyFolder = null;
+            _project = null;
+            _admin = null;
+
+            deleteProject(PROJECT_NAME);
+
+            User user = UserManager.getUser(new ValidEmail(EMAIL));
+            if (null != user)
+                UserManager.deleteUser(user.getUserId());
+            _user = null;
+        }
+
+        /** Records each row the per-row delete path hands to a trigger */
+        private static class DeleteCountingTrigger implements Trigger
+        {
+            private final AtomicInteger _deletes = new AtomicInteger();
+
+            @Override
+            public void beforeDelete(TableInfo table, Container c, User user, @Nullable Map<String, Object> oldRow, ValidationException errors, Map<String, Object> extraContext)
+            {
+                _deletes.incrementAndGet();
+            }
+        }
+
+        private Object insertRow(Container folder) throws Exception
+        {
+            TableInfo table = _list.getTable(_admin, folder);
+            assertNotNull("expected the list table to resolve in " + folder.getName(), table);
+
+            return insertRows(table.getUpdateService(), _admin, folder, 1).getFirst().get(KEY_NAME);
+        }
+
+        /** The list from the project as the user sees it; a trigger moves deletes onto the per-row path */
+        private TableInfo projectTable(ContainerFilter.Type cfType, @Nullable Trigger trigger)
+        {
+            ContainerFilter cf = cfType.create(_project, _user);
+            if (null == trigger)
+                return _list.getTable(_user, _project, cf);
+
+            // Cached tables are locked, so only one built for write accepts another trigger factory
+            AbstractTableInfo table = (AbstractTableInfo) new ListQuerySchema(_user, _project).getTable(_list.getName(), cf, true, true);
+            table.addTriggerFactory((_, _, _) -> List.of(trigger));
+            table.resetTriggers(_project);
+
+            return table;
+        }
+
+        /** The row as the admin sees it from the project with the wide filter, or null if it is gone */
+        private @Nullable Map<String, Object> selectRow(Object key)
+        {
+            TableInfo table = _list.getTable(_admin, _project, WIDE.create(_project, _admin));
+            assertNotNull(table);
+            return new TableSelector(table, new SimpleFilter(FieldKey.fromParts(KEY_NAME), key), null).getMap();
+        }
+
+        private void deleteFromProject(ContainerFilter.Type cfType, List<Object> keys, @Nullable Trigger trigger) throws Exception
+        {
+            TableInfo table = projectTable(cfType, trigger);
+            assertNotNull("expected the list table to resolve in the project", table);
+
+            try (DbScope.Transaction tx = table.getSchema().getScope().ensureTransaction())
+            {
+                table.getUpdateService().deleteRows(_user, _project, keys.stream().map(ListTestSupport::keyMap).toList(), null, null);
+                tx.commit();
+            }
+        }
+
+        private void updateFromProject(ContainerFilter.Type cfType, List<Object> keys) throws Exception
+        {
+            TableInfo table = projectTable(cfType, null);
+            assertNotNull("expected the list table to resolve in the project", table);
+
+            List<Map<String, Object>> rows = keys.stream().map(key -> (Map<String, Object>) CaseInsensitiveHashMap.of(KEY_NAME, key, VALUE_FIELD, UPDATED)).toList();
+            try (DbScope.Transaction tx = table.getSchema().getScope().ensureTransaction())
+            {
+                QueryUpdateServiceTestUtil.update(table, _user, _project, rows);
+                tx.commit();
+            }
+        }
+
+        private interface Mutation
+        {
+            void apply(List<Object> keys) throws Exception;
+        }
+
+        /** The project row comes first, so a check that ran per batch or per row would already have changed it */
+        private void assertRejected(String label, Container folder, Mutation mutation) throws Exception
+        {
+            Object projectKey = insertRow(_project);
+            Object otherKey = insertRow(folder);
+
+            assertThrows(label + " should be rejected", UnauthorizedException.class, () -> mutation.apply(List.of(projectKey, otherKey)));
+
+            for (Object key : List.of(projectKey, otherKey))
+            {
+                Map<String, Object> row = selectRow(key);
+                assertNotNull(label + ": row " + key + " should remain", row);
+                assertNotEquals(label + ": row " + key + " should be unchanged", UPDATED, row.get(VALUE_FIELD));
+            }
+        }
+
+        private enum Op { DELETE, TRIGGER_DELETE, UPDATE }
+
+        /** Each operation, against a read-only folder, an editable subfolder, and rows the narrow filter hides */
+        @Test
+        public void rejectsChangesToRowsOutsideTheProject() throws Exception
+        {
+            record Case(Op op, Container folder, ContainerFilter.Type cf) {}
+            List<Case> cases = new ArrayList<>();
+            for (Op op : Op.values())
+            {
+                cases.add(new Case(op, _readOnlyFolder, WIDE));
+                cases.add(new Case(op, _editableFolder, WIDE));
+                cases.add(new Case(op, _editableFolder, NARROW));
+            }
+            cases.add(new Case(Op.DELETE, _unreadableFolder, WIDE));
+
+            for (Case c : cases)
+            {
+                String label = c.op() + " " + c.cf() + " in " + c.folder().getName();
+                DeleteCountingTrigger trigger = c.op() == Op.TRIGGER_DELETE ? new DeleteCountingTrigger() : null;
+                assertRejected(label, c.folder(), keys -> {
+                    if (c.op() == Op.UPDATE)
+                        updateFromProject(c.cf(), keys);
+                    else
+                        deleteFromProject(c.cf(), keys, trigger);
+                });
+                if (trigger != null)
+                    assertEquals(label + ": the check should run before any row reaches the trigger", 0, trigger._deletes.get());
+            }
+        }
+
+        /** Both delete paths; the per-row path also hands the row to the trigger */
+        @Test
+        public void deletesRowsInWorkbook() throws Exception
+        {
+            for (DeleteCountingTrigger trigger : Arrays.asList(null, new DeleteCountingTrigger()))
+            {
+                Object key = insertRow(_workbook);
+                deleteFromProject(WIDE, List.of(key), trigger);
+                assertNull("the workbook row should be gone", selectRow(key));
+                if (trigger != null)
+                    assertEquals("expected the per-row path to hand the row to the trigger", 1, trigger._deletes.get());
+            }
+        }
+
+        @Test
+        public void updatesRowsInWorkbookInPlace() throws Exception
+        {
+            Object key = insertRow(_workbook);
+            updateFromProject(WIDE, List.of(key));
+
+            Map<String, Object> row = selectRow(key);
+            assertNotNull("the workbook row should remain", row);
+            assertEquals("the workbook row should be updated", UPDATED, row.get(VALUE_FIELD));
+            assertEquals("the workbook row should stay in the workbook", _workbook.getId(), String.valueOf(row.get("container")));
+        }
+    }
+
+    /** GH Issue 1048: MERGE must leave columns the input omits unchanged, and script triggers see existing rows as updates. */
+    @TestTimeout(TestTimeout.DEFAULT * 5)
+    public static class MergeTestCase extends ListTestSupport
+    {
+        private static final String LIST_NAME = "Merge list";
+        private static final String INT_FIELD = "A";
+        private static final String TEXT_FIELD = "B";
+        private static final String DATE_FIELD = "C";
+        private static final String LOOKUP_FIELD = "D";
+
+        private static User _user;
+        private static Container _container;
+        private static ListDefinition _list;
+
+        @BeforeClass
+        public static void setup() throws Exception
+        {
+            _user = TestContext.get().getUser();
+            JunitUtil.deleteTestContainer();
+            _container = JunitUtil.getTestContainer();
+            _list = createList(_container, _user, LIST_NAME, ListDefinition.KeyType.Integer, Map.of(INT_FIELD, PropertyType.INTEGER, TEXT_FIELD, PropertyType.STRING, DATE_FIELD, PropertyType.DATE_TIME, LOOKUP_FIELD, PropertyType.INTEGER));
+            Domain domain = _list.getDomain(true);
+            assertNotNull(domain);
+            DomainProperty lookup = domain.getPropertyByName(LOOKUP_FIELD);
+            assertNotNull(lookup);
+            lookup.setLookup(new Lookup(null, SchemaKey.fromParts("core"), "Users"));
+            domain.save(_user);
+        }
+
+        @AfterClass
+        public static void cleanup()
+        {
+            _list = null;
+            _container = null;
+            _user = null;
+
+            JunitUtil.deleteTestContainer();
+        }
+
+        private TableInfo tableWithTrigger(Trigger trigger)
+        {
+            return QueryUpdateServiceTestUtil.withTrigger(new ListQuerySchema(_user, _container).getTable(LIST_NAME, null, true, true), _container, trigger);
+        }
+
+        /** Sets the text field on insert when it manages that column */
+        private static RecordingTrigger recordingTrigger(boolean routed, boolean managesText)
+        {
+            return new RecordingTrigger(KEY_NAME, List.of(TEXT_FIELD), routed, managesText ? TEXT_FIELD : null);
+        }
+
+        private TableInfo listTable()
+        {
+            TableInfo table = _list.getTable(_user);
+            assertNotNull(table);
+            return table;
+        }
+
+        private void insertRow(int key) throws Exception
+        {
+            QueryUpdateServiceTestUtil.insert(listTable(), _user, _container, List.of(CaseInsensitiveHashMap.of(KEY_NAME, key, INT_FIELD, 1, TEXT_FIELD, "x")));
+        }
+
+        /** Writes the int field only, for each key */
+        private void mergeIntField(TableInfo table, Integer... keys) throws Exception
+        {
+            assertEquals(keys.length, QueryUpdateServiceTestUtil.merge(table, _user, _container, rowsWithKeys(keys)));
+        }
+
+        private void replaceIntField(TableInfo table, Integer... keys) throws Exception
+        {
+            assertEquals(keys.length, QueryUpdateServiceTestUtil.load(table, _user, _container, rowsWithKeys(keys), InsertOption.REPLACE));
+        }
+
+        private Map<String, Object> getRow(int key)
+        {
+            Map<String, Object> row = new TableSelector(listTable(), new SimpleFilter(FieldKey.fromParts(KEY_NAME), key), null).getMap();
+            assertNotNull(row);
+            return row;
+        }
+
+        private void assertOmittedFieldKept(int key)
+        {
+            Map<String, Object> row = getRow(key);
+            assertEquals(2, ((Number) row.get(INT_FIELD)).intValue());
+            assertEquals("MERGE nulled a column it was not given", "x", row.get(TEXT_FIELD));
+        }
+
+        @Test
+        public void mergeWithoutTriggerKeepsOmittedColumns() throws Exception
+        {
+            insertRow(1);
+            mergeIntField(listTable(), 1);
+            assertOmittedFieldKept(1);
+        }
+
+        @Test
+        public void mergeWithTriggerKeepsOmittedColumns() throws Exception
+        {
+            insertRow(2);
+            mergeIntField(tableWithTrigger(new Trigger() {}), 2);
+            assertOmittedFieldKept(2);
+        }
+
+        /** @param events with %1$d for the existing row's key and %2$d for the new row's */
+        record HookCase(String name, InsertOption option, boolean routed, boolean managesText, @Nullable String existingText, @Nullable String newText, String... events) {}
+
+        @Test
+        public void loadFiresHooksAndKeepsColumns() throws Exception
+        {
+            String[] routedEvents = {"beforeUpdate %1$d old x", "beforeInsert %2$d", "afterUpdate %1$d", "afterInsert %2$d"};
+            int key = 3;
+            for (HookCase c : List.of(
+                    new HookCase("MERGE, routed", InsertOption.MERGE, true, false, "x", null, routedEvents),
+                    new HookCase("MERGE, not routed", InsertOption.MERGE, false, false, "x", null, "beforeInsert %1$d", "beforeInsert %2$d", "afterInsert %1$d", "afterInsert %2$d"),
+                    new HookCase("MERGE, routed, managed", InsertOption.MERGE, true, true, "x", RecordingTrigger.COMPUTED, routedEvents),
+                    new HookCase("REPLACE, routed", InsertOption.REPLACE, true, false, null, null, routedEvents),
+                    new HookCase("REPLACE, routed, managed", InsertOption.REPLACE, true, true, "x", RecordingTrigger.COMPUTED, routedEvents)))
+            {
+                int existingKey = key, newKey = key + 1;
+                insertRow(existingKey);
+                RecordingTrigger trigger = recordingTrigger(c.routed(), c.managesText());
+                TableInfo table = tableWithTrigger(trigger);
+                if (c.option() == InsertOption.MERGE)
+                    mergeIntField(table, existingKey, newKey);
+                else
+                    replaceIntField(table, existingKey, newKey);
+
+                trigger.assertEvents(Arrays.stream(c.events()).map(e -> e.formatted(existingKey, newKey)).toArray(String[]::new));
+                Map<String, Object> existing = getRow(existingKey);
+                assertEquals(c.name(), 2, ((Number) existing.get(INT_FIELD)).intValue());
+                assertEquals(c.name() + ": existing row", c.existingText(), existing.get(TEXT_FIELD));
+                assertEquals(c.name() + ": new row", c.newText(), getRow(newKey).get(TEXT_FIELD));
+                key += 2;
+            }
+        }
+
+        @Test
+        public void mergeLetsTriggersFillOmittedColumns() throws Exception
+        {
+            int key = 20;
+            for (boolean routed : List.of(true, false))
+            {
+                for (boolean managedColumnsEnabled : List.of(true, false))
+                {
+                    String label = "routed " + routed + ", managed columns enabled " + managedColumnsEnabled;
+                    insertRow(key);
+                    mergeIntField(tableWithTrigger(new FillIfMissingTrigger(TEXT_FIELD, routed, managedColumnsEnabled)), key, key + 1);
+                    assertEquals(label + ": existing row lost its stored value", "x", getRow(key).get(TEXT_FIELD));
+                    assertEquals(label + ": new row lost the trigger's value", FillIfMissingTrigger.FILLED, getRow(key + 1).get(TEXT_FIELD));
+                    key += 2;
+                }
+            }
+        }
+
+        /** Copies every stored value the row lacks into it, as some module scripts do to validate the whole row */
+        private static class CopyOldRowTrigger implements Trigger
+        {
+            @Override
+            public boolean isMergeRoutedByExistingRecord()
+            {
+                return true;
+            }
+
+            @Override
+            public void beforeUpdate(TableInfo table, Container c, User user, @Nullable InsertOption insertOption, @Nullable Map<String, Object> newRow, @Nullable Map<String, Object> oldRow, ValidationException errors, Map<String, Object> extraContext)
+            {
+                assertNotNull(newRow);
+                assertNotNull(oldRow);
+                oldRow.forEach((col, value) -> {
+                    if (value != null && !newRow.containsKey(col))
+                        newRow.put(col, value);
+                });
+            }
+        }
+
+        /** Stored values reach the write as they were read, so check the types that convert on the way in */
+        @Test
+        public void mergeKeepsOmittedLookupAndDateColumns() throws Exception
+        {
+            Date date = new GregorianCalendar(2026, Calendar.MARCH, 4, 5, 6, 7).getTime();
+            QueryUpdateServiceTestUtil.insert(listTable(), _user, _container, List.of(CaseInsensitiveHashMap.of(KEY_NAME, 40, INT_FIELD, 1, TEXT_FIELD, "x", DATE_FIELD, date, LOOKUP_FIELD, _user.getUserId())));
+            mergeIntField(tableWithTrigger(new Trigger() {}), 40);
+
+            assertOmittedFieldKept(40);
+            Map<String, Object> row = getRow(40);
+            assertEquals("MERGE changed an omitted date", date.getTime(), ((Date) row.get(DATE_FIELD)).getTime());
+            assertEquals("MERGE changed an omitted lookup", _user.getUserId(), ((Number) row.get(LOOKUP_FIELD)).intValue());
+        }
+
+        @Test
+        public void mergeLetsTriggersCopyOldRow() throws Exception
+        {
+            insertRow(30);
+            mergeIntField(tableWithTrigger(new CopyOldRowTrigger()), 30);
+            assertOmittedFieldKept(30);
+        }
+
+        /** Rows writing the int field, one per key; a null key is a row with a blank key */
+        private static List<Map<String, Object>> rowsWithKeys(Integer... keys)
+        {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (Integer key : keys)
+            {
+                Map<String, Object> row = new CaseInsensitiveHashMap<>();
+                row.put(KEY_NAME, key);
+                row.put(INT_FIELD, 2);
+                rows.add(row);
+            }
+            return rows;
+        }
+
+        /** @param omitsColumn see {@link QueryUpdateServiceTestUtil#assertSameMergeOutcome} */
+        record InvalidKeyCase(String name, List<Map<String, Object>> rows, boolean omitsColumn) {}
+
+        // A routing-only lookup must leave these to the import, which handles them the same way with or without triggers
+        @Test
+        public void mergeWithRoutedTriggerReportsInvalidKeys()
+        {
+            for (InvalidKeyCase c : List.of(
+                    new InvalidKeyCase("one blank key", rowsWithKeys(13, null, 14), false),
+                    new InvalidKeyCase("duplicate keys", rowsWithKeys(15, 15), false),
+                    new InvalidKeyCase("every key blank", rowsWithKeys(null, null), false),
+                    new InvalidKeyCase("no key column", List.of(CaseInsensitiveHashMap.of(INT_FIELD, 2)), true)))
+                QueryUpdateServiceTestUtil.assertSameMergeOutcome(c.name(), listTable(), tableWithTrigger(recordingTrigger(true, false)), _user, _container, c.rows(), c.omitsColumn());
         }
     }
 }

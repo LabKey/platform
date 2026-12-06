@@ -85,6 +85,7 @@ import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.view.NotFoundException;
+import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.webdav.SimpleDocumentResource;
 import org.labkey.api.webdav.WebdavResource;
@@ -542,7 +543,7 @@ public class AnnouncementManager
     private static boolean updateApproved(Container c, AnnouncementModel ann, Date date)
     {
         TableInfo ti = CommSchema.getInstance().getTableInfoAnnouncements();
-        return new SqlExecutor(ti.getSchema()).execute("UPDATE " + ti.getSelectName() + " SET Approved = ? WHERE Container = ? AND RowId = ? AND Approved IS NULL", date, c, ann.getRowId()) > 0;
+        return new SqlExecutor(ti.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(ti).unsafeAppend(" SET Approved = ? WHERE Container = ? AND RowId = ? AND Approved IS NULL", date, c, ann.getRowId())) > 0;
     }
 
     // Render and send all the email notifications on a background thread, #13143
@@ -665,17 +666,24 @@ public class AnnouncementManager
     }
 
 
-    public static AnnouncementModel updateAnnouncement(User user, AnnouncementModel update, List<AttachmentFile> files) throws IOException, RuntimeValidationException
+    // GH Issue 1688, GH Issue 1853: callers check permissions on rowId in c, so the update must not name another row or folder
+    public static AnnouncementModel updateAnnouncement(@NotNull Container c, User user, int rowId, AnnouncementModel update, List<AttachmentFile> files) throws IOException, RuntimeValidationException
     {
-        Container c = ContainerManager.getForId(update.getContainerId());
-        if (c == null)
-            throw new NotFoundException("No container with id " + update.getContainerId());
-        AnnouncementModel current = getAnnouncement(c, update.getRowId());
+        // Query updates can echo back Container: null, which names no folder rather than another one
+        if (StringUtils.isBlank(update.getContainerId()))
+            update.setContainerId(c.getId());
+        if (!c.getId().equalsIgnoreCase(update.getContainerId()) || update.getRowId() != rowId)
+            throw new UnauthorizedException();
+        AnnouncementModel current = getAnnouncement(c, rowId);
         if (current == null)
-            throw new NotFoundException("No announcement with id " + update.getRowId());
+            throw new NotFoundException("No announcement with id " + rowId);
         update = validateModelWithSideEffects(update, c, user, false);
 
         update.beforeUpdate(user, current); // This preserves Created, CreatedBy, EntityId, etc.
+        // An edit must not move the post to another thread or discussion source
+        update.setParent(current.getParent());
+        update.setDiscussionSrcIdentifier(current.getDiscussionSrcIdentifier());
+        update.setDiscussionSrcEntityType(current.getDiscussionSrcEntityType());
         AnnouncementModel result = Table.update(user, _comm.getTableInfoAnnouncements(), update, update.getRowId());
         notifyDiscussionProviderOfChange(c, user, result, Change.Update);
 
@@ -700,7 +708,7 @@ public class AnnouncementManager
         SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("discussionSrcIdentifier"), discussionSrcIds, CompareType.IN);
         TableSelector selector = new TableSelector(_comm.getTableInfoAnnouncements(), Collections.singleton("entityId"), filter, null);
         Map<String, Integer> updateCounts = new HashMap<>();
-        updateCounts.put("attachments", Table.updateContainer(_core.getTableInfoDocuments(), "parent", selector.getArrayList(String.class), targetContainer, user, false));
+        updateCounts.put("attachments", Table.updateContainer(_core.getTableInfoAttachmentPointers(), "parent", selector.getArrayList(String.class), targetContainer, user, false));
         updateCounts.put("announcements", Table.updateContainer(_comm.getTableInfoAnnouncements(), "discussionSrcIdentifier", discussionSrcIds, targetContainer, user, false));
         return updateCounts;
     }
@@ -944,7 +952,7 @@ public class AnnouncementManager
         // Get the attachments... unfortunately, they're attached to individual announcementModels, not to the thread,
         // so we need a different query.
         // find all messages that have attachments
-        sql = SQLFragment.unsafe("SELECT a.EntityId, MIN(CAST(a.Parent AS VARCHAR(36))) as parent, MIN(a.Title) AS title FROM ").append(_comm.getTableInfoAnnouncements()).unsafeAppend(" a INNER JOIN core.Documents d ON a.entityid = d.parent");
+        sql = SQLFragment.unsafe("SELECT a.EntityId, MIN(CAST(a.Parent AS VARCHAR(36))) as parent, MIN(a.Title) AS title FROM ").append(_comm.getTableInfoAnnouncements()).unsafeAppend(" a INNER JOIN ").append(CoreSchema.getInstance().getTableInfoAttachmentPointers(), "d").unsafeAppend(" ON a.entityid = d.parent");
         sql.unsafeAppend("\nWHERE a.container = ?", c);
         if (null != threadId)
         {
@@ -952,7 +960,7 @@ public class AnnouncementManager
         }
         else
         {
-            SQLFragment modified = new SearchService.LastIndexedClause(CoreSchema.getInstance().getTableInfoDocuments(), modifiedSince, "d").toSQLFragment(null, null);
+            SQLFragment modified = new SearchService.LastIndexedClause(CoreSchema.getInstance().getTableInfoAttachmentPointers(), modifiedSince, "d").toSQLFragment(null, null);
             if (!modified.isEmpty())
                 sql.unsafeAppend(" AND ").append(modified);
         }
@@ -1016,8 +1024,8 @@ public class AnnouncementManager
     public static void setLastIndexed(String entityId, long ms)
     {
         new SqlExecutor(_comm.getSchema()).execute(
-                "UPDATE comm.Announcements SET LastIndexed=? WHERE EntityId=?",
-                new Timestamp(ms), entityId);
+                SQLFragment.unsafe("UPDATE comm.Announcements SET LastIndexed=? WHERE EntityId=?",
+                new Timestamp(ms), entityId));
     }
 
 
@@ -1067,10 +1075,10 @@ public class AnnouncementManager
     {
         private void purgeAnnouncements(Container c, boolean verifyEmpty)
         {
-            String deleteDocuments = "DELETE FROM " + _core.getTableInfoDocuments() + " WHERE Container = ? AND Parent IN (SELECT EntityId FROM " + _comm.getTableInfoAnnouncements() + " WHERE Container = ?)";
-            int docs = new SqlExecutor(_comm.getSchema()).execute(deleteDocuments, c, c);
-            String deleteAnnouncements = "DELETE FROM " + _comm.getTableInfoAnnouncements() + " WHERE Container = ?";
-            int pages = new SqlExecutor(_comm.getSchema()).execute(deleteAnnouncements, c);
+            SQLFragment deleteDocuments = SQLFragment.unsafe("DELETE FROM ").append(_core.getTableInfoAttachmentPointers()).unsafeAppend(" WHERE Container = ? AND Parent IN (SELECT EntityId FROM ", c).append(_comm.getTableInfoAnnouncements()).unsafeAppend(" WHERE Container = ?)", c);
+            int docs = new SqlExecutor(_comm.getSchema()).execute(deleteDocuments);
+            SQLFragment deleteAnnouncements = SQLFragment.unsafe("DELETE FROM ").append(_comm.getTableInfoAnnouncements()).unsafeAppend(" WHERE Container = ?", c);
+            int pages = new SqlExecutor(_comm.getSchema()).execute(deleteAnnouncements);
 
             if (verifyEmpty)
             {
@@ -1170,7 +1178,7 @@ public class AnnouncementManager
             model.setModifiedBy(reader.getUserId());
             model.setModified(bogusDate);
             Thread.sleep(10); // Quick sleep to ensure Modified > Created, even on a very fast test run
-            AnnouncementManager.updateAnnouncement(getAdmin(), model, List.of());
+            AnnouncementManager.updateAnnouncement(folder, getAdmin(), model.getRowId(), model, List.of());
 
             // Re-select updated model
             AnnouncementModel updated = AnnouncementManager.getAnnouncement(folder, model.getRowId());
@@ -1393,7 +1401,7 @@ public class AnnouncementManager
             this.threadParentURL = AnnouncementsController.getThreadURL(c, recipient, parent);
             this.boardPath = c.getPath();
             this.boardURL = AnnouncementsController.getBeginURL(c);
-            this.siteURL = ActionURL.getBaseServerURL();
+            this.siteURL = ActionURL.getBaseServerURLWithContextPath();
             this.announcementModel = a;
             this.parentModel = parent;
             this.isResponse = isResponse;

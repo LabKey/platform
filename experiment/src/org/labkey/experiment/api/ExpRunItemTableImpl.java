@@ -36,6 +36,7 @@ import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.exp.query.ExpMaterialInputTable;
 import org.labkey.api.exp.query.ExpSchema;
 import org.labkey.api.query.AliasedColumn;
+import org.labkey.api.query.EnumFieldKey;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.FilteredTable;
 import org.labkey.api.query.LookupForeignKey;
@@ -62,7 +63,7 @@ import static org.labkey.api.data.UpdateableTableInfo.ObjectUriType.schemaColumn
 import static org.labkey.api.exp.api.ExperimentJSONConverter.DATA_INPUTS_ALIAS_PREFIX;
 import static org.labkey.api.exp.api.ExperimentJSONConverter.MATERIAL_INPUTS_ALIAS_PREFIX;
 
-public abstract class ExpRunItemTableImpl<C extends Enum> extends ExpTableImpl<C> implements UpdateableTableInfo
+public abstract class ExpRunItemTableImpl<C extends Enum<C> & EnumFieldKey> extends ExpTableImpl<C> implements UpdateableTableInfo
 {
     public static final String ALIAS_CONCEPT_URI = "http://www.labkey.org/exp/xml#alias";
     private final Class<C> _columns;
@@ -142,8 +143,8 @@ public abstract class ExpRunItemTableImpl<C extends Enum> extends ExpTableImpl<C
             @Override
             public SQLFragment getValueSql(String tableAlias)
             {
-                return new SQLFragment("(SELECT ")
-                    .append(getSqlDialect().getGroupConcat(new SQLFragment("AA.name"), false, false, new SQLFragment().appendStringLiteral(MultiValuedRenderContext.VALUE_DELIMITER, getSqlDialect()), true))
+                return SQLFragment.unsafe("(SELECT ")
+                    .append(getSqlDialect().getGroupConcat(SQLFragment.unsafe("AA.name"), false, false, new SQLFragment().appendStringLiteral(MultiValuedRenderContext.VALUE_DELIMITER, getSqlDialect()), true))
                     .unsafeAppend(" FROM ").append(ExperimentServiceImpl.get().getTinfoAlias(), "AA")
                     .unsafeAppend(" INNER JOIN ").append(aliasMapTable.get(), "MM")
                     .unsafeAppend(" ON AA.rowId = MM.alias")
@@ -201,7 +202,7 @@ public abstract class ExpRunItemTableImpl<C extends Enum> extends ExpTableImpl<C
     {
         var ret = table.wrapColumn(alias, table.getRealTable().getColumn("objectid"));
         if (asMultiValued) // use MultiValueForeignKey
-            ret.setFk(LineageForeignKey.createWithMultiValuedColumn(table.getUserSchema(), new SQLFragment("SELECT objectid FROM ").append(table.getFromSQL("qq")), inputs, table.getContainerFilter()));
+            ret.setFk(LineageForeignKey.createWithMultiValuedColumn(table.getUserSchema(), SQLFragment.unsafe("SELECT objectid FROM ").append(table.getFromSQL("qq")), inputs, table.getContainerFilter()));
         else // use LineageDisplayColumn
             ret.setFk(LineageForeignKey.createWithDisplayColumn(table.getUserSchema(), table, inputs, table.getContainerFilter()));
         ret.setCalculated(true);

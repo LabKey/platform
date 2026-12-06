@@ -28,6 +28,7 @@ import org.labkey.api.cache.Cache;
 import org.labkey.api.cache.CacheLoader;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
+import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.CaseInsensitiveMapWrapper;
 import org.labkey.api.collections.IntHashMap;
 import org.labkey.api.data.BatchSize;
@@ -55,6 +56,7 @@ import org.labkey.api.data.ParameterMapStatement;
 import org.labkey.api.data.RemapCache;
 import org.labkey.api.data.RuntimeSQLException;
 import org.labkey.api.data.SQLFragment;
+import org.labkey.api.data.SchemaNameCache;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.Sort;
 import org.labkey.api.data.SqlExecutor;
@@ -80,6 +82,7 @@ import org.labkey.api.exp.property.Lookup;
 import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.exp.property.SystemProperty;
 import org.labkey.api.exp.property.ValidatorContext;
+import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.query.BatchValidationException;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.PropertyValidationError;
@@ -116,6 +119,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -158,8 +162,9 @@ public class OntologyManager
                 if (null == proj)
                     proj = c;
                 _log.debug("Loading a property descriptor for key {} using project {}", key, proj);
-                String sql = " SELECT * FROM " + getTinfoPropertyDescriptor() + " WHERE PropertyURI = ? AND Project IN (?,?)";
-                List<PropertyDescriptor> pdArray = new SqlSelector(getExpSchema(), sql, propertyURI, proj, ContainerManager.getSharedContainer().getId()).getArrayList(PropertyDescriptor.class);
+                SQLFragment sql = SQLFragment.unsafe(" SELECT * FROM ").append(getTinfoPropertyDescriptor())
+                    .unsafeAppend(" WHERE PropertyURI = ? AND Project IN (?,?)", propertyURI, proj, ContainerManager.getSharedContainer().getId());
+                List<PropertyDescriptor> pdArray = new SqlSelector(getExpSchema(), sql).getArrayList(PropertyDescriptor.class);
                 if (!pdArray.isEmpty())
                 {
                     PropertyDescriptor pd = pdArray.get(0);
@@ -207,10 +212,11 @@ public class OntologyManager
         if (null == proj)
             proj = c;
 
-        String sql = " SELECT * FROM " + getTinfoDomainDescriptor() + " WHERE " + (isName ? "Name" : "DomainURI") + " = ? AND Project IN (?,?) ";
-        List<DomainDescriptor> ddList = new SqlSelector(getExpSchema(), sql, uriOrName,
+        SQLFragment sql = SQLFragment.unsafe(" SELECT * FROM ").append(getTinfoDomainDescriptor()).unsafeAppend(" WHERE ")
+            .unsafeAppend(isName ? "Name" : "DomainURI").unsafeAppend(" = ? AND Project IN (?,?) ", uriOrName,
                 proj,
-                ContainerManager.getSharedContainer().getId()).getArrayList(DomainDescriptor.class);
+                ContainerManager.getSharedContainer().getId());
+        List<DomainDescriptor> ddList = new SqlSelector(getExpSchema(), sql).getArrayList(DomainDescriptor.class);
 
         if (ddList.size() > 1)
         {
@@ -234,10 +240,10 @@ public class OntologyManager
             Container c = ContainerManager.getForId(key.projectId());
             if (null == c)
                 return Collections.emptyList();
-            SQLFragment sql = new SQLFragment("SELECT PropertyURI, Required " +
-                "FROM " + getTinfoPropertyDescriptor() + " PD\n" +
-                "   INNER JOIN " + getTinfoPropertyDomain() + " PDM ON (PD.PropertyId = PDM.PropertyId)\n" +
-                "   INNER JOIN " + getTinfoDomainDescriptor() + " DD ON (DD.DomainId = PDM.DomainId)\n" +
+            SQLFragment sql = SQLFragment.unsafe("SELECT PropertyURI, Required " +
+                "FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" PD\n" +
+                "   INNER JOIN ").append(getTinfoPropertyDomain()).unsafeAppend(" PDM ON (PD.PropertyId = PDM.PropertyId)\n" +
+                "   INNER JOIN ").append(getTinfoDomainDescriptor()).unsafeAppend(" DD ON (DD.DomainId = PDM.DomainId)\n" +
                 "WHERE DD.DomainURI = ? AND DD.Project IN (?, ?) ORDER BY PDM.SortOrder, PD.PropertyId");
 
             sql.addAll(
@@ -253,10 +259,10 @@ public class OntologyManager
         }
     });
     private static final Cache<Container, Map<String, DomainDescriptor>> DOMAIN_DESCRIPTORS_BY_CONTAINER_CACHE = DatabaseCache.get(Container.class, getExpSchema().getScope(), 2000, "Domain descriptors by container", (c, argument) -> {
-        String sql = "SELECT * FROM " + getTinfoDomainDescriptor() + " WHERE Container = ?";
+        SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ").append(getTinfoDomainDescriptor()).unsafeAppend(" WHERE Container = ?", c);
 
         Map<String, DomainDescriptor> dds = new LinkedHashMap<>();
-        for (DomainDescriptor dd : new SqlSelector(getExpSchema(), sql, c).getArrayList(DomainDescriptor.class))
+        for (DomainDescriptor dd : new SqlSelector(getExpSchema(), sql).getArrayList(DomainDescriptor.class))
         {
             dds.putIfAbsent(dd.getDomainURI(), dd);
         }
@@ -311,12 +317,27 @@ public class OntologyManager
                                           @Nullable RowCallback rowCallback)
             throws SQLException, BatchValidationException
     {
+        insertTabDelimited(c, user, ownerObjectId, helper, domain, rows, ensureObjects, new ValidatorContext(c, user), rowCallback);
+    }
+
+    /** @param validatorContext shared with the caller's own validation pass so lookup and pattern caches are reused */
+    public static void insertTabDelimited(Container c,
+                                          User user,
+                                          @Nullable Long ownerObjectId,
+                                          ImportHelper helper,
+                                          Domain domain,
+                                          DataIterator rows,
+                                          boolean ensureObjects,
+                                          ValidatorContext validatorContext,
+                                          @Nullable RowCallback rowCallback)
+            throws SQLException, BatchValidationException
+    {
         List<PropertyDescriptor> properties = new ArrayList<>(domain.getProperties().size());
         for (DomainProperty prop : domain.getProperties())
         {
             properties.add(prop.getPropertyDescriptor());
         }
-        insertTabDelimited(c, user, ownerObjectId, helper, properties, rows, ensureObjects, rowCallback);
+        insertTabDelimited(c, user, ownerObjectId, helper, properties, rows, ensureObjects, validatorContext, rowCallback);
     }
 
     public interface RowCallback
@@ -370,6 +391,20 @@ public class OntologyManager
                                           @Nullable RowCallback rowCallback)
             throws SQLException, BatchValidationException
     {
+        insertTabDelimited(c, user, ownerObjectId, helper, descriptors, rawRows, ensureObjects, new ValidatorContext(c, user), rowCallback);
+    }
+
+    private static void insertTabDelimited(Container c,
+                                           User user,
+                                           @Nullable Long ownerObjectId,
+                                           ImportHelper helper,
+                                           List<PropertyDescriptor> descriptors,
+                                           DataIterator rawRows,
+                                           boolean ensureObjects,
+                                           ValidatorContext validatorCache,
+                                           @Nullable RowCallback rowCallback)
+            throws SQLException, BatchValidationException
+    {
         MapDataIterator rows = DataIteratorUtil.wrapMap(rawRows, false);
 
         rowCallback = rowCallback == null ? NO_OP_ROW_CALLBACK : rowCallback;
@@ -386,8 +421,6 @@ public class OntologyManager
 
         // Make sure we have enough rows to handle the overflow of the current row so we don't have to resize the list
         List<PropertyRow> propsToInsert = new ArrayList<>(maxPropsInBatch + descriptors.size());
-
-        ValidatorContext validatorCache = new ValidatorContext(c, user);
 
         try
         {
@@ -540,7 +573,23 @@ public class OntologyManager
                                           RowCallback rowCallback)
             throws SQLException, BatchValidationException
     {
-        saveTabDelimited(tableInsert, c, user, helper, rows, logger, true, autoFillDefaultColumns, rowCallback);
+        insertTabDelimited(tableInsert, c, user, helper, rows, autoFillDefaultColumns, new ValidatorContext(c, user), logger, rowCallback);
+    }
+
+    /** @param validatorContext shared with the caller's own validation pass so lookup and pattern caches are reused */
+    @Deprecated // switch to StandardDataIteratorBuilder and TableInsertDataIteratorBuilder
+    public static void insertTabDelimited(TableInfo tableInsert,
+                                          Container c,
+                                          User user,
+                                          UpdateableTableImportHelper helper,
+                                          DataIterator rows,
+                                          boolean autoFillDefaultColumns,
+                                          ValidatorContext validatorContext,
+                                          Logger logger,
+                                          RowCallback rowCallback)
+            throws SQLException, BatchValidationException
+    {
+        saveTabDelimited(tableInsert, c, user, helper, rows, logger, true, autoFillDefaultColumns, validatorContext, rowCallback);
     }
 
     @Deprecated // switch to StandardDataIteratorBuilder and TableInsertDataIteratorBuilder
@@ -553,7 +602,7 @@ public class OntologyManager
                                           Logger logger)
             throws SQLException, BatchValidationException
     {
-        saveTabDelimited(tableInsert, c, user, helper, rows, logger, false, autoFillDefaultColumns, NO_OP_ROW_CALLBACK);
+        saveTabDelimited(tableInsert, c, user, helper, rows, logger, false, autoFillDefaultColumns, new ValidatorContext(c, user), NO_OP_ROW_CALLBACK);
     }
 
     private static void saveTabDelimited(TableInfo table,
@@ -564,6 +613,7 @@ public class OntologyManager
                                          Logger logger,
                                          boolean insert,
                                          boolean autoFillDefaultColumns,
+                                         ValidatorContext validatorCache,
                                          @Nullable RowCallback rowCallback)
             throws SQLException, BatchValidationException
     {
@@ -581,8 +631,6 @@ public class OntologyManager
 
         Domain d = table.getDomain();
         List<? extends DomainProperty> properties = null == d ? Collections.emptyList() : d.getProperties();
-
-        ValidatorContext validatorCache = new ValidatorContext(c, user);
 
         Connection conn = null;
         ParameterMapStatement parameterMap = null;
@@ -1083,7 +1131,7 @@ public class OntologyManager
 
             for (String uri : uris)
             {
-                SQLFragment sql = getSqlDialect().execute(getExpSchema(), "deleteObject", new SQLFragment("?, ?", c.getId(), uri));
+                SQLFragment sql = getSqlDialect().execute(getExpSchema(), "deleteObject", SQLFragment.unsafe("?, ?", c.getId(), uri));
                 executor.execute(sql);
             }
         }
@@ -1096,7 +1144,7 @@ public class OntologyManager
 
     public static int deleteOntologyObjects(DbSchema schema, SQLFragment objectUriSql, @Nullable Container c)
     {
-        SQLFragment objectIdSQL = new SQLFragment("SELECT ObjectId FROM ")
+        SQLFragment objectIdSQL = SQLFragment.unsafe("SELECT ObjectId FROM ")
             .append(getTinfoObject()).unsafeAppend("\n")
             .unsafeAppend(" WHERE ");
         if (c != null)
@@ -1126,18 +1174,18 @@ public class OntologyManager
         // One statement: a CTE referenced twice is materialized, so the caller's SQL (possibly an expensive union) runs
         // once, and the FK from ObjectProperty is checked only after both deletes. The column alias matches by position.
         SQLFragment deleteSql = new SQLFragment();
-        String ids = deleteSql.addCommonTableExpression(dialect, "ids", "ids",
-                new SQLFragment("SELECT ObjectId FROM (").append(objectIdSql).append(") x (ObjectId)"));
-        deleteSql.addCommonTableExpression(dialect, "deletedProps", "deletedProps",
-                new SQLFragment("DELETE FROM ").append(getTinfoObjectProperty()).append(" WHERE ObjectId IN (SELECT ObjectId FROM ").append(ids).append(")"));
-        String deleted = deleteSql.addCommonTableExpression(dialect, "deleted", "deleted",
-                new SQLFragment("DELETE FROM ").append(getTinfoObject()).append(" WHERE ObjectId IN (SELECT ObjectId FROM ").append(ids).append(") RETURNING ObjectURI, Container"));
+        SQLFragment ids = deleteSql.addCommonTableExpressionRef(dialect, "ids", "ids",
+                SQLFragment.unsafe("SELECT ObjectId FROM (").append(objectIdSql).unsafeAppend(") x (ObjectId)"));
+        deleteSql.addCommonTableExpressionRef(dialect, "deletedProps", "deletedProps",
+                SQLFragment.unsafe("DELETE FROM ").append(getTinfoObjectProperty()).unsafeAppend(" WHERE ObjectId IN (SELECT ObjectId FROM ").append(ids).unsafeAppend(")"));
+        SQLFragment deleted = deleteSql.addCommonTableExpressionRef(dialect, "deleted", "deleted",
+                SQLFragment.unsafe("DELETE FROM ").append(getTinfoObject()).unsafeAppend(" WHERE ObjectId IN (SELECT ObjectId FROM ").append(ids).unsafeAppend(") RETURNING ObjectURI, Container"));
         // Keys come from the DELETE itself so they match exactly what was removed. Counting first means a delete past
         // the limit never aggregates its URIs, which could otherwise reach millions.
-        String counted = deleteSql.addCommonTableExpression(dialect, "counted", "counted",
-                new SQLFragment("SELECT ObjectURI, Container, COUNT(*) OVER () AS TotalCount FROM ").append(deleted));
-        deleteSql.append("SELECT Container, COUNT(*) AS DeletedCount, array_agg(CAST(ObjectURI AS VARCHAR)) FILTER (WHERE TotalCount <= ?) AS URIs").add(MAX_TARGETED_CACHE_REMOVALS)
-                .append("\nFROM ").append(counted).append(" GROUP BY Container");
+        SQLFragment counted = deleteSql.addCommonTableExpressionRef(dialect, "counted", "counted",
+                SQLFragment.unsafe("SELECT ObjectURI, Container, COUNT(*) OVER () AS TotalCount FROM ").append(deleted));
+        deleteSql.unsafeAppend("SELECT Container, COUNT(*) AS DeletedCount, array_agg(CAST(ObjectURI AS VARCHAR)) FILTER (WHERE TotalCount <= ?) AS URIs").add(MAX_TARGETED_CACHE_REMOVALS)
+                .unsafeAppend("\nFROM ").append(counted).unsafeAppend(" GROUP BY Container");
 
         int deletedCount = new SqlExecutor(getExpSchema()).executeWithResults(deleteSql, (rs, _) -> {
             int total = 0;
@@ -1203,7 +1251,7 @@ public class OntologyManager
         if (deleteOwnedObjects)
         {
             // NOTE: owned objects should never be in a different container than the owner, that would be a problem
-            SQLFragment sqlDeleteOwnedProperties = new SQLFragment("DELETE FROM ")
+            SQLFragment sqlDeleteOwnedProperties = SQLFragment.unsafe("DELETE FROM ")
                 .append(getTinfoObjectProperty())
                 .unsafeAppend(" WHERE ObjectId IN (SELECT ObjectId FROM ")
                 .append(getTinfoObject())
@@ -1214,7 +1262,7 @@ public class OntologyManager
 
             new SqlExecutor(getExpSchema()).execute(sqlDeleteOwnedProperties);
 
-            SQLFragment sqlDeleteOwnedObjects = new SQLFragment("DELETE FROM ")
+            SQLFragment sqlDeleteOwnedObjects = SQLFragment.unsafe("DELETE FROM ")
                 .append(getTinfoObject())
                 .unsafeAppend(" WHERE Container = ? AND OwnerObjectId ")
                 .add(c)
@@ -1230,7 +1278,7 @@ public class OntologyManager
 
         if (deleteObjects)
         {
-            SQLFragment sqlDeleteObjects = new SQLFragment("DELETE FROM ")
+            SQLFragment sqlDeleteObjects = SQLFragment.unsafe("DELETE FROM ")
                 .append(getTinfoObject())
                 .unsafeAppend(" WHERE Container = ? AND ObjectId ")
                 .add(c)
@@ -1282,14 +1330,14 @@ public class OntologyManager
             // delete based on existing entries in ObjectProperties before we delete the objectProperties
             // which we need to do before we delete the objects.
             // TODO: Doesn't handle the case when PropertyDescriptors are shared across domains
-            String selectObjectsToDelete = "SELECT DISTINCT O.ObjectId " +
-                    " FROM " + getTinfoObject() + " O " +
-                    " INNER JOIN " + getTinfoObjectProperty() + " OP ON(O.ObjectId = OP.ObjectId) " +
-                    " INNER JOIN " + getTinfoPropertyDomain() + " PDM ON (OP.PropertyId = PDM.PropertyId) " +
-                    " INNER JOIN " + getTinfoDomainDescriptor() + " DD ON (PDM.DomainId = DD.DomainId) " +
-                    " INNER JOIN " + getTinfoPropertyDescriptor() + " PD ON (PD.PropertyId = PDM.PropertyId) " +
-                    " WHERE DD.DomainId = " + dd.getDomainId() +
-                    " AND PD.Container = DD.Container";
+            SQLFragment selectObjectsToDelete = SQLFragment.unsafe("SELECT DISTINCT O.ObjectId " +
+                    " FROM ").append(getTinfoObject()).unsafeAppend(" O " +
+                    " INNER JOIN ").append(getTinfoObjectProperty()).unsafeAppend(" OP ON(O.ObjectId = OP.ObjectId) " +
+                    " INNER JOIN ").append(getTinfoPropertyDomain()).unsafeAppend(" PDM ON (OP.PropertyId = PDM.PropertyId) " +
+                    " INNER JOIN ").append(getTinfoDomainDescriptor()).unsafeAppend(" DD ON (PDM.DomainId = DD.DomainId) " +
+                    " INNER JOIN ").append(getTinfoPropertyDescriptor()).unsafeAppend(" PD ON (PD.PropertyId = PDM.PropertyId) " +
+                    " WHERE DD.DomainId = ").appendValue(dd.getDomainId()).unsafeAppend(
+                    " AND PD.Container = DD.Container");
             Long[] objIdsToDelete = new SqlSelector(getExpSchema(), selectObjectsToDelete).getArray(Long.class);
 
             SqlDialect dialect = getExpSchema().getSqlDialect();
@@ -1300,42 +1348,50 @@ public class OntologyManager
             {
                 //also need list of owner objects whose subobjects are going to be deleted
                 // Seems cheaper but less correct to delete the subobjects then cleanup any owner objects with no children
-                SQLFragment selectOwnerObjects = new SQLFragment("SELECT O.ObjectId FROM " + getTinfoObject() + " O " +
+                SQLFragment selectOwnerObjects = SQLFragment.unsafe("SELECT O.ObjectId FROM ").append(getTinfoObject()).unsafeAppend(" O " +
                         " WHERE ObjectId IN " +
-                        " (SELECT DISTINCT SUBO.OwnerObjectId FROM " + getTinfoObject() + " SUBO " +
+                        " (SELECT DISTINCT SUBO.OwnerObjectId FROM ").append(getTinfoObject()).unsafeAppend(" SUBO " +
                         " WHERE SUBO.ObjectId")
                         .appendInClause(objIdsToDeleteList, dialect)
-                        .append(" )");
+                        .unsafeAppend(" )");
 
                 ownerObjIds = new SqlSelector(getExpSchema(), selectOwnerObjects).getArray(Long.class);
             }
 
-            String deleteTypePropsSql = "DELETE FROM " + getTinfoObjectProperty() +
+            SQLFragment deleteTypePropsSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoObjectProperty()).unsafeAppend(
                     " WHERE PropertyId IN " +
-                    " (SELECT PDM.PropertyId FROM " + getTinfoPropertyDomain() + " PDM " +
-                    " INNER JOIN " + getTinfoPropertyDescriptor() + " PD ON (PDM.PropertyId = PD.PropertyId) " +
-                    " INNER JOIN " + getTinfoDomainDescriptor() + " DD ON (PDM.DomainId = DD.DomainId) " +
-                    " WHERE DD.DomainId = " + dd.getDomainId() +
+                    " (SELECT PDM.PropertyId FROM ").append(getTinfoPropertyDomain()).unsafeAppend(" PDM " +
+                    " INNER JOIN ").append(getTinfoPropertyDescriptor()).unsafeAppend(" PD ON (PDM.PropertyId = PD.PropertyId) " +
+                    " INNER JOIN ").append(getTinfoDomainDescriptor()).unsafeAppend(" DD ON (PDM.DomainId = DD.DomainId) " +
+                    " WHERE DD.DomainId = ").appendValue(dd.getDomainId()).unsafeAppend(
                     " AND PD.Container = DD.Container " +
-                    " ) ";
+                    " ) ");
             new SqlExecutor(getExpSchema()).execute(deleteTypePropsSql);
 
             if (objIdsToDelete.length > 0)
             {
                 // now cleanup the object table entries from the list we made, but make sure they don't have
                 // other properties attached to them
-                SQLFragment deleteObjSql = new SQLFragment("DELETE FROM " + getTinfoObject() + " WHERE ObjectId")
+                SQLFragment deleteObjSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoObject()).unsafeAppend(" WHERE ObjectId")
                         .appendInClause(objIdsToDeleteList, dialect)
-                        .append(" AND NOT EXISTS (SELECT * FROM " + getTinfoObjectProperty() + " OP " +
-                        " WHERE  OP.ObjectId = " + getTinfoObject() + ".ObjectId)");
+                        .unsafeAppend(" AND NOT EXISTS (SELECT * FROM ")
+                                .append(getTinfoObjectProperty().getSQLName())
+                                .unsafeAppend(" OP "
+                                    + " WHERE  OP.ObjectId = ")
+                                .append(getTinfoObject().getSQLName())
+                                .unsafeAppend(".ObjectId)");
                 new SqlExecutor(getExpSchema()).execute(deleteObjSql);
 
                 if (ownerObjIds.length > 0)
                 {
-                    SQLFragment deleteOwnerSql = new SQLFragment("DELETE FROM " + getTinfoObject() + " WHERE ObjectId")
+                    SQLFragment deleteOwnerSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoObject()).unsafeAppend(" WHERE ObjectId")
                             .appendInClause(Arrays.asList(ownerObjIds), dialect)
-                            .append(" AND NOT EXISTS (SELECT * FROM " + getTinfoObject() + " SUBO " +
-                            " WHERE SUBO.OwnerObjectId = " + getTinfoObject() + ".ObjectId)");
+                            .unsafeAppend(" AND NOT EXISTS (SELECT * FROM ")
+                                    .append(getTinfoObject().getSQLName())
+                                    .unsafeAppend(" SUBO "
+                                        + " WHERE SUBO.OwnerObjectId = ")
+                                    .append(getTinfoObject().getSQLName())
+                                    .unsafeAppend(".ObjectId)");
                     new SqlExecutor(getExpSchema()).execute(deleteOwnerSql);
                 }
             }
@@ -1366,18 +1422,18 @@ public class OntologyManager
         }
         try (Transaction transaction = getExpSchema().getScope().ensureTransaction())
         {
-            String selectPDsToDelete = "SELECT DISTINCT PDM.PropertyId " +
-                    " FROM " + getTinfoPropertyDomain() + " PDM " +
-                    " INNER JOIN " + getTinfoDomainDescriptor() + " DD ON (PDM.DomainId = DD.DomainId) " +
-                    " WHERE DD.DomainId = ? ";
+            SQLFragment selectPDsToDelete = SQLFragment.unsafe("SELECT DISTINCT PDM.PropertyId " +
+                    " FROM ").append(getTinfoPropertyDomain()).unsafeAppend(" PDM " +
+                    " INNER JOIN ").append(getTinfoDomainDescriptor()).unsafeAppend(" DD ON (PDM.DomainId = DD.DomainId) " +
+                    " WHERE DD.DomainId = ? ", dd.getDomainId());
 
-            Integer[] pdIdsToDelete = new SqlSelector(getExpSchema(), selectPDsToDelete, dd.getDomainId()).getArray(Integer.class);
+            Integer[] pdIdsToDelete = new SqlSelector(getExpSchema(), selectPDsToDelete).getArray(Integer.class);
 
-            String deletePDMs = "DELETE FROM " + getTinfoPropertyDomain() +
+            SQLFragment deletePDMs = SQLFragment.unsafe("DELETE FROM ").append(getTinfoPropertyDomain()).unsafeAppend(
                     " WHERE DomainId =  " +
-                    " (SELECT DD.DomainId FROM " + getTinfoDomainDescriptor() + " DD " +
-                    " WHERE DD.DomainId = ? )";
-            new SqlExecutor(getExpSchema()).execute(deletePDMs, dd.getDomainId());
+                    " (SELECT DD.DomainId FROM ").append(getTinfoDomainDescriptor()).unsafeAppend(" DD " +
+                    " WHERE DD.DomainId = ? )", dd.getDomainId());
+            new SqlExecutor(getExpSchema()).execute(deletePDMs);
 
             if (pdIdsToDelete.length > 0)
             {
@@ -1386,27 +1442,199 @@ public class OntologyManager
                     PropertyService.get().deleteValidatorsAndFormats(container, id);
                 }
 
-                SQLFragment deletePDs = new SQLFragment("DELETE FROM " + getTinfoPropertyDescriptor() + " WHERE PropertyId")
+                SQLFragment deletePDs = SQLFragment.unsafe("DELETE FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" WHERE PropertyId")
                         .appendInClause(Arrays.asList(pdIdsToDelete), getExpSchema().getSqlDialect())
-                        .append(" AND Container = ? ").add(dd.getContainer().getId())
-                        .append("AND NOT EXISTS (SELECT * FROM " + getTinfoObjectProperty() + " OP " +
-                        "WHERE OP.PropertyId = " + getTinfoPropertyDescriptor() + ".PropertyId) " +
-                        "AND NOT EXISTS (SELECT * FROM " + getTinfoPropertyDomain() + " PDM " +
-                        "WHERE PDM.PropertyId = " + getTinfoPropertyDescriptor() + ".PropertyId)");
+                        .unsafeAppend(" AND Container = ? ").add(dd.getContainer().getId())
+                        .unsafeAppend("AND NOT EXISTS (SELECT * FROM ")
+                                .append(getTinfoObjectProperty().getSQLName())
+                                .unsafeAppend(" OP "
+                                    + "WHERE OP.PropertyId = ")
+                                .append(getTinfoPropertyDescriptor().getSQLName())
+                                .unsafeAppend(".PropertyId) "
+                                    + "AND NOT EXISTS (SELECT * FROM ")
+                                .append(getTinfoPropertyDomain().getSQLName())
+                                .unsafeAppend(" PDM "
+                                    + "WHERE PDM.PropertyId = ")
+                                .append(getTinfoPropertyDescriptor().getSQLName())
+                                .unsafeAppend(".PropertyId)");
 
                 new SqlExecutor(getExpSchema()).execute(deletePDs);
             }
 
-            String deleteDD = "DELETE FROM " + getTinfoDomainDescriptor() +
-                    " WHERE DomainId = ? " +
-                    "AND NOT EXISTS (SELECT * FROM " + getTinfoPropertyDomain() + " PDM " +
-                    "WHERE PDM.DomainId = " + getTinfoDomainDescriptor() + ".DomainId)";
+            SQLFragment deleteDD = SQLFragment.unsafe("DELETE FROM ").append(getTinfoDomainDescriptor()).unsafeAppend(
+                    " WHERE DomainId = ? ", dd.getDomainId()).unsafeAppend(
+                    "AND NOT EXISTS (SELECT * FROM ").append(getTinfoPropertyDomain()).unsafeAppend(" PDM " +
+                    "WHERE PDM.DomainId = ").append(getTinfoDomainDescriptor()).unsafeAppend(".DomainId)");
 
-            new SqlExecutor(getExpSchema()).execute(deleteDD, dd.getDomainId());
+            new SqlExecutor(getExpSchema()).execute(deleteDD);
             clearCaches();
 
             transaction.commit();
         }
+    }
+
+    /** Deletes domains whose storage schema no loaded module claims and the database no longer has. GH Issue 1612. */
+    public static int deleteDomainsWithMissingStorage()
+    {
+        Map<String, String> existingSchemas = SchemaNameCache.get().getSchemaNameMap(getExpSchema().getScope());
+        Set<String> claimedSchemas = ModuleLoader.getInstance().getModules().stream()
+            .flatMap(module -> module.getSchemaNames().stream())
+            .collect(Collectors.toCollection(CaseInsensitiveHashSet::new));
+
+        SQLFragment sql = new SQLFragment()
+            .unsafeAppend("SELECT DISTINCT StorageSchemaName FROM ").append(getTinfoDomainDescriptor())
+            .unsafeAppend(" WHERE StorageSchemaName IS NOT NULL");
+        List<String> storageSchemas = new SqlSelector(getExpSchema(), sql).getArrayList(String.class);
+
+        return deleteDomainsInStorageSchemas(findMissingSchemas(storageSchemas, existingSchemas, claimedSchemas));
+    }
+
+    private static List<String> findMissingSchemas(Collection<String> storageSchemas, Map<String, String> existingSchemas, Set<String> claimedSchemas)
+    {
+        return storageSchemas.stream()
+            .filter(name -> !existingSchemas.containsKey(name) && !claimedSchemas.contains(name))
+            .toList();
+    }
+
+    /**
+     * Deletes every domain stored in these schemas, plus the property descriptors, validators, conditional formats, and
+     * default values no other domain uses. Bypasses DomainKind, whose module may be gone, and leaves storage tables alone.
+     * @return the number of domains deleted
+     */
+    public static int deleteDomainsInStorageSchemas(@NotNull Collection<String> schemaNames)
+    {
+        if (schemaNames.isEmpty())
+            return 0;
+
+        DbSchema schema = getExpSchema();
+        SqlDialect dialect = schema.getSqlDialect();
+        SqlExecutor executor = new SqlExecutor(schema);
+
+        try (Transaction transaction = schema.getScope().ensureTransaction())
+        {
+            List<String> lowerSchemaNames = schemaNames.stream().map(name -> name.toLowerCase(Locale.ROOT)).toList();
+            Set<Integer> domainIds = new SqlSelector(schema, new SQLFragment()
+                .unsafeAppend("SELECT DomainId FROM ").append(getTinfoDomainDescriptor())
+                .unsafeAppend(" WHERE ").appendInClause("LOWER(StorageSchemaName)", lowerSchemaNames, dialect))
+                .fillSet(Integer.class, new HashSet<>());
+
+            if (domainIds.isEmpty())
+                return 0;
+
+            Set<Integer> propertyIds = new SqlSelector(schema, new SQLFragment()
+                .unsafeAppend("SELECT DISTINCT pdm.PropertyId FROM ").append(getTinfoPropertyDomain(), "pdm")
+                .unsafeAppend(" WHERE ").appendInClause("pdm.DomainId", domainIds, dialect)
+                .unsafeAppend(" AND NOT EXISTS (SELECT 1 FROM ").append(getTinfoPropertyDomain(), "other")
+                .unsafeAppend(" WHERE other.PropertyId = pdm.PropertyId AND ").appendNotInClause("other.DomainId", domainIds, dialect)
+                .unsafeAppend(")"))
+                .fillSet(Integer.class, new HashSet<>());
+
+            Set<Integer> allPropertyIds = new SqlSelector(schema, new SQLFragment()
+                .unsafeAppend("SELECT DISTINCT PropertyId FROM ").append(getTinfoPropertyDomain())
+                .unsafeAppend(" WHERE ").appendInClause("DomainId", domainIds, dialect))
+                .fillSet(Integer.class, new HashSet<>());
+
+            deleteDefaultValues(propertyIds, allPropertyIds);
+
+            executor.execute(new SQLFragment()
+                .unsafeAppend("DELETE FROM ").append(getTinfoPropertyDomain())
+                .unsafeAppend(" WHERE ").appendInClause("DomainId", domainIds, dialect));
+
+            // Values other than defaults mean something outside these domains still uses the property
+            List<Integer> keptIds = new SqlSelector(schema, new SQLFragment()
+                .unsafeAppend("SELECT DISTINCT PropertyId FROM ").append(getTinfoObjectProperty())
+                .unsafeAppend(" WHERE ").appendInClause("PropertyId", propertyIds, dialect))
+                .getArrayList(Integer.class);
+            if (!keptIds.isEmpty())
+            {
+                propertyIds.removeAll(keptIds);
+                List<String> examples = keptIds.stream().limit(10).map(OntologyManager::getPropertyDescriptor).filter(Objects::nonNull).map(PropertyDescriptor::getPropertyURI).toList();
+                _log.warn("Kept {} property descriptors that still have values but no longer belong to a domain, e.g., {}", keptIds.size(), examples);
+            }
+
+            for (TableInfo table : List.of(schema.getTable("PropertyValidator"), schema.getTable("ConditionalFormat"), getTinfoPropertyDescriptor()))
+            {
+                executor.execute(new SQLFragment()
+                    .unsafeAppend("DELETE FROM ").append(table)
+                    .unsafeAppend(" WHERE ").appendInClause("PropertyId", propertyIds, dialect));
+            }
+
+            // exp.List references its domain without cascading; these rows went with the dropped list schema
+            executor.execute(new SQLFragment()
+                .unsafeAppend("DELETE FROM ").append(schema.getTable("List"))
+                .unsafeAppend(" WHERE ").appendInClause("DomainId", domainIds, dialect));
+
+            executor.execute(new SQLFragment()
+                .unsafeAppend("DELETE FROM ").append(getTinfoDomainDescriptor())
+                .unsafeAppend(" WHERE ").appendInClause("DomainId", domainIds, dialect));
+
+            clearCaches();
+            transaction.commit();
+
+            _log.info("Deleted {} domains and {} property descriptors stored in schemas {}", domainIds.size(), propertyIds.size(), schemaNames);
+            return domainIds.size();
+        }
+    }
+
+    /**
+     * Forms remember default values per folder and user; they're the only values expected on a deleted domain's properties.
+     * An object holding an exclusive property belongs to a deleted domain, so its values for that domain's shared
+     * properties go too. Values for properties outside the deleted domains stay, and keep their object alive.
+     */
+    private static void deleteDefaultValues(Collection<Integer> exclusivePropertyIds, Collection<Integer> allPropertyIds)
+    {
+        if (exclusivePropertyIds.isEmpty())
+            return;
+
+        DbSchema schema = getExpSchema();
+        SqlDialect dialect = schema.getSqlDialect();
+
+        List<Long> objectIds = new SqlSelector(schema, appendDefaultValueUriFilter(new SQLFragment()
+            .unsafeAppend("SELECT DISTINCT o.ObjectId FROM ").append(getTinfoObject(), "o")
+            .unsafeAppend(" INNER JOIN ").append(getTinfoObjectProperty(), "op").unsafeAppend(" ON op.ObjectId = o.ObjectId")
+            .unsafeAppend(" WHERE ").appendInClause("op.PropertyId", exclusivePropertyIds, dialect)))
+            .getArrayList(Long.class);
+
+        if (objectIds.isEmpty())
+            return;
+
+        List<Long> ownerIds = new SqlSelector(schema, appendDefaultValueUriFilter(new SQLFragment()
+            .unsafeAppend("SELECT DISTINCT o.ObjectId FROM ").append(getTinfoObject(), "o")
+            .unsafeAppend(" INNER JOIN ").append(getTinfoObject(), "child").unsafeAppend(" ON child.OwnerObjectId = o.ObjectId")
+            .unsafeAppend(" WHERE ").appendInClause("child.ObjectId", objectIds, dialect)))
+            .getArrayList(Long.class);
+
+        new SqlExecutor(schema).execute(new SQLFragment()
+            .unsafeAppend("DELETE FROM ").append(getTinfoObjectProperty())
+            .unsafeAppend(" WHERE ").appendInClause("ObjectId", objectIds, dialect)
+            .unsafeAppend(" AND ").appendInClause("PropertyId", allPropertyIds, dialect));
+
+        // Owners last, once their children are gone
+        deleteEmptyObjects(objectIds);
+        deleteEmptyObjects(ownerIds);
+    }
+
+    private static SQLFragment appendDefaultValueUriFilter(SQLFragment sql)
+    {
+        // Prefixes may be followed by a domain kind qualifier, and "UserDefaultValue" also matches its parent objects
+        return sql.unsafeAppend(" AND (o.ObjectURI LIKE ? OR o.ObjectURI LIKE ?)")
+            .add("%:" + DefaultValueService.DOMAIN_DEFAULT_VALUE_LSID_PREFIX + "%")
+            .add("%:" + DefaultValueService.USER_DEFAULT_VALUE_LSID_PREFIX + "%");
+    }
+
+    private static void deleteEmptyObjects(Collection<Long> objectIds)
+    {
+        if (objectIds.isEmpty())
+            return;
+
+        TableInfo object = getTinfoObject();
+        new SqlExecutor(getExpSchema()).execute(new SQLFragment()
+            .unsafeAppend("DELETE FROM ").append(object)
+            .unsafeAppend(" WHERE ").appendInClause("ObjectId", objectIds, getSqlDialect())
+            .unsafeAppend(" AND NOT EXISTS (SELECT 1 FROM ").append(getTinfoObjectProperty(), "op")
+            .unsafeAppend(" WHERE op.ObjectId = ").append(object).unsafeAppend(".ObjectId)")
+            .unsafeAppend(" AND NOT EXISTS (SELECT 1 FROM ").append(object, "child")
+            .unsafeAppend(" WHERE child.OwnerObjectId = ").append(object).unsafeAppend(".ObjectId)"));
     }
 
 
@@ -1426,33 +1654,33 @@ public class OntologyManager
             SqlExecutor executor = new SqlExecutor(getExpSchema());
 
             // Owned objects should be in same container, so this should work
-            String deleteObjPropSql = "DELETE FROM " + getTinfoObjectProperty() + " WHERE  ObjectId IN (SELECT ObjectId FROM " + getTinfoObject() + " WHERE Container = ?)";
-            int deleted = executor.execute(deleteObjPropSql, c);
-            String deleteObjSql = "DELETE FROM " + getTinfoObject() + " WHERE Container = ?";
+            SQLFragment deleteObjPropSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoObjectProperty()).unsafeAppend(" WHERE  ObjectId IN (SELECT ObjectId FROM ").append(getTinfoObject()).unsafeAppend(" WHERE Container = ?)", c);
+            int deleted = executor.execute(deleteObjPropSql);
+            SQLFragment deleteObjSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoObject()).unsafeAppend(" WHERE Container = ?", c);
             _log.debug("Deleting from exp.object in container {}", c);
-            deleted += executor.execute(deleteObjSql, c);
+            deleted += executor.execute(deleteObjSql);
 
             // delete property validator references on property descriptors
             PropertyService.get().deleteValidatorsAndFormats(c);
 
             // Drop tables directly and allow bulk delete calls below to clean up rows in exp.propertydescriptor,
             // exp.domaindescriptor, etc
-            String selectSQL = "SELECT * FROM " + getTinfoDomainDescriptor() + " WHERE Container = ?";
-            Collection<DomainDescriptor> dds = new SqlSelector(getExpSchema(), selectSQL, c).getCollection(DomainDescriptor.class);
+            SQLFragment selectSQL = SQLFragment.unsafe("SELECT * FROM ").append(getTinfoDomainDescriptor()).unsafeAppend(" WHERE Container = ?", c);
+            Collection<DomainDescriptor> dds = new SqlSelector(getExpSchema(), selectSQL).getCollection(DomainDescriptor.class);
             for (DomainDescriptor dd : dds)
             {
                 StorageProvisioner.get().drop(PropertyService.get().getDomain(dd.getDomainId()));
             }
 
-            String deletePropDomSqlPD = "DELETE FROM " + getTinfoPropertyDomain() + " WHERE PropertyId IN (SELECT PropertyId FROM " + getTinfoPropertyDescriptor() + " WHERE Container = ?)";
-            deleted += executor.execute(deletePropDomSqlPD, c);
-            String deletePropDomSqlDD = "DELETE FROM " + getTinfoPropertyDomain() + " WHERE DomainId IN (SELECT DomainId FROM " + getTinfoDomainDescriptor() + " WHERE Container = ?)";
-            deleted += executor.execute(deletePropDomSqlDD, c);
-            String deleteDomSql = "DELETE FROM " + getTinfoDomainDescriptor() + " WHERE Container = ?";
-            deleted += executor.execute(deleteDomSql, c);
+            SQLFragment deletePropDomSqlPD = SQLFragment.unsafe("DELETE FROM ").append(getTinfoPropertyDomain()).unsafeAppend(" WHERE PropertyId IN (SELECT PropertyId FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" WHERE Container = ?)", c);
+            deleted += executor.execute(deletePropDomSqlPD);
+            SQLFragment deletePropDomSqlDD = SQLFragment.unsafe("DELETE FROM ").append(getTinfoPropertyDomain()).unsafeAppend(" WHERE DomainId IN (SELECT DomainId FROM ").append(getTinfoDomainDescriptor()).unsafeAppend(" WHERE Container = ?)", c);
+            deleted += executor.execute(deletePropDomSqlDD);
+            SQLFragment deleteDomSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoDomainDescriptor()).unsafeAppend(" WHERE Container = ?", c);
+            deleted += executor.execute(deleteDomSql);
             // now delete the prop descriptors that are referenced in this container only
-            String deletePropSql = "DELETE FROM " + getTinfoPropertyDescriptor() + " WHERE Container = ?";
-            deleted += executor.execute(deletePropSql, c);
+            SQLFragment deletePropSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" WHERE Container = ?", c);
+            deleted += executor.execute(deletePropSql);
 
             // Earlier container-delete steps uncache what they delete, so the server-wide clear is only needed for rows deleted here
             if (deleted > 0)
@@ -1471,19 +1699,19 @@ public class OntologyManager
 
         // check to see if any Properties defined in this folder are used in other folders.
         // if so we will make a copy of all PDs and DDs to ensure no orphans
-        String sql = " SELECT O.ObjectURI, O.Container, PD.PropertyId, PD.PropertyURI  " +
-                " FROM " + getTinfoPropertyDescriptor() + " PD " +
-                " INNER JOIN " + getTinfoObjectProperty() + " OP ON PD.PropertyId = OP.PropertyId" +
-                " INNER JOIN " + getTinfoObject() + " O ON (O.ObjectId = OP.ObjectId) " +
+        SQLFragment sql = SQLFragment.unsafe(" SELECT O.ObjectURI, O.Container, PD.PropertyId, PD.PropertyURI  " +
+                " FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" PD " +
+                " INNER JOIN ").append(getTinfoObjectProperty()).unsafeAppend(" OP ON PD.PropertyId = OP.PropertyId" +
+                " INNER JOIN ").append(getTinfoObject()).unsafeAppend(" O ON (O.ObjectId = OP.ObjectId) " +
                 " WHERE PD.Container = ? " +
-                " AND O.Container <> PD.Container ";
+                " AND O.Container <> PD.Container ", c);
 
         final Map<String, ObjectProperty> mObjsUsingMyProps = new HashMap<>();
         final List<Integer> propIds = new ArrayList<>();
 
         if (_log.isDebugEnabled())
         {
-            try (ResultSet rs = new SqlSelector(getExpSchema(), sql, c).getResultSet())
+            try (ResultSet rs = new SqlSelector(getExpSchema(), sql).getResultSet())
             {
                 ResultSetUtil.logData(rs);
             }
@@ -1493,7 +1721,7 @@ public class OntologyManager
             }
         }
 
-        new SqlSelector(getExpSchema(), sql, c).forEach(rs -> {
+        new SqlSelector(getExpSchema(), sql).forEach(rs -> {
             String objURI = rs.getString(1);
             String objContainer = rs.getString(2);
             Integer propId = rs.getInt(3);
@@ -1522,15 +1750,15 @@ public class OntologyManager
         if (!mObjsUsingMyProps.isEmpty())
         {
             SqlDialect dialect = getExpSchema().getSqlDialect();
-            SQLFragment myPropsSql = new SQLFragment("SELECT PD.PropertyURI, DD.DomainURI " +
-                    " FROM " + getTinfoPropertyDescriptor() + " PD " +
-                    " LEFT JOIN (" + getTinfoPropertyDomain() + " PDM " +
-                    " INNER JOIN " + getTinfoPropertyDomain() + " PDM2 ON (PDM.DomainId = PDM2.DomainId) " +
-                    " INNER JOIN " + getTinfoDomainDescriptor() + " DD ON (DD.DomainId = PDM.DomainId)) " +
+            SQLFragment myPropsSql = SQLFragment.unsafe("SELECT PD.PropertyURI, DD.DomainURI " +
+                    " FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" PD " +
+                    " LEFT JOIN (").append(getTinfoPropertyDomain()).unsafeAppend(" PDM " +
+                    " INNER JOIN ").append(getTinfoPropertyDomain()).unsafeAppend(" PDM2 ON (PDM.DomainId = PDM2.DomainId) " +
+                    " INNER JOIN ").append(getTinfoDomainDescriptor()).unsafeAppend(" DD ON (DD.DomainId = PDM.DomainId)) " +
                     " ON (PD.PropertyId = PDM2.PropertyId) " +
                     " WHERE PDM.PropertyId")
                     .appendInClause(propIds, dialect)
-                    .append(" OR PD.PropertyId")
+                    .unsafeAppend(" OR PD.PropertyId")
                     .appendInClause(propIds, dialect);
 
             if (_log.isDebugEnabled())
@@ -1617,7 +1845,7 @@ public class OntologyManager
 
             if (_log.isDebugEnabled())
             {
-                try (ResultSet rs = new SqlSelector(getExpSchema(), "SELECT * FROM " + getTinfoPropertyDescriptor() + " WHERE Container='" + c.getId() + "'").getResultSet())
+                try (ResultSet rs = new SqlSelector(getExpSchema(), SQLFragment.unsafe("SELECT * FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" WHERE Container=").appendValue(c)).getResultSet())
                 {
                     ResultSetUtil.logData(rs, _log);
                 }
@@ -1625,30 +1853,32 @@ public class OntologyManager
 
             // update project of any descriptors in folder just moved
             TableInfo pdTable = getTinfoPropertyDescriptor();
-            String sql = "UPDATE " + pdTable + " SET Project = ? WHERE Container = ?";
+            SQLFragment pdUpdate = SQLFragment.unsafe("UPDATE ").append(pdTable).unsafeAppend(" SET Project = ? WHERE Container = ?", newProject, c);
 
             // TODO The IN clause is a temporary work around solution to avoid unique key violation error when moving study folders.
             // Issue 30477: exclude project level properties descriptors (such as Study) that already exist
-            sql += " AND PropertyUri NOT IN (SELECT PropertyUri FROM " + pdTable + " WHERE Project = ? AND PropertyUri IN (SELECT PropertyUri FROM " + pdTable + " WHERE Container = ?))";
+            pdUpdate.unsafeAppend(" AND PropertyUri NOT IN (SELECT PropertyUri FROM ").append(pdTable).unsafeAppend(" WHERE Project = ? AND PropertyUri IN (SELECT PropertyUri FROM ", newProject)
+                .append(pdTable).unsafeAppend(" WHERE Container = ?))", c);
 
-            new SqlExecutor(getExpSchema()).execute(sql, newProject, c, newProject, c);
+            new SqlExecutor(getExpSchema()).execute(pdUpdate);
 
             if (_log.isDebugEnabled())
             {
-                try (ResultSet rs = new SqlSelector(getExpSchema(), "SELECT * FROM " + getTinfoDomainDescriptor() + " WHERE Container='" + c.getId() + "'").getResultSet())
+                try (ResultSet rs = new SqlSelector(getExpSchema(), SQLFragment.unsafe("SELECT * FROM ").append(getTinfoDomainDescriptor()).unsafeAppend(" WHERE Container=").appendValue(c)).getResultSet())
                 {
                     ResultSetUtil.logData(rs, _log);
                 }
             }
 
             TableInfo ddTable = getTinfoDomainDescriptor();
-            sql = "UPDATE " + ddTable + " SET Project = ? WHERE Container = ?";
+            SQLFragment ddUpdate = SQLFragment.unsafe("UPDATE ").append(ddTable).unsafeAppend(" SET Project = ? WHERE Container = ?", newProject, c);
 
             // TODO The IN clause is a temporary work around solution to avoid unique key violation error when moving study folders.
             // Issue 30477: exclude project level domain descriptors (such as Study) that already exist
-            sql += " AND DomainUri NOT IN (SELECT DomainUri FROM " + ddTable + " WHERE Project = ? AND DomainUri IN (SELECT DomainUri FROM " + ddTable + " WHERE Container = ?))";
+            ddUpdate.unsafeAppend(" AND DomainUri NOT IN (SELECT DomainUri FROM ").append(ddTable).unsafeAppend(" WHERE Project = ? AND DomainUri IN (SELECT DomainUri FROM ", newProject)
+                .append(ddTable).unsafeAppend(" WHERE Container = ?))", c);
 
-            new SqlExecutor(getExpSchema()).execute(sql, newProject, c, newProject, c);
+            new SqlExecutor(getExpSchema()).execute(ddUpdate);
 
             if (null == oldProject) // if container was a project & demoted I'm done
             {
@@ -1661,17 +1891,17 @@ public class OntologyManager
             copyDescriptors(c, oldProject);
 
             // if my objects refer to project-scoped properties I need a copy of those properties
-            sql = " SELECT O.ObjectURI, PD.PropertyURI, PD.PropertyId, PD.Container  " +
-                    " FROM " + getTinfoPropertyDescriptor() + " PD " +
-                    " INNER JOIN " + getTinfoObjectProperty() + " OP ON PD.PropertyId = OP.PropertyId" +
-                    " INNER JOIN " + getTinfoObject() + " O ON (O.ObjectId = OP.ObjectId) " +
+            SQLFragment sql = SQLFragment.unsafe(" SELECT O.ObjectURI, PD.PropertyURI, PD.PropertyId, PD.Container  " +
+                    " FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" PD " +
+                    " INNER JOIN ").append(getTinfoObjectProperty()).unsafeAppend(" OP ON PD.PropertyId = OP.PropertyId" +
+                    " INNER JOIN ").append(getTinfoObject()).unsafeAppend(" O ON (O.ObjectId = OP.ObjectId) " +
                     " WHERE O.Container = ? " +
                     " AND O.Container <> PD.Container " +
-                    " AND PD.Project NOT IN (?,?) ";
+                    " AND PD.Project NOT IN (?,?) ", c, ContainerManager.getSharedContainer(), newProject);
 
             if (_log.isDebugEnabled())
             {
-                try (ResultSet rs = new SqlSelector(getExpSchema(), sql, c, ContainerManager.getSharedContainer(), newProject).getResultSet())
+                try (ResultSet rs = new SqlSelector(getExpSchema(), sql).getResultSet())
                 {
                     ResultSetUtil.logData(rs, _log);
                 }
@@ -1681,7 +1911,7 @@ public class OntologyManager
             final Map<String, ObjectProperty> mMyObjsThatRefProjProps = new HashMap<>();
             final List<Integer> propIds = new ArrayList<>();
 
-            new SqlSelector(getExpSchema(), sql, c, ContainerManager.getSharedContainer(), newProject).forEach(rs -> {
+            new SqlSelector(getExpSchema(), sql).forEach(rs -> {
                 String objURI = rs.getString(1);
                 String propURI = rs.getString(2);
                 Integer propId = rs.getInt(3);
@@ -1705,11 +1935,11 @@ public class OntologyManager
             //todo  what about materialsource ?
             if (!mMyObjsThatRefProjProps.isEmpty())
             {
-                SQLFragment refdPropsSql = new SQLFragment("SELECT PD.PropertyURI, DD.DomainURI, PD.PropertyId " +
-                        " FROM " + getTinfoPropertyDescriptor() + " PD " +
-                        " LEFT JOIN (" + getTinfoPropertyDomain() + " PDM " +
-                        " INNER JOIN " + getTinfoPropertyDomain() + " PDM2 ON (PDM.DomainId = PDM2.DomainId) " +
-                        " INNER JOIN " + getTinfoDomainDescriptor() + " DD ON (DD.DomainId = PDM.DomainId)) " +
+                SQLFragment refdPropsSql = SQLFragment.unsafe("SELECT PD.PropertyURI, DD.DomainURI, PD.PropertyId " +
+                        " FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" PD " +
+                        " LEFT JOIN (").append(getTinfoPropertyDomain()).unsafeAppend(" PDM " +
+                        " INNER JOIN ").append(getTinfoPropertyDomain()).unsafeAppend(" PDM2 ON (PDM.DomainId = PDM2.DomainId) " +
+                        " INNER JOIN ").append(getTinfoDomainDescriptor()).unsafeAppend(" DD ON (DD.DomainId = PDM.DomainId)) " +
                         " ON (PD.PropertyId = PDM2.PropertyId) " +
                         " WHERE PDM.PropertyId")
                         .appendInClause(propIds, getExpSchema().getSqlDialect());
@@ -1875,7 +2105,7 @@ public class OntologyManager
             Map<String, Object> m = f.toMap(pd, null);
             stmt.putAll(m);
             int rowcount = stmt.execute();
-            SQLFragment reselect = new SQLFragment("SELECT * FROM exp.propertydescriptor WHERE propertyuri=? AND container=?", pd.getPropertyURI(), pd.getContainer());
+            SQLFragment reselect = SQLFragment.unsafe("SELECT * FROM exp.propertydescriptor WHERE propertyuri=? AND container=?", pd.getPropertyURI(), pd.getContainer());
             out[0] = (new SqlSelector(getExpSchema(), reselect).getObject(PropertyDescriptor.class));
             return rowcount;
         }
@@ -1997,12 +2227,14 @@ public class OntologyManager
                 // ensureDomainDescriptor() shouldn't fail if there is a race condition, however Table.insert() will throw if row exists, so can't use that
                 // also a constraint violation will kill any current transaction
                 // CONSIDER to generalize add an option to check for existing row to Table.insert(ColumnInfo[] keyCols, Object[] keyValues)
-                String timestamp = expSchema.getSqlDialect().getSqlTypeName(JdbcType.TIMESTAMP);
+                SQLFragment timestamp = expSchema.getSqlDialect().getSqlTypeNameAsSql(JdbcType.TIMESTAMP);
                 String templateJson = null==ddIn.getTemplateInfo() ? null : ddIn.getTemplateInfo().toJSON();
-                SQLFragment insert = new SQLFragment(
+                SQLFragment insert = SQLFragment.unsafe(
                         "INSERT INTO ").append(getTinfoDomainDescriptor())
-                        .append(" (Name, DomainURI, Description, Container, Project, StorageTableName, StorageSchemaName, ModifiedBy, Modified, TemplateInfo, SystemFieldConfig)\n" +
-                        "SELECT ?,?,?,?,?,?,?,CAST(NULL AS INT),CAST(NULL AS " + timestamp + "),?,?\n")
+                        .unsafeAppend(" (Name, DomainURI, Description, Container, Project, StorageTableName, StorageSchemaName, ModifiedBy, Modified, TemplateInfo, SystemFieldConfig)\n"
+                                    + "SELECT ?,?,?,?,?,?,?,CAST(NULL AS INT),CAST(NULL AS ")
+                                .append(timestamp)
+                                .unsafeAppend("),?,?\n")
                         .addAll(ddIn.getName(), ddIn.getDomainURI(), ddIn.getDescription(), ddIn.getContainer(), ddIn.getProject(), ddIn.getStorageTableName(), ddIn.getStorageSchemaName(), templateJson, ddIn.getSystemFieldConfig())
                 .unsafeAppend("WHERE NOT EXISTS (SELECT * FROM ").append(getTinfoDomainDescriptor(),"x").unsafeAppend(" WHERE x.DomainURI=? AND x.Project=?)\n")
                 .add(ddIn.getDomainURI()).add(ddIn.getProject());
@@ -2067,8 +2299,8 @@ public class OntologyManager
                 && !pd.getProject().equals(ContainerManager.getSharedContainer()))
             throw new IllegalStateException("ensurePropertyDomain:  property " + pd.getPropertyURI() + " not in same container as domain " + dd.getDomainURI());
 
-        SQLFragment sqlInsert = new SQLFragment("INSERT INTO " + getTinfoPropertyDomain() + " ( PropertyId, DomainId, Required, SortOrder ) " +
-                " SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT * FROM " + getTinfoPropertyDomain() +
+        SQLFragment sqlInsert = SQLFragment.unsafe("INSERT INTO ").append(getTinfoPropertyDomain()).unsafeAppend(" ( PropertyId, DomainId, Required, SortOrder ) " +
+                " SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT * FROM ").append(getTinfoPropertyDomain()).unsafeAppend(
                 " WHERE PropertyId=? AND DomainId=?)");
         sqlInsert.add(pd.getPropertyId());
         sqlInsert.add(dd.getDomainId());
@@ -2080,7 +2312,7 @@ public class OntologyManager
         // if 0 rows affected, we should do an update to make sure required is correct
         if (count == 0)
         {
-            SQLFragment sqlUpdate = new SQLFragment("UPDATE " + getTinfoPropertyDomain() + " SET Required = ?, SortOrder = ? WHERE PropertyId=? AND DomainId= ?");
+            SQLFragment sqlUpdate = SQLFragment.unsafe("UPDATE ").append(getTinfoPropertyDomain()).unsafeAppend(" SET Required = ?, SortOrder = ? WHERE PropertyId=? AND DomainId= ?");
             sqlUpdate.add(pd.isRequired());
             sqlUpdate.add(sortOrder);
             sqlUpdate.add(pd.getPropertyId());
@@ -2129,25 +2361,25 @@ public class OntologyManager
 
         if (!dates.isEmpty())
         {
-            String sql = "INSERT INTO " + getTinfoObjectProperty().toString() + " (ObjectId, PropertyId, TypeTag, DateTimeValue, MvIndicator) VALUES (?,?,'d',?, ?)";
+            SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoObjectProperty()).unsafeAppend(" (ObjectId, PropertyId, TypeTag, DateTimeValue, MvIndicator) VALUES (?,?,'d',?, ?)");
             Table.batchExecute(getExpSchema(), sql, dates);
         }
 
         if (!floats.isEmpty())
         {
-            String sql = "INSERT INTO " + getTinfoObjectProperty().toString() + " (ObjectId, PropertyId, TypeTag, FloatValue, MvIndicator) VALUES (?,?,'f',?, ?)";
+            SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoObjectProperty()).unsafeAppend(" (ObjectId, PropertyId, TypeTag, FloatValue, MvIndicator) VALUES (?,?,'f',?, ?)");
             Table.batchExecute(getExpSchema(), sql, floats);
         }
 
         if (!strings.isEmpty())
         {
-            String sql = "INSERT INTO " + getTinfoObjectProperty().toString() + " (ObjectId, PropertyId, TypeTag, StringValue, MvIndicator) VALUES (?,?,'s',?, ?)";
+            SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoObjectProperty()).unsafeAppend(" (ObjectId, PropertyId, TypeTag, StringValue, MvIndicator) VALUES (?,?,'s',?, ?)");
             Table.batchExecute(getExpSchema(), sql, strings);
         }
 
         if (!mvIndicators.isEmpty())
         {
-            String sql = "INSERT INTO " + getTinfoObjectProperty().toString() + " (ObjectId, PropertyId, TypeTag, MvIndicator) VALUES (?,?,?,?)";
+            SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoObjectProperty()).unsafeAppend(" (ObjectId, PropertyId, TypeTag, MvIndicator) VALUES (?,?,?,?)");
             Table.batchExecute(getExpSchema(), sql, mvIndicators);
         }
 
@@ -2187,18 +2419,18 @@ public class OntologyManager
      */
     public static void deleteProperties(Container objContainer, long objectId)
     {
-        deleteProperties(objContainer, new SQLFragment(" = ?", objectId));
+        deleteProperties(objContainer, SQLFragment.unsafe(" = ?", objectId));
     }
     public static void deleteProperties(Container objContainer, SQLFragment objectIdClause)
     {
-        SQLFragment objectUriSql = new SQLFragment("SELECT ObjectURI FROM ")
+        SQLFragment objectUriSql = SQLFragment.unsafe("SELECT ObjectURI FROM ")
                 .append(getTinfoObject(), "o")
                 .unsafeAppend(" WHERE ObjectId ");
         objectUriSql.append(objectIdClause);
 
         List<String> objectURIs = new SqlSelector(getExpSchema(), objectUriSql).getArrayList(String.class);
 
-        SQLFragment sqlDeleteProperties = new SQLFragment("DELETE FROM ")
+        SQLFragment sqlDeleteProperties = SQLFragment.unsafe("DELETE FROM ")
                 .append(getTinfoObjectProperty())
                 .unsafeAppend(" WHERE ObjectId IN (SELECT ObjectId FROM ")
                 .append(getTinfoObject())
@@ -2220,14 +2452,14 @@ public class OntologyManager
      */
     public static void removePropertyDescriptorFromDomain(DomainProperty domainProp)
     {
-        SQLFragment deletePropDomSql = new SQLFragment("DELETE FROM " + getTinfoPropertyDomain() + " WHERE PropertyId = ? AND DomainId = ?", domainProp.getPropertyId(), domainProp.getDomain().getTypeId());
+        SQLFragment deletePropDomSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoPropertyDomain()).unsafeAppend(" WHERE PropertyId = ? AND DomainId = ?", domainProp.getPropertyId(), domainProp.getDomain().getTypeId());
         SqlExecutor executor = new SqlExecutor(getExpSchema());
         DbScope dbScope = getExpSchema().getScope();
         try (Transaction transaction = dbScope.ensureTransaction())
         {
             executor.execute(deletePropDomSql);
             // Check if there are any other usages
-            SQLFragment otherUsagesSQL = new SQLFragment("SELECT DomainId FROM " + getTinfoPropertyDomain() + " WHERE PropertyId = ?", domainProp.getPropertyId());
+            SQLFragment otherUsagesSQL = SQLFragment.unsafe("SELECT DomainId FROM ").append(getTinfoPropertyDomain()).unsafeAppend(" WHERE PropertyId = ?", domainProp.getPropertyId());
             if (!new SqlSelector(dbScope, otherUsagesSQL).exists())
             {
                 deletePropertyDescriptor(domainProp.getPropertyDescriptor());
@@ -2243,9 +2475,9 @@ public class OntologyManager
     {
         int propId = pd.getPropertyId();
 
-        SQLFragment deleteObjPropSql = new SQLFragment("DELETE FROM " + getTinfoObjectProperty() + " WHERE PropertyId = ?", propId);
-        SQLFragment deletePropDomSql = new SQLFragment("DELETE FROM " + getTinfoPropertyDomain() + " WHERE PropertyId = ?", propId);
-        SQLFragment deletePropSql = new SQLFragment("DELETE FROM " + getTinfoPropertyDescriptor() + " WHERE PropertyId = ?", propId);
+        SQLFragment deleteObjPropSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoObjectProperty()).unsafeAppend(" WHERE PropertyId = ?", propId);
+        SQLFragment deletePropDomSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoPropertyDomain()).unsafeAppend(" WHERE PropertyId = ?", propId);
+        SQLFragment deletePropSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoPropertyDescriptor()).unsafeAppend(" WHERE PropertyId = ?", propId);
 
         DbScope dbScope = getExpSchema().getScope();
         SqlExecutor executor = new SqlExecutor(getExpSchema());
@@ -2752,19 +2984,18 @@ public class OntologyManager
     static ParameterMapStatement getInsertStmt(Connection conn, User user, TableInfo t, boolean ifNotExists)
     {
         user = null==user ? User.guest : user;
-        SQLFragment sql = new SQLFragment("INSERT INTO exp.propertydescriptor\n\t\t(");
-        SQLFragment values = new SQLFragment("\nSELECT\t");
+        SQLFragment sql = SQLFragment.unsafe("INSERT INTO exp.propertydescriptor\n\t\t(");
+        SQLFragment values = SQLFragment.unsafe("\nSELECT\t");
         ColumnInfo c;
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ",");
         Parameter container = null;
         Parameter propertyuri = null;
         for (var p : parametersArray)
         {
             if (null == (c = t.getColumn(p)))
                 continue;
-            sql.append(comma).append(p);
+            sql.append(comma.next()).appendIdentifier(p);
             values.append(comma).unsafeAppend("?");
-            comma = ",";
             Parameter parameter = new Parameter(p, c.getJdbcType());
             values.add(parameter);
             if ("container".equals(p))
@@ -2773,7 +3004,7 @@ public class OntologyManager
                 propertyuri = parameter;
         }
         sql.unsafeAppend(", createdby, created, modifiedby, modified)\n");
-        values.append(", " + user.getUserId() + ", {fn now()}, " + user.getUserId() + ", {fn now()}");
+        values.unsafeAppend(", ").appendValue(user.getUserId()).unsafeAppend(", {fn now()}, ").appendValue(user.getUserId()).unsafeAppend(", {fn now()}");
         sql.append(values);
         if (ifNotExists)
         {
@@ -3154,6 +3385,13 @@ public class OntologyManager
     @TestTimeout(120)
     public static class TestCase extends Assert
     {
+        private static void deletePropertyDescriptorIfExists(String propertyURI, Container c)
+        {
+            PropertyDescriptor pd = getPropertyDescriptor(propertyURI, c);
+            if (pd != null)
+                deletePropertyDescriptor(pd);
+        }
+
         @Test
         public void testSchema()
         {
@@ -3250,6 +3488,152 @@ public class OntologyManager
         }
 
         @Test
+        public void testDeleteDomainsInStorageSchemas() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            Container c = ContainerManager.ensureContainer("/_ontologyManagerTest", user);
+            String missingSchema = "junit_missing_storage";
+            String liveDomainUri = new Lsid("Junit", "OntologyManager", "liveDomain").toString();
+            String deadDomainUri = new Lsid("Junit", "OntologyManager", "deadDomain").toString();
+            String scope = "Folder-" + c.getRowId() + ".User-" + user.getUserId();
+            String defaultsParentLsid = new Lsid(DefaultValueService.USER_DEFAULT_VALUE_LSID_PREFIX + "Parent", scope, "deadDomain").toString();
+            String defaultsLsid = new Lsid(DefaultValueService.USER_DEFAULT_VALUE_LSID_PREFIX, scope, "deadDomain").toString();
+            String liveDefaultsLsid = new Lsid(DefaultValueService.USER_DEFAULT_VALUE_LSID_PREFIX, scope, "liveDomain").toString();
+            String keptPropUri = new Lsid("Junit", "OntologyManager", "keptProp").toString();
+            String keptValueLsid = new Lsid("Junit", "OntologyManager", "keptValueObject").toString();
+
+            Runnable cleanup = () -> {
+                deleteDomainsInStorageSchemas(List.of(missingSchema));
+                deleteOntologyObjects(c, defaultsParentLsid, liveDefaultsLsid, keptValueLsid);
+                PropertyDescriptor keptPd = getPropertyDescriptor(keptPropUri, c);
+                if (keptPd != null)
+                    deletePropertyDescriptor(keptPd);
+                if (getDomainDescriptor(liveDomainUri, c) != null)
+                {
+                    try
+                    {
+                        deleteDomain(liveDomainUri, c);
+                    }
+                    catch (DomainNotFoundException e)
+                    {
+                        throw new RuntimeException(e);
+                    }
+                }
+            };
+
+            cleanup.run();
+            try
+            {
+                DomainDescriptor liveDomain = ensureDomainDescriptor(liveDomainUri, "liveDomain", c);
+                DomainDescriptor deadDomain = ensureDomainDescriptor(new DomainDescriptor.Builder(deadDomainUri, c)
+                    .setName("deadDomain").setStorageSchemaName(missingSchema).setStorageTableName("deadtable").build());
+
+                PropertyDescriptor sharedPd = insertPropertyDescriptor(new PropertyDescriptor(new Lsid("Junit", "OntologyManager", "sharedProp").toString(), PropertyType.STRING, "sharedProp", c));
+                PropertyDescriptor exclusivePd = insertPropertyDescriptor(new PropertyDescriptor(new Lsid("Junit", "OntologyManager", "exclusiveProp").toString(), PropertyType.STRING, "exclusiveProp", c));
+                ensurePropertyDomain(sharedPd, liveDomain, 0);
+                ensurePropertyDomain(sharedPd, deadDomain, 0);
+                ensurePropertyDomain(exclusivePd, deadDomain, 1);
+
+                SqlExecutor executor = new SqlExecutor(getExpSchema());
+                executor.execute(new SQLFragment()
+                    .unsafeAppend("INSERT INTO ").append(getExpSchema().getTable("PropertyValidator"))
+                    .unsafeAppend(" (Name, TypeURI, Container, PropertyId) VALUES (?, ?, ?, ?)")
+                    .addAll("junitValidator", "urn:lsid:labkey.com:PropertyValidator:length", c, exclusivePd.getPropertyId()));
+                executor.execute(new SQLFragment()
+                    .unsafeAppend("INSERT INTO ").append(getExpSchema().getTable("ConditionalFormat"))
+                    .unsafeAppend(" (PropertyId, SortOrder, Filter, Bold, Italic, Strikethrough) VALUES (?, ?, ?, ?, ?, ?)")
+                    .addAll(exclusivePd.getPropertyId(), 0, "format.column~eq=x", true, false, false));
+
+                // A value that isn't a saved default means something else still uses the property, so it's kept
+                PropertyDescriptor keptPd = insertPropertyDescriptor(new PropertyDescriptor(keptPropUri, PropertyType.STRING, "keptProp", c));
+                ensurePropertyDomain(keptPd, deadDomain, 2);
+                ensureObject(c, keptValueLsid);
+                insertProperties(c, user, null, new ObjectProperty(keptValueLsid, c, keptPropUri, "stillUsed"));
+
+                ensureObject(c, defaultsLsid, defaultsParentLsid);
+                insertProperties(c, user, defaultsParentLsid,
+                    new ObjectProperty(defaultsLsid, c, exclusivePd.getPropertyURI(), "remembered"),
+                    new ObjectProperty(defaultsLsid, c, sharedPd.getPropertyURI(), "rememberedShared"));
+
+                // The live domain's own defaults use the shared property too, and must survive
+                ensureObject(c, liveDefaultsLsid);
+                insertProperties(c, user, null, new ObjectProperty(liveDefaultsLsid, c, sharedPd.getPropertyURI(), "liveRemembered"));
+
+                TableInfo listTable = getExpSchema().getTable("List");
+                new SqlExecutor(getExpSchema()).execute(new SQLFragment()
+                    .unsafeAppend("INSERT INTO ").append(listTable)
+                    .unsafeAppend(" (EntityId, Container, ListId, Name, DomainId, KeyName, KeyType) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                    .addAll(GUID.makeGUID(), c, Integer.MAX_VALUE, "junitDeadList", deadDomain.getDomainId(), "Key", "Integer"));
+
+                assertEquals(1, deleteDomainsInStorageSchemas(List.of(missingSchema.toUpperCase(Locale.ROOT))));
+
+                assertEquals(0L, (long) new SqlSelector(getExpSchema(), new SQLFragment()
+                    .unsafeAppend("SELECT COUNT(*) FROM ").append(listTable)
+                    .unsafeAppend(" WHERE DomainId = ?").add(deadDomain.getDomainId())).getObject(Long.class));
+                assertNull(getDomainDescriptor(deadDomain.getDomainId()));
+                assertNotNull(getDomainDescriptor(liveDomain.getDomainId()));
+                assertNull(getPropertyDescriptor(exclusivePd.getPropertyId()));
+                assertNotNull(getPropertyDescriptor(sharedPd.getPropertyId()));
+                assertNull(getOntologyObject(c, defaultsLsid));
+                assertNull(getOntologyObject(c, defaultsParentLsid));
+                assertEquals("liveRemembered", getProperties(c, liveDefaultsLsid).get(sharedPd.getPropertyURI()));
+
+                for (String table : List.of("PropertyValidator", "ConditionalFormat"))
+                {
+                    assertEquals(table, 0L, (long) new SqlSelector(getExpSchema(), new SQLFragment()
+                        .unsafeAppend("SELECT COUNT(*) FROM ").append(getExpSchema().getTable(table))
+                        .unsafeAppend(" WHERE PropertyId = ?").add(exclusivePd.getPropertyId())).getObject(Long.class));
+                }
+
+                assertNotNull(getPropertyDescriptor(keptPd.getPropertyId()));
+                assertEquals("stillUsed", getProperties(c, keptValueLsid).get(keptPropUri));
+            }
+            finally
+            {
+                cleanup.run();
+            }
+        }
+
+        @Test
+        public void testFindMissingSchemas()
+        {
+            Map<String, String> existing = SchemaNameCache.get().getSchemaNameMap(getExpSchema().getScope());
+            Set<String> claimed = new CaseInsensitiveHashSet("junit_claimed_but_gone");
+
+            // Matching is case-insensitive against both the database's schemas and the claimed ones
+            assertEquals(List.of("junit_gone"), findMissingSchemas(List.of("exp", "EXP", "JUNIT_CLAIMED_BUT_GONE", "junit_gone"), existing, claimed));
+        }
+
+        @Test
+        public void testDeleteDomainsWithMissingStorage() throws Exception
+        {
+            Container c = ContainerManager.ensureContainer("/_ontologyManagerTest", TestContext.get().getUser());
+            String existingStorageUri = new Lsid("Junit", "OntologyManager", "existingStorage").toString();
+            String missingStorageUri = new Lsid("Junit", "OntologyManager", "missingStorage").toString();
+
+            try
+            {
+                DomainDescriptor existingStorage = ensureDomainDescriptor(new DomainDescriptor.Builder(existingStorageUri, c)
+                    .setName("existingStorage").setStorageSchemaName("EXP").setStorageTableName("junit_table").build());
+                DomainDescriptor missingStorage = ensureDomainDescriptor(new DomainDescriptor.Builder(missingStorageUri, c)
+                    .setName("missingStorage").setStorageSchemaName("junit_missing_storage2").setStorageTableName("junit_table").build());
+
+                deleteDomainsWithMissingStorage();
+
+                assertNotNull(getDomainDescriptor(existingStorage.getDomainId()));
+                assertNull(getDomainDescriptor(missingStorage.getDomainId()));
+            }
+            finally
+            {
+                for (String uri : List.of(existingStorageUri, missingStorageUri))
+                {
+                    if (getDomainDescriptor(uri, c) != null)
+                        deleteDomain(uri, c);
+                }
+            }
+        }
+
+        @Test
         public void testDeleteClearsPropertyMapCacheInTransaction() throws Exception
         {
             User user = TestContext.get().getUser();
@@ -3306,8 +3690,8 @@ public class OntologyManager
             String parentObjectLsid = new Lsid("Junit", "OntologyManager", "sqlDeleteParent").toString();
             String childObjectLsid = new Lsid("Junit", "OntologyManager", "sqlDeleteChild").toString();
             String intProp = new Lsid("Junit", "OntologyManager", "sqlDeleteIntProp").toString();
-            SQLFragment childUriSql = new SQLFragment("SELECT ObjectURI FROM ").append(getTinfoObject())
-                .append(" WHERE ObjectURI = ?").add(childObjectLsid);
+            SQLFragment childUriSql = SQLFragment.unsafe("SELECT ObjectURI FROM ").append(getTinfoObject())
+                .unsafeAppend(" WHERE ObjectURI = ?").add(childObjectLsid);
             DbScope scope = getExpSchema().getScope();
 
             deleteOntologyObjects(c, parentObjectLsid);
@@ -3354,9 +3738,7 @@ public class OntologyManager
             finally
             {
                 deleteOntologyObjects(c, parentObjectLsid);
-                PropertyDescriptor pd = getPropertyDescriptor(intProp, c);
-                if (pd != null)
-                    deletePropertyDescriptor(pd);
+                deletePropertyDescriptorIfExists(intProp, c);
             }
         }
 
@@ -3387,8 +3769,8 @@ public class OntologyManager
                 assertTrue(isPropertyMapCached(c2, lsid2));
                 assertTrue(isPropertyMapCached(c2, keptLsid));
 
-                SQLFragment idSql = new SQLFragment("SELECT ObjectId FROM ").append(getTinfoObject())
-                    .append(" WHERE ObjectURI IN (?, ?)").add(lsid1).add(lsid2);
+                SQLFragment idSql = SQLFragment.unsafe("SELECT ObjectId FROM ").append(getTinfoObject())
+                    .unsafeAppend(" WHERE ObjectURI IN (?, ?)").add(lsid1).add(lsid2);
                 assertEquals(2, deleteOntologyObjectsByObjectIdSql(getExpSchema(), idSql));
 
                 assertNull(getOntologyObject(c1, lsid1));
@@ -3409,9 +3791,7 @@ public class OntologyManager
             {
                 deleteOntologyObjects(c1, lsid1);
                 ContainerManager.delete(c2, user);
-                PropertyDescriptor pd = getPropertyDescriptor(intProp, c1);
-                if (pd != null)
-                    deletePropertyDescriptor(pd);
+                deletePropertyDescriptorIfExists(intProp, c1);
             }
         }
 
@@ -3425,15 +3805,15 @@ public class OntologyManager
             String trackedLsid = uriPrefix + "tracked";
             String keptLsid = new Lsid("Junit", "OntologyManager", "overLimitKept").toString();
             String intProp = new Lsid("Junit", "OntologyManager", "overLimitIntProp").toString();
-            SQLFragment bulkIdSql = new SQLFragment("SELECT ObjectId FROM ").append(getTinfoObject())
-                .append(" WHERE Container = ? AND ObjectURI LIKE ?").add(c1.getId()).add(uriPrefix + "%");
+            SQLFragment bulkIdSql = SQLFragment.unsafe("SELECT ObjectId FROM ").append(getTinfoObject())
+                .unsafeAppend(" WHERE Container = ? AND ObjectURI LIKE ?").add(c1.getId()).add(uriPrefix + "%");
 
             try
             {
                 insertProperties(c1, user, null, new ObjectProperty(trackedLsid, c1, intProp, 1));
                 insertProperties(c2, user, null, new ObjectProperty(keptLsid, c2, intProp, 2));
-                new SqlExecutor(getExpSchema()).execute(new SQLFragment("INSERT INTO ").append(getTinfoObject())
-                    .append(" (Container, ObjectURI) SELECT ?, ? || g FROM generate_series(1, ?) g")
+                new SqlExecutor(getExpSchema()).execute(SQLFragment.unsafe("INSERT INTO ").append(getTinfoObject())
+                    .unsafeAppend(" (Container, ObjectURI) SELECT ?, ? || g FROM generate_series(1, ?) g")
                     .add(c1.getId()).add(uriPrefix).add(MAX_TARGETED_CACHE_REMOVALS));
                 long trackedId = ensureObject(c1, trackedLsid);
                 assertEquals(1, getProperties(c1, trackedLsid).get(intProp));
@@ -3459,9 +3839,7 @@ public class OntologyManager
             {
                 deleteOntologyObjectsByObjectIdSql(getExpSchema(), bulkIdSql);
                 ContainerManager.delete(c2, user);
-                PropertyDescriptor pd = getPropertyDescriptor(intProp, c1);
-                if (pd != null)
-                    deletePropertyDescriptor(pd);
+                deletePropertyDescriptorIfExists(intProp, c1);
             }
         }
 
@@ -3477,8 +3855,8 @@ public class OntologyManager
             String tracked2 = uriPrefix + "tracked2";
             String keptLsid = new Lsid("Junit", "OntologyManager", "overLimitSplitKept").toString();
             String intProp = new Lsid("Junit", "OntologyManager", "overLimitSplitIntProp").toString();
-            SQLFragment bulkIdSql = new SQLFragment("SELECT ObjectId FROM ").append(getTinfoObject())
-                .append(" WHERE ObjectURI LIKE ?").add(uriPrefix + "%");
+            SQLFragment bulkIdSql = SQLFragment.unsafe("SELECT ObjectId FROM ").append(getTinfoObject())
+                .unsafeAppend(" WHERE ObjectURI LIKE ?").add(uriPrefix + "%");
 
             try
             {
@@ -3488,8 +3866,8 @@ public class OntologyManager
                 // Each container stays under the limit; only the delete as a whole exceeds it
                 for (Container c : List.of(c1, c2))
                 {
-                    new SqlExecutor(getExpSchema()).execute(new SQLFragment("INSERT INTO ").append(getTinfoObject())
-                        .append(" (Container, ObjectURI) SELECT ?, ? || g FROM generate_series(1, ?) g")
+                    new SqlExecutor(getExpSchema()).execute(SQLFragment.unsafe("INSERT INTO ").append(getTinfoObject())
+                        .unsafeAppend(" (Container, ObjectURI) SELECT ?, ? || g FROM generate_series(1, ?) g")
                         .add(c.getId()).add(uriPrefix + c.getRowId() + "-").add(MAX_TARGETED_CACHE_REMOVALS / 2));
                 }
                 long trackedId1 = ensureObject(c1, tracked1);
@@ -3517,9 +3895,7 @@ public class OntologyManager
                 deleteOntologyObjectsByObjectIdSql(getExpSchema(), bulkIdSql);
                 ContainerManager.delete(c2, user);
                 ContainerManager.delete(c3, user);
-                PropertyDescriptor pd = getPropertyDescriptor(intProp, c1);
-                if (pd != null)
-                    deletePropertyDescriptor(pd);
+                deletePropertyDescriptorIfExists(intProp, c1);
             }
         }
 
@@ -4168,12 +4544,12 @@ public class OntologyManager
     public static HtmlString doProjectColumnCheck(boolean bFix)
     {
         HtmlStringBuilder builder = HtmlStringBuilder.of();
-        String descriptorTable = getTinfoPropertyDescriptor().toString();
+        TableInfo descriptorTable = getTinfoPropertyDescriptor();
         String uriColumn = "PropertyURI";
         String idColumn = "PropertyID";
         doProjectColumnCheck(descriptorTable, uriColumn, idColumn, builder, bFix);
 
-        descriptorTable = getTinfoDomainDescriptor().toString();
+        descriptorTable = getTinfoDomainDescriptor();
         uriColumn = "DomainURI";
         idColumn = "DomainID";
         doProjectColumnCheck(descriptorTable, uriColumn, idColumn, builder, bFix);
@@ -4181,11 +4557,11 @@ public class OntologyManager
         return builder.getHtmlString();
     }
 
-    private static void doProjectColumnCheck(final String descriptorTable, final String uriColumn, final String idColumn, final HtmlStringBuilder msgBuilder, final boolean bFix)
+    private static void doProjectColumnCheck(final TableInfo descriptorTable, final String uriColumn, final String idColumn, final HtmlStringBuilder msgBuilder, final boolean bFix)
     {
         // get all unique combos of Container, project
 
-        String sql = "SELECT Container, Project FROM " + descriptorTable + " GROUP BY Container, Project";
+        SQLFragment sql = SQLFragment.unsafe("SELECT Container, Project FROM ").append(descriptorTable).unsafeAppend(" GROUP BY Container, Project");
 
         new SqlSelector(getExpSchema(), sql).forEach(rs -> {
             String containerId = rs.getString("Container");
@@ -4202,7 +4578,7 @@ public class OntologyManager
                     msgBuilder
                         .unsafeAppend("<br/>&nbsp;&nbsp;&nbsp;")
                         .append("Fixed inconsistent project ids found for ")
-                        .append(descriptorTable).append(" in folder ")
+                        .append(descriptorTable.toString()).append(" in folder ")
                         .append(ContainerManager.getForId(containerId).getPath());
 
                 }
@@ -4210,37 +4586,38 @@ public class OntologyManager
                     msgBuilder
                         .unsafeAppend("<br/>&nbsp;&nbsp;&nbsp;")
                         .append("ERROR: Inconsistent project ids found for ")
-                        .append(descriptorTable).append(" in folder ").append(container.getPath());
+                        .append(descriptorTable.toString()).append(" in folder ").append(container.getPath());
             }
         });
     }
 
-    private static void fixProjectColumn(String descriptorTable, String uriColumn, String idColumn, Container container, String projectId, String newProjId)
+    private static void fixProjectColumn(TableInfo descriptorTable, String uriColumn, String idColumn, Container container, String projectId, String newProjId)
     {
         final SqlExecutor executor = new SqlExecutor(getExpSchema());
 
-        String sql = "UPDATE " + descriptorTable + " SET Project= ? WHERE Project = ? AND Container=? AND " + uriColumn + " NOT IN " +
-                "(SELECT " + uriColumn + " FROM " + descriptorTable + " WHERE Project = ?)";
-        executor.execute(sql, newProjId, projectId, container.getId(), newProjId);
+        SQLFragment update = SQLFragment.unsafe("UPDATE ").append(descriptorTable).unsafeAppend(" SET Project= ? WHERE Project = ? AND Container=? AND ", newProjId, projectId, container.getId())
+                .appendIdentifier(uriColumn).unsafeAppend(" NOT IN " +
+                "(SELECT ").appendIdentifier(uriColumn).unsafeAppend(" FROM ").append(descriptorTable).unsafeAppend(" WHERE Project = ?)", newProjId);
+        executor.execute(update);
 
         // now check to see if there is already an existing descriptor in the target (correct) project.
         // this can happen if a folder containing a descriptor is moved to another project
         // and the OntologyManager's containerMoved handler fails to fire for some reason. (note not in transaction)
         //  If this is the case, the descriptor is redundant and it should be deleted, after we move the objects that depend on it.
 
-        sql = " SELECT prev." + idColumn + " AS PrevIdCol, cur." + idColumn + " AS CurIdCol FROM " + descriptorTable + " prev "
-                + " INNER JOIN " + descriptorTable + " cur ON (prev." + uriColumn + "=  cur." + uriColumn + " ) "
-                + " WHERE cur.Project = ? AND prev.Project= ? AND prev.Container = ? ";
-        final String updsql1 = " UPDATE " + getTinfoObjectProperty() + " SET " + idColumn + " = ? WHERE " + idColumn + " = ? ";
-        final String updsql2 = " UPDATE " + getTinfoPropertyDomain() + " SET " + idColumn + " = ? WHERE " + idColumn + " = ? ";
-        final String delSql = " DELETE FROM " + descriptorTable + " WHERE " + idColumn + " = ? ";
+        SQLFragment sql = SQLFragment.unsafe(" SELECT ").appendDottedIdentifiers("prev", idColumn).unsafeAppend(" AS PrevIdCol, ").appendDottedIdentifiers("cur", idColumn)
+                .unsafeAppend(" AS CurIdCol FROM ").append(descriptorTable).unsafeAppend(" prev ")
+                .unsafeAppend(" INNER JOIN ").append(descriptorTable).unsafeAppend(" cur ON (").appendDottedIdentifiers("prev", uriColumn).unsafeAppend("=  ").appendDottedIdentifiers("cur", uriColumn).unsafeAppend(" ) ")
+                .unsafeAppend(" WHERE cur.Project = ? AND prev.Project= ? AND prev.Container = ? ", newProjId, projectId, container);
 
-        new SqlSelector(getExpSchema(), sql, newProjId, projectId, container).forEach(rs -> {
+        new SqlSelector(getExpSchema(), sql).forEach(rs -> {
             int prevPropId = rs.getInt(1);
             int curPropId = rs.getInt(2);
-            executor.execute(updsql1, curPropId, prevPropId);
-            executor.execute(updsql2, curPropId, prevPropId);
-            executor.execute(delSql, prevPropId);
+            executor.execute(SQLFragment.unsafe(" UPDATE ").append(getTinfoObjectProperty()).unsafeAppend(" SET ").appendIdentifier(idColumn)
+                .unsafeAppend(" = ? WHERE ", curPropId).appendIdentifier(idColumn).unsafeAppend(" = ? ", prevPropId));
+            executor.execute(SQLFragment.unsafe(" UPDATE ").append(getTinfoPropertyDomain()).unsafeAppend(" SET ").appendIdentifier(idColumn)
+                .unsafeAppend(" = ? WHERE ", curPropId).appendIdentifier(idColumn).unsafeAppend(" = ? ", prevPropId));
+            executor.execute(SQLFragment.unsafe(" DELETE FROM ").append(descriptorTable).unsafeAppend(" WHERE ").appendIdentifier(idColumn).unsafeAppend(" = ? ", prevPropId));
         });
     }
 

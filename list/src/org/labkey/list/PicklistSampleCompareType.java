@@ -21,6 +21,7 @@ import org.labkey.api.data.ColumnRenderProperties;
 import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerFilter;
+import org.labkey.api.data.LabKeySQLFragment;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.TableInfo;
@@ -110,13 +111,13 @@ public class PicklistSampleCompareType extends CompareType
 
             return new SQLFragment()
                     .appendIdentifier(SimpleFilter.getAliasForColumnFilter(null != dialect ? dialect : _listTable.getSqlDialect(), colInfo, _fieldKey))
-                    .append(" IN (SELECT ").appendIdentifier(_sampleIdColumn.getAlias())
-                    .append(" FROM (").append(_picklistSql).append(") picklist)");
+                    .unsafeAppend(" IN (SELECT ").appendIdentifier(_sampleIdColumn.getAlias())
+                    .unsafeAppend(" FROM (").append(_picklistSql).unsafeAppend(") picklist)");
         }
 
         /** LabKey SQL can't embed the provisioned subquery, so fall back to the picklist's current sample ids. */
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             return new SimpleFilter.InClause(_fieldKey, getSampleIds()).getLabKeySQLWhereClause(columnMap);
         }

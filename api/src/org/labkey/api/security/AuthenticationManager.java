@@ -83,6 +83,8 @@ import org.labkey.api.settings.AppProps;
 import org.labkey.api.settings.StandardStartupPropertyHandler;
 import org.labkey.api.settings.StartupProperty;
 import org.labkey.api.settings.StartupPropertyEntry;
+import org.labkey.api.test.TestTimeout;
+import org.labkey.api.test.TestWhen;
 import org.labkey.api.usageMetrics.UsageMetricsService;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.ExceptionUtil;
@@ -1414,7 +1416,7 @@ public class AuthenticationManager
         }
     }
 
-    private static void resetModuleUserLoginDelay(String id)
+    public static void resetModuleUserLoginDelay(String id)
     {
         DisableLoginProvider provider = AuthenticationManager.getDisableLoginProviderForUser(id);
         if (provider != null)
@@ -1894,8 +1896,20 @@ public class AuthenticationManager
         UsageMetricsService.get().registerUsageMetrics(ModuleLoader.getInstance().getCoreModule().getName(), metrics -> {
             Supplier<Map<String, Long>> supplier = () -> AuthenticationConfigurationCache.getActive(AuthenticationConfiguration.class).stream()
                 .collect(Collectors.groupingBy(config->config.getAuthenticationProvider().getName(), Collectors.counting()));
+            metrics.put("authenticationConfigurations", supplier, "Enabled authentication configurations by provider (Database, LDAP, SAML, CAS, etc.)");
 
-            return metrics.put("authenticationConfigurations", supplier, "Enabled authentication configurations by provider (Database, LDAP, SAML, CAS, etc.)");
+            Supplier<Map<String, Object>> settings = () -> Map.of(
+                "selfRegistration", isRegistrationEnabled(),
+                "autoCreateAccounts", isAutoCreateAccountsEnabled(),
+                "selfServiceEmailChanges", isSelfServiceEmailChangesEnabled(),
+                "acceptOnlyFicamProviders", isAcceptOnlyFicamProviders(),
+                "defaultDomainSet", !getDefaultDomain().isEmpty(),
+                "loginAttemptControl", isLoginAttemptControlEnabled(),
+                "loginAttemptLimit", getLoginAttemptLimit(),
+                "loginAttemptPeriod", getLoginAttemptPeriod(),
+                "loginAttemptResetTime", getLoginAttemptResetTime()
+            );
+            return metrics.put("authenticationSettings", settings, "Effective global authentication settings (limit login attempts, allow self sign-up, etc.)");
         });
     }
 
@@ -2254,6 +2268,8 @@ public class AuthenticationManager
     }
 
     // TODO: Register this!
+    @TestWhen(TestWhen.When.DAILY)
+    @TestTimeout(TestTimeout.DEFAULT * 5) // Throttling makes this take about three minutes
     public static class TestCase extends Assert
     {
         @Test

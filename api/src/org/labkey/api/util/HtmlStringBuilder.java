@@ -15,6 +15,8 @@
  */
 package org.labkey.api.util;
 
+import com.google.errorprone.annotations.CompileTimeConstant;
+import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.regex.Pattern;
@@ -56,13 +58,21 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
         return new HtmlStringBuilder().append(hhs);
     }
 
+    // Create a new HtmlStringBuilder initialized with an HtmlString repeated count times
+    public static HtmlStringBuilder repeat(HtmlString hs, int count)
+    {
+        HtmlStringBuilder builder = new HtmlStringBuilder();
+        builder._sb.append(StringUtils.repeat(hs.toString(), count));
+        return builder;
+    }
+
     public HtmlStringBuilder append(String s)
     {
         _sb.append(h(s));
         return this;
     }
 
-    public HtmlStringBuilder unsafeAppend(String s)
+    public HtmlStringBuilder unsafeAppend(@CompileTimeConstant String s)
     {
         _sb.append(s);
         return this;
@@ -96,6 +106,12 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
         return this;
     }
 
+    public HtmlStringBuilder append(HtmlStringBuilder hsb)
+    {
+        _sb.append(hsb._sb);
+        return this;
+    }
+
     public HtmlStringBuilder insert(int offset, HtmlString str)
     {
         _sb.insert(offset, str.toString());
@@ -108,13 +124,14 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
      */
     private final static Pattern tagPattern = Pattern.compile("[a-zA-Z]+");
 
-    public HtmlStringBuilder startTag(@NotNull String tag)
+    public HtmlStringBuilder startTag(@NotNull @CompileTimeConstant String tag)
     {
         assert(tagPattern.matcher(tag).matches());
         _sb.append("<").append(tag).append(">");
         return this;
     }
-    public HtmlStringBuilder endTag(@NotNull String tag)
+
+    public HtmlStringBuilder endTag(@NotNull @CompileTimeConstant String tag)
     {
         assert(tagPattern.matcher(tag).matches());
         _sb.append("</").append(tag).append(">");

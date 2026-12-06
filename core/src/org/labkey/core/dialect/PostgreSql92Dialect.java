@@ -27,6 +27,7 @@ import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.DbSchemaType;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.InClauseGenerator;
+import org.labkey.api.data.JdbcMetaDataSelector;
 import org.labkey.api.data.JdbcType;
 import org.labkey.api.data.ParameterMarkerInClauseGenerator;
 import org.labkey.api.data.PropertyStorageSpec;
@@ -44,6 +45,7 @@ import org.labkey.api.data.dialect.BasePostgreSqlDialect;
 import org.labkey.api.data.dialect.ColumnMetaDataReader;
 import org.labkey.api.data.dialect.DialectStringHandler;
 import org.labkey.api.data.dialect.JdbcHelper;
+import org.labkey.api.data.dialect.JdbcMetaDataLocator;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.data.dialect.StandardJdbcHelper;
 import org.labkey.api.exp.PropertyType;
@@ -56,9 +58,11 @@ import org.labkey.api.view.template.Warnings;
 import org.labkey.core.admin.sql.ScriptReorderer;
 import org.springframework.jdbc.BadSqlGrammarException;
 
+import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Driver;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -68,6 +72,7 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -152,7 +157,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
         // Skip domains query if connecting to LabKey Server - it has no user-defined types
         if (getServerType().supportsSpecialMetadataQueries())
         {
-            Selector selector = new SqlSelector(scope, "SELECT * FROM information_schema.domains");
+            Selector selector = new SqlSelector(scope, SQLFragment.unsafe("SELECT * FROM information_schema.domains"));
             selector.forEach(rs -> {
                 String schemaName = rs.getString("domain_schema");
                 String domainName = rs.getString("domain_name");
@@ -225,6 +230,43 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
         };
     }
 
+    // pgjdbc's getImportedKeys() plans a nine-relation join per call (~4ms); this returns the same rows in ~0.3ms
+    // Don't look the table up with to_regclass(): it throws when the role lacks USAGE on the schema
+    private static final String IMPORTED_KEYS_SQL = """
+        SELECT
+            (SELECT n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = con.confrelid) AS "PKTABLE_SCHEM",
+            (SELECT c.relname FROM pg_catalog.pg_class c WHERE c.oid = con.confrelid) AS "PKTABLE_NAME",
+            (SELECT a.attname FROM pg_catalog.pg_attribute a WHERE a.attrelid = con.confrelid AND a.attnum = k.pkattnum) AS "PKCOLUMN_NAME",
+            (SELECT a.attname FROM pg_catalog.pg_attribute a WHERE a.attrelid = con.conrelid AND a.attnum = k.fkattnum) AS "FKCOLUMN_NAME",
+            k.n AS "KEY_SEQ",
+            con.conname AS "FK_NAME"
+        FROM pg_catalog.pg_constraint con
+        JOIN pg_catalog.pg_class t ON t.oid = con.conrelid
+        JOIN pg_catalog.pg_namespace tn ON tn.oid = t.relnamespace
+        CROSS JOIN LATERAL ROWS FROM (pg_catalog.unnest(con.conkey), pg_catalog.unnest(con.confkey)) WITH ORDINALITY AS k(fkattnum, pkattnum, n)
+        WHERE con.contype = 'f' AND tn.nspname = ? AND t.relname = ?
+        ORDER BY 1, 2, 6, 5""";
+
+    @Override
+    public JdbcMetaDataSelector getImportedKeysSelector(JdbcMetaDataLocator locator)
+    {
+        return new JdbcMetaDataSelector(locator, (dbmd, l) -> {
+            PreparedStatement stmt = dbmd.getConnection().prepareStatement(IMPORTED_KEYS_SQL);
+            try
+            {
+                stmt.setString(1, l.getSchemaName());
+                stmt.setString(2, l.getTableName());
+                stmt.closeOnCompletion();
+                return stmt.executeQuery();
+            }
+            catch (SQLException e)
+            {
+                stmt.close();
+                throw e;
+            }
+        });
+    }
+
     @Override
     public void handleCreateDatabaseException(SQLException e) throws ServletException
     {
@@ -256,7 +298,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     @Override
     public void prepareNewLabKeyDatabase(DbScope scope)
     {
-        if (new SqlSelector(scope, "SELECT * FROM pg_language WHERE lanname = 'plpgsql'").exists())
+        if (new SqlSelector(scope, SQLFragment.unsafe("SELECT * FROM pg_language WHERE lanname = 'plpgsql'")).exists())
             return;
 
         String dbName = scope.getDatabaseName();
@@ -310,7 +352,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     @Override
     public SQLFragment getDatabaseSizeSql(String databaseName)
     {
-        return new SQLFragment("SELECT pg_database_size(?)", databaseName);
+        return SQLFragment.unsafe("SELECT pg_database_size(?)", databaseName);
     }
 
     @Override
@@ -335,10 +377,10 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     {
         if (getServerType().supportsSpecialMetadataQueries())
         {
-            Selector selector = new SqlSelector(scope, "SELECT setting FROM pg_settings WHERE name = 'standard_conforming_strings'");
+            Selector selector = new SqlSelector(scope, SQLFragment.unsafe("SELECT setting FROM pg_settings WHERE name = 'standard_conforming_strings'"));
             _standardConformingStrings = "on".equalsIgnoreCase(selector.getObject(String.class));
 
-            String value = new SqlSelector(scope, "SELECT setting FROM pg_settings WHERE name = 'max_identifier_length'").getObject(String.class);
+            String value = new SqlSelector(scope, SQLFragment.unsafe("SELECT setting FROM pg_settings WHERE name = 'max_identifier_length'")).getObject(String.class);
             try
             {
                 _maxIdentifierByteLength = Integer.valueOf(value);
@@ -433,10 +475,10 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     @Override
     public SQLFragment getSelectConcat(SQLFragment selectSql, String delimiter)
     {
-        SQLFragment result = new SQLFragment("array_to_string(array(");
+        SQLFragment result = SQLFragment.unsafe("array_to_string(array(");
         result.append(selectSql);
         result.unsafeAppend("), ");
-        result.append(getStringHandler().quoteStringLiteral(delimiter));
+        result.appendStringLiteral(delimiter, this);
         result.unsafeAppend(")");
         return result;
     }
@@ -446,7 +488,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     {
         if (getServerType().supportsSpecialMetadataQueries())
         {
-            Selector selector = new SqlSelector(scope, "SELECT * FROM pg_catalog.pg_namespace n INNER JOIN pg_catalog.pg_proc p ON pronamespace = n.oid WHERE nspname = 'core' AND proname = 'sort'");
+            Selector selector = new SqlSelector(scope, SQLFragment.unsafe("SELECT * FROM pg_catalog.pg_namespace n INNER JOIN pg_catalog.pg_proc p ON pronamespace = n.oid WHERE nspname = 'core' AND proname = 'sort'"));
             _arraySortFunctionExists.set(selector.exists());
         }
 
@@ -516,7 +558,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     @Override
     public SQLFragment getAnalyzeCommandForTable(SQLFragment tableName)
     {
-        return new SQLFragment("ANALYZE ").append(tableName);
+        return SQLFragment.unsafe("ANALYZE ").append(tableName);
     }
 
     private void initializeInClauseGenerator(DbScope scope)
@@ -649,7 +691,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     @Override
     public @NotNull Collection<Sequence> getAutoIncrementSequences(TableInfo table)
     {
-        SQLFragment sql = new SQLFragment("""
+        SQLFragment sql = SQLFragment.unsafe("""
             SELECT SchemaName, TableName, ColumnName, LastValue FROM (
                 SELECT
                     s.relname AS SequenceName, -- Not used
@@ -708,7 +750,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     {
         // This will handle both mixed case and special characters on PostgreSQL
         var legal = makeIdentifierFromMetaDataName(dbName);
-        return new SQLFragment("CREATE DATABASE ").appendIdentifier(legal).unsafeAppend(" WITH ENCODING 'UTF8'").getRawSQL();
+        return SQLFragment.unsafe("CREATE DATABASE ").appendIdentifier(legal).unsafeAppend(" WITH ENCODING 'UTF8'").getRawSQL();
     }
 
     @Override
@@ -737,7 +779,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
         {
             case CreateTable -> result.addAll(getCreateTableStatements(change));
             case DropTable -> {
-                SQLFragment f = new SQLFragment("DROP TABLE ");
+                SQLFragment f = SQLFragment.unsafe("DROP TABLE ");
                 f.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 result.add(f);
             }
@@ -768,7 +810,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
 
     private SQLFragment getDropIndexCommand(TableChange change, String indexName)
     {
-        SQLFragment f = new SQLFragment("DROP INDEX ");
+        SQLFragment f = SQLFragment.unsafe("DROP INDEX ");
         f.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(indexName);
         return f;
     }
@@ -778,7 +820,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
         List<SQLFragment> statements = new ArrayList<>();
         for (String constraintName : change.getConstraintsToBeDroppedByName())
         {
-            SQLFragment f = new SQLFragment("ALTER TABLE ");
+            SQLFragment f = SQLFragment.unsafe("ALTER TABLE ");
             f.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
             f.unsafeAppend(" DROP CONSTRAINT ").appendIdentifier(constraintName);
             statements.add(f);
@@ -822,26 +864,26 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                 DatabaseIdentifier tempColumnIdent = makePropertyIdentifier(tempColumnName);
 
                 // 1) ADD temp column
-                SQLFragment addTemp = new SQLFragment("ALTER TABLE ");
+                SQLFragment addTemp = SQLFragment.unsafe("ALTER TABLE ");
                 addTemp.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 addTemp.unsafeAppend(" ADD COLUMN ").append(getSqlColumnSpec(column, tempColumnName));
                 statements.add(addTemp);
 
                 // 2) UPDATE: copy casted value to temp column
-                SQLFragment update = new SQLFragment("UPDATE ");
+                SQLFragment update = SQLFragment.unsafe("UPDATE ");
                 update.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 update.unsafeAppend(" SET ").appendIdentifier(tempColumnIdent);
-                update.unsafeAppend(" = CAST(").appendIdentifier(columnIdent).unsafeAppend(" AS ").append(getSqlTypeName(column)).unsafeAppend(")");
+                update.unsafeAppend(" = CAST(").appendIdentifier(columnIdent).unsafeAppend(" AS ").append(getSqlTypeNameAsSql(column)).unsafeAppend(")");
                 statements.add(update);
 
                 // 3) DROP original column
-                SQLFragment drop = new SQLFragment("ALTER TABLE ");
+                SQLFragment drop = SQLFragment.unsafe("ALTER TABLE ");
                 drop.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 drop.unsafeAppend(" DROP COLUMN ").appendIdentifier(columnIdent);
                 statements.add(drop);
 
                 // 4) RENAME temp column to original column name
-                SQLFragment rename = new SQLFragment("ALTER TABLE ");
+                SQLFragment rename = SQLFragment.unsafe("ALTER TABLE ");
                 rename.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 rename.unsafeAppend(" RENAME COLUMN ").appendIdentifier(tempColumnIdent).unsafeAppend(" TO ").appendIdentifier(columnIdent);
                 statements.add(rename);
@@ -853,7 +895,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                 DatabaseIdentifier tempColumnIdent = makePropertyIdentifier(tempColumnName);
 
                 // 1) ADD temp column of text type
-                SQLFragment addTemp = new SQLFragment("ALTER TABLE ");
+                SQLFragment addTemp = SQLFragment.unsafe("ALTER TABLE ");
                 addTemp.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 addTemp.unsafeAppend(" ADD COLUMN ").append(getSqlColumnSpec(column, tempColumnName));
                 statements.add(addTemp);
@@ -862,7 +904,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                 //    - NULL array -> NULL
                 //    - empty array -> NULL
                 //    - non-empty array -> concatenate array elements with comma (', ')
-                SQLFragment update = new SQLFragment("UPDATE ");
+                SQLFragment update = SQLFragment.unsafe("UPDATE ");
                 update.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 update.unsafeAppend(" SET ").appendIdentifier(tempColumnIdent).unsafeAppend(" = CASE ");
                 update.unsafeAppend(" WHEN ").appendIdentifier(columnIdent).unsafeAppend(" IS NULL THEN NULL ");
@@ -871,13 +913,13 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                 statements.add(update);
 
                 // 3) DROP original column
-                SQLFragment drop = new SQLFragment("ALTER TABLE ");
+                SQLFragment drop = SQLFragment.unsafe("ALTER TABLE ");
                 drop.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 drop.unsafeAppend(" DROP COLUMN ").appendIdentifier(columnIdent);
                 statements.add(drop);
 
                 // 4) RENAME temp column to original column name
-                SQLFragment rename = new SQLFragment("ALTER TABLE ");
+                SQLFragment rename = SQLFragment.unsafe("ALTER TABLE ");
                 rename.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 rename.unsafeAppend(" RENAME COLUMN ").appendIdentifier(tempColumnIdent).unsafeAppend(" TO ").appendIdentifier(columnIdent);
                 statements.add(rename);
@@ -889,7 +931,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                 DatabaseIdentifier tempColumnIdent = makePropertyIdentifier(tempColumnName);
 
                 // 1) ADD temp column of array type (e.g., text[])
-                SQLFragment addTemp = new SQLFragment("ALTER TABLE ");
+                SQLFragment addTemp = SQLFragment.unsafe("ALTER TABLE ");
                 addTemp.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 addTemp.unsafeAppend(" ADD COLUMN ").append(getSqlColumnSpec(column, tempColumnName));
                 statements.add(addTemp);
@@ -897,7 +939,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                 // 2) UPDATE: copy converted value to temp column as single-element array
                 //    - NULL or blank ('') -> empty array []
                 //    - otherwise -> single-element array [text]
-                SQLFragment update = new SQLFragment("UPDATE ");
+                SQLFragment update = SQLFragment.unsafe("UPDATE ");
                 update.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 update.unsafeAppend(" SET ").appendIdentifier(tempColumnIdent);
                 update.unsafeAppend(" = CASE WHEN ").appendIdentifier(columnIdent).unsafeAppend(" IS NULL OR ").appendIdentifier(columnIdent).unsafeAppend(" = '' THEN ARRAY[]::text[] ELSE ARRAY[");
@@ -905,34 +947,34 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                 statements.add(update);
 
                 // 3) DROP original column
-                SQLFragment drop = new SQLFragment("ALTER TABLE ");
+                SQLFragment drop = SQLFragment.unsafe("ALTER TABLE ");
                 drop.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 drop.unsafeAppend(" DROP COLUMN ").appendIdentifier(columnIdent);
                 statements.add(drop);
 
                 // 4) RENAME temp column to original column name
-                SQLFragment rename = new SQLFragment("ALTER TABLE ");
+                SQLFragment rename = SQLFragment.unsafe("ALTER TABLE ");
                 rename.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 rename.unsafeAppend(" RENAME COLUMN ").appendIdentifier(tempColumnIdent).unsafeAppend(" TO ").appendIdentifier(columnIdent);
                 statements.add(rename);
             }
             else
             {
-                String dbType;
+                SQLFragment dbType;
                 if (column.getJdbcType().isText())
                 {
                     // Using the common default max size to make type change to text
                     dbType = column.getSize() == -1 || column.getSize() > SqlDialect.MAX_VARCHAR_SIZE ?
-                        getSqlTypeName(JdbcType.LONGVARCHAR) :
-                        getSqlTypeName(column.getJdbcType()) + "(" + column.getSize().toString() + ")";
+                        Objects.requireNonNull(getSqlTypeNameAsSql(JdbcType.LONGVARCHAR)) :
+                        Objects.requireNonNull(getSqlTypeNameAsSql(column.getJdbcType())).unsafeAppend("(").appendValue(column.getSize()).unsafeAppend(")");
                 }
                 else if (column.getJdbcType().isDecimal())
                 {
-                    dbType = getSqlTypeName(column.getJdbcType()) + DEFAULT_DECIMAL_SCALE_PRECISION;
+                    dbType = Objects.requireNonNull(getSqlTypeNameAsSql(column.getJdbcType())).unsafeAppend(DEFAULT_DECIMAL_SCALE_PRECISION);
                 }
                 else
                 {
-                    dbType = getSqlTypeName(column.getJdbcType());
+                    dbType = Objects.requireNonNull(getSqlTypeNameAsSql(column.getJdbcType()));
                 }
 
                 SQLFragment clause = new SQLFragment();
@@ -943,14 +985,13 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
 
         if (!nonDateTimeClauses.isEmpty())
         {
-            SQLFragment alter = new SQLFragment("ALTER TABLE ");
+            SQLFragment alter = SQLFragment.unsafe("ALTER TABLE ");
             alter.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
             alter.unsafeAppend(" ");
-            String sep = "";
+            SQLFragment.SqlSeparator sep = SQLFragment.sep("", ", ");
             for (SQLFragment c : nonDateTimeClauses)
             {
-                alter.append(sep).append(c);
-                sep = ", ";
+                alter.append(sep.next()).append(c);
             }
             statements.add(alter);
         }
@@ -967,7 +1008,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
             DatabaseIdentifier newIdentifier = makePropertyIdentifier(oldToNew.getValue());
             if (!oldIdentifier.equals(newIdentifier))
             {
-                SQLFragment f = new SQLFragment("ALTER TABLE ");
+                SQLFragment f = SQLFragment.unsafe("ALTER TABLE ");
                 f.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 f.unsafeAppend(" RENAME COLUMN ").appendIdentifier(oldIdentifier).unsafeAppend(" TO ").appendIdentifier(newIdentifier);
                 statements.add(f);
@@ -982,10 +1023,10 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
         List<SQLFragment> sqlParts = new ArrayList<>();
         for (PropertyStorageSpec prop : change.getColumns())
         {
-            SQLFragment sql = new SQLFragment("DROP COLUMN ");
+            SQLFragment sql = SQLFragment.unsafe("DROP COLUMN ");
             if (prop.getExactName())
             {
-                sql.append(quoteIdentifier(prop.getName()));
+                sql.appendIdentifier(quoteIdentifier(prop.getName()));
             }
             else
             {
@@ -994,7 +1035,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
             sqlParts.add(sql);
         }
 
-        SQLFragment f = new SQLFragment("ALTER TABLE ");
+        SQLFragment f = SQLFragment.unsafe("ALTER TABLE ");
         f.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
         f.unsafeAppend(" ").append(sqlParts, ", ");
         return f;
@@ -1020,24 +1061,23 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
             }
         }
 
-        SQLFragment alter = new SQLFragment("ALTER TABLE ");
+        SQLFragment alter = SQLFragment.unsafe("ALTER TABLE ");
         alter.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
         alter.unsafeAppend(" ");
-        String sep = "";
+        SQLFragment.SqlSeparator sep = SQLFragment.sep("", ", ");
         for (SQLFragment col : columnSpecs)
         {
-            alter.append(sep);
+            alter.append(sep.next());
             alter.unsafeAppend("ADD COLUMN ");
             alter.append(col);
-            sep = ", ";
         }
         statements.add(alter);
         if (null != pkColumn)
         {
-            SQLFragment addPk = new SQLFragment("ALTER TABLE ");
+            SQLFragment addPk = SQLFragment.unsafe("ALTER TABLE ");
             addPk.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
             addPk.unsafeAppend(" ADD CONSTRAINT ").appendIdentifier(constraint.getName())
-                .unsafeAppend(" ").append(constraint.getType().toString()).unsafeAppend(" (")
+                .unsafeAppend(" ").append(constraint.getType().getSqlFragment()).unsafeAppend(" (")
                 .appendIdentifier(makePropertyIdentifier(pkColumn)).unsafeAppend(")");
             statements.add(addPk);
         }
@@ -1048,7 +1088,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     private List<SQLFragment> getDropConstraintsStatement(TableChange change)
     {
         return change.getConstraints().stream().map(constraint -> {
-            SQLFragment f = new SQLFragment("ALTER TABLE ");
+            SQLFragment f = SQLFragment.unsafe("ALTER TABLE ");
             f.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
             f.unsafeAppend(" DROP CONSTRAINT ").appendIdentifier(constraint.getName());
             return f;
@@ -1077,7 +1117,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                     .unsafeAppend(") THEN\nALTER TABLE ");
                 f.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 f.unsafeAppend(" ADD CONSTRAINT ").appendIdentifier(constraint.getName()).unsafeAppend(" ")
-                    .append(constraint.getType().toString()).unsafeAppend(" (")
+                    .append(constraint.getType().getSqlFragment()).unsafeAppend(" (")
                     .append(columns, ",")
                     .unsafeAppend(")").appendEOS().unsafeAppend("\nEND IF)").appendEOS().unsafeAppend("\nEND$$").appendEOS();
                 return f;
@@ -1109,7 +1149,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                 foreignKey.getTableInfoProvisioned() :
                 schema.getTable(foreignKey.getTableName());
             String constraintName = "fk_" + foreignKey.getColumnName() + "_" + change.getTableName() + "_" + tableInfo.getName();
-            SQLFragment fkFrag = new SQLFragment("CONSTRAINT ");
+            SQLFragment fkFrag = SQLFragment.unsafe("CONSTRAINT ");
             fkFrag.appendIdentifier(constraintName)
                 .unsafeAppend(" FOREIGN KEY (")
                 .appendIdentifier(makePropertyIdentifier(foreignKey.getColumnName()))
@@ -1121,7 +1161,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
             createTableSqlParts.add(fkFrag);
         }
 
-        SQLFragment create = new SQLFragment("CREATE TABLE ");
+        SQLFragment create = SQLFragment.unsafe("CREATE TABLE ");
         create.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
         create.unsafeAppend(" (").append(createTableSqlParts, ", ").unsafeAppend(")");
         statements.add(create);
@@ -1130,10 +1170,10 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
             // Making this just for consistent naming
             Constraint constraint = new Constraint(change.getTableName(), Constraint.CONSTRAINT_TYPES.PRIMARYKEY, false, null);
 
-            SQLFragment addPk = new SQLFragment("ALTER TABLE ");
+            SQLFragment addPk = SQLFragment.unsafe("ALTER TABLE ");
             addPk.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
             addPk.unsafeAppend(" ADD CONSTRAINT ").appendIdentifier(constraint.getName())
-                .unsafeAppend(" ").append(constraint.getType().toString()).unsafeAppend(" (")
+                .unsafeAppend(" ").append(constraint.getType().getSqlFragment()).unsafeAppend(" (")
                 .appendIdentifier(makePropertyIdentifier(pkColumn)).unsafeAppend(")");
             statements.add(addPk);
         }
@@ -1149,17 +1189,16 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
         for (PropertyStorageSpec.Index index : change.getIndexedColumns())
         {
             String newIndexName = nameIndex(change.getTableName(), index.columnNames);
-            SQLFragment f = new SQLFragment("CREATE ");
+            SQLFragment f = SQLFragment.unsafe("CREATE ");
             if (index.isUnique)
                 f.unsafeAppend("UNIQUE ");
             f.unsafeAppend("INDEX ").appendIdentifier(newIndexName).unsafeAppend(" ON ");
             f.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
             f.unsafeAppend(" (");
-            String separator = "";
+            SQLFragment.SqlSeparator separator = SQLFragment.sep("", ", ");
             for (String columnName : index.columnNames)
             {
-                f.append(separator).appendIdentifier(makePropertyIdentifier(columnName));
-                separator = ", ";
+                f.append(separator.next()).appendIdentifier(makePropertyIdentifier(columnName));
             }
             f.unsafeAppend(")");
             f.appendEOS();
@@ -1168,7 +1207,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
             if (index.isClustered)
             {
                 SQLFragment c = new SQLFragment();
-                c.append(PropertyStorageSpec.CLUSTER_TYPE.CLUSTER.toString()).unsafeAppend(" ");
+                c.unsafeAppend("CLUSTER ");
                 c.appendIdentifier(change.getSchemaName()).unsafeAppend(".").appendIdentifier(change.getTableName());
                 c.unsafeAppend(" USING ").appendIdentifier(newIndexName);
                 statements.add(c);
@@ -1192,16 +1231,16 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     {
         SQLFragment colSpec = new SQLFragment();
         colSpec.appendIdentifier(makePropertyIdentifier(columnName)).unsafeAppend(" ");
-        colSpec.append(getSqlTypeName(prop));
+        colSpec.append(getSqlTypeNameAsSql(prop));
 
         // Apply size and precision to varchar and Decimal types
         if (prop.getJdbcType() == JdbcType.VARCHAR && prop.getSize() != -1 && prop.getSize() <= SqlDialect.MAX_VARCHAR_SIZE)
         {
-            colSpec.unsafeAppend("(").append(prop.getSize().toString()).unsafeAppend(")");
+            colSpec.unsafeAppend("(").appendValue(prop.getSize()).unsafeAppend(")");
         }
         else if (prop.getJdbcType() == JdbcType.DECIMAL)
         {
-            colSpec.append(DEFAULT_DECIMAL_SCALE_PRECISION);
+            colSpec.unsafeAppend(DEFAULT_DECIMAL_SCALE_PRECISION);
         }
 
         // CONSIDER let the PropertyType to modify PropertyStorageSpec in the cosntructor
@@ -1216,12 +1255,12 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
             if (prop.getJdbcType() == JdbcType.BOOLEAN)
             {
                 colSpec.unsafeAppend(" DEFAULT ");
-                colSpec.append((Boolean)prop.getDefaultValue() ? getBooleanTRUE() : getBooleanFALSE());
+                colSpec.appendValue((Boolean)prop.getDefaultValue(), this);
             }
             else if (prop.getJdbcType() == JdbcType.VARCHAR)
             {
                 colSpec.unsafeAppend(" DEFAULT ");
-                colSpec.append(getStringHandler().quoteStringLiteral(prop.getDefaultValue().toString()));
+                colSpec.appendStringLiteral(prop.getDefaultValue().toString(), this);
             }
             else
             {
@@ -1252,7 +1291,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
 
         //rs = conn.getMetaData().getFunctions(dbName, tempSchemaName, "%");
 
-        new SqlSelector(coreSchema, "SELECT proname AS SPECIFIC_NAME, CAST(proargtypes AS VARCHAR) FROM pg_proc WHERE pronamespace=(select oid from pg_namespace where nspname = ?)", DbSchema.getTemp().getName()).forEach(
+        new SqlSelector(coreSchema, SQLFragment.unsafe("SELECT proname AS SPECIFIC_NAME, CAST(proargtypes AS VARCHAR) FROM pg_proc WHERE pronamespace=(select oid from pg_namespace where nspname = ?)", DbSchema.getTemp().getName())).forEach(
             new ForEachBlock<>()
             {
                 private Map<String, String> _types = null;
@@ -1263,19 +1302,18 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
                     if (null == _types)
                     {
                         _types = new HashMap<>();
-                        new SqlSelector(coreSchema, "SELECT CAST(oid AS VARCHAR) as oid, typname, (select nspname from pg_namespace where oid = typnamespace) as nspname FROM pg_type").forEach(type ->
+                        new SqlSelector(coreSchema, SQLFragment.unsafe("SELECT CAST(oid AS VARCHAR) as oid, typname, (select nspname from pg_namespace where oid = typnamespace) as nspname FROM pg_type")).forEach(type ->
                             _types.put(type.getString(1), quoteIdentifier(type.getString(3)) + "." + quoteIdentifier(type.getString(2))));
                     }
 
                     String name = rs.getString(1);
                     String[] oids = StringUtils.split(rs.getString(2), ' ');
-                    SQLFragment drop = new SQLFragment("DROP FUNCTION temp.").append(name);
+                    SQLFragment drop = SQLFragment.unsafe("DROP FUNCTION temp.").appendIdentifier(quoteIdentifier(name));
                     drop.unsafeAppend("(");
-                    String comma = "";
+                    SQLFragment.SqlSeparator comma = SQLFragment.sep("", ",");
                     for (String oid : oids)
                     {
-                        drop.append(comma).append(_types.get(oid));
-                        comma = ",";
+                        drop.append(comma.next()).appendIdentifier(_types.get(oid));
                     }
                     drop.unsafeAppend(")");
 
@@ -1315,16 +1353,26 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     }
 
     @Override
+    public SQLFragment array_unnest(JdbcType elementType, Collection<?> values)
+    {
+        // A typed array lets the JDBC driver pick the element type even when the first element is null
+        Object[] array = values.toArray(n -> (Object[]) Array.newInstance(elementType.getJavaClass(), n));
+        return SQLFragment.unsafe("SELECT unnest(CAST(? AS ")
+            .append(getSqlTypeNameAsSql(elementType))
+            .unsafeAppend("[]))")
+            .add(array);
+    }
+
+    @Override
     public SQLFragment array_construct(SQLFragment[] elements)
     {
         SQLFragment ret = new SQLFragment();
         ret.unsafeAppend("ARRAY[");
-        String separator = "";
+        SQLFragment.SqlSeparator separator = SQLFragment.sep("", ", ");
         for (SQLFragment element : elements)
         {
-            ret.append(separator);
+            ret.append(separator.next());
             ret.append(element);
-            separator = ", ";
         }
         ret.unsafeAppend("]");
         return ret;
@@ -1333,7 +1381,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     @Override
     public SQLFragment array_is_empty(SQLFragment a)
     {
-        return new SQLFragment("(cardinality(").append(a).unsafeAppend(")=0)");
+        return SQLFragment.unsafe("(cardinality(").append(a).unsafeAppend(")=0)");
     }
 
     @Override
@@ -1355,7 +1403,7 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     @Override
     public SQLFragment array_none_in_array(SQLFragment a, SQLFragment b)
     {
-        return new SQLFragment(" NOT (").append(array_some_in_array(a, b)).unsafeAppend(")");
+        return SQLFragment.unsafe(" NOT (").append(array_some_in_array(a, b)).unsafeAppend(")");
     }
 
     @Override
@@ -1403,17 +1451,16 @@ abstract class PostgreSql92Dialect extends BasePostgreSqlDialect
     @Override
     public SQLFragment array_element_like(SQLFragment a, String... values)
     {
-        SQLFragment sql = new SQLFragment("(");
-        String sep = "";
+        SQLFragment sql = SQLFragment.unsafe("(");
+        SQLFragment.SqlSeparator sep = SQLFragment.sep("", " AND ");
         for (String value : values)
         {
-            sql.append(sep);
+            sql.append(sep.next());
             sql.unsafeAppend("EXISTS (SELECT 1 FROM unnest(");
             sql.append(a);
             sql.unsafeAppend(") AS _elem WHERE _elem");
             appendCaseInsensitiveLikeClause(sql, value);
             sql.unsafeAppend(")");
-            sep = " AND ";
         }
         sql.unsafeAppend(")");
         return sql;

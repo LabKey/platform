@@ -27,6 +27,7 @@ import org.jetbrains.annotations.Nullable;
 import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
+import org.labkey.announcements.config.AnnouncementEmailConfig;
 import org.labkey.announcements.model.AnnouncementDigestProvider;
 import org.labkey.announcements.model.AnnouncementFullModel;
 import org.labkey.announcements.model.AnnouncementManager;
@@ -38,6 +39,7 @@ import org.labkey.announcements.model.MessageBoardContributorRole;
 import org.labkey.announcements.model.Permissions;
 import org.labkey.announcements.model.Settings;
 import org.labkey.announcements.query.AnnouncementSchema;
+import org.labkey.announcements.query.AnnouncementTable;
 import org.labkey.api.action.ApiResponse;
 import org.labkey.api.action.ApiSimpleResponse;
 import org.labkey.api.action.ConfirmAction;
@@ -55,6 +57,7 @@ import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.announcements.CommSchema;
 import org.labkey.api.announcements.EmailOption;
+import org.labkey.api.announcements.api.Announcement;
 import org.labkey.api.announcements.api.AnnouncementService;
 import org.labkey.api.announcements.api.DiscussionSrcTypeProvider;
 import org.labkey.api.attachments.AttachmentFile;
@@ -62,10 +65,12 @@ import org.labkey.api.attachments.AttachmentForm;
 import org.labkey.api.attachments.AttachmentParent;
 import org.labkey.api.attachments.AttachmentService;
 import org.labkey.api.attachments.BaseDownloadAction;
+import org.labkey.api.attachments.ByteArrayAttachmentFile;
 import org.labkey.api.data.ActionButton;
 import org.labkey.api.data.BeanViewForm;
 import org.labkey.api.data.ButtonBar;
 import org.labkey.api.data.ColumnInfo;
+import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerFilter;
 import org.labkey.api.data.ContainerManager;
@@ -75,8 +80,10 @@ import org.labkey.api.data.DataRegion;
 import org.labkey.api.data.DataRegionSelection;
 import org.labkey.api.data.DisplayColumn;
 import org.labkey.api.data.RenderContext;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.SqlExecutor;
+import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.message.digest.DailyMessageDigest;
@@ -95,6 +102,7 @@ import org.labkey.api.query.UserIdRenderer;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.ActionNames;
 import org.labkey.api.security.Group;
+import org.labkey.api.security.MutableSecurityPolicy;
 import org.labkey.api.security.RequiresAnyOf;
 import org.labkey.api.security.RequiresLogin;
 import org.labkey.api.security.RequiresNoPermission;
@@ -102,6 +110,7 @@ import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.RequiresSiteAdmin;
 import org.labkey.api.security.SecurityLogger;
 import org.labkey.api.security.SecurityManager;
+import org.labkey.api.security.SecurityPolicyManager;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserManager;
 import org.labkey.api.security.permissions.AbstractContainerScopingTest;
@@ -110,6 +119,7 @@ import org.labkey.api.security.permissions.DeletePermission;
 import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
+import org.labkey.api.security.roles.AuthorRole;
 import org.labkey.api.security.roles.EditorRole;
 import org.labkey.api.security.roles.FolderAdminRole;
 import org.labkey.api.security.roles.ReaderRole;
@@ -144,11 +154,13 @@ import org.labkey.api.wiki.WikiRendererType;
 import org.labkey.api.writer.HtmlWriter;
 import org.springframework.beans.PropertyValue;
 import org.springframework.beans.PropertyValues;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 import org.springframework.web.servlet.ModelAndView;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -632,7 +644,7 @@ public class AnnouncementsController extends SpringActionController
         {
             if (!getPermissions().allowRead(ann))
             {
-                throw new UnauthorizedException();
+                throw createUnreadableThreadException(getContainer(), getUser());
             }
         }
 
@@ -641,7 +653,8 @@ public class AnnouncementsController extends SpringActionController
         public Pair<AttachmentParent, String> getAttachment(AttachmentForm form)
         {
             AnnouncementModel ann = getAnnouncement(form);
-            verifyPermissions(ann);
+            // A response's own member list is a stale snapshot, so check read against the thread itself
+            verifyPermissions(null == ann.getParent() ? ann : AnnouncementManager.getAnnouncement(getContainer(), ann.getParent()));
 
             return new Pair<>(ann.getAttachmentParent(), form.getName());
         }
@@ -823,7 +836,7 @@ public class AnnouncementsController extends SpringActionController
 
             if (null != insert.getParent())
             {
-                AnnouncementModel parent = AnnouncementManager.getAnnouncement(c, insert.getParent());
+                AnnouncementModel parent = getReadableThread(null, insert.getParent(), false);
                 // A response's own member list is a stale snapshot, so allowResponse() must see the thread itself
                 if (null == parent || null != parent.getParent())
                     throw createThreadNotFoundException(c);
@@ -946,7 +959,7 @@ public class AnnouncementsController extends SpringActionController
             Container c = getContainer();
 
             if (null != form.getParentId())
-                parent = AnnouncementManager.getAnnouncement(c, form.getParentId());
+                parent = getReadableThread(null, form.getParentId(), false);
 
             if (null == parent || null != parent.getParent())
             {
@@ -1253,15 +1266,9 @@ public class AnnouncementsController extends SpringActionController
             form.setOldValues(oldAnn);
             AnnouncementModel update = form.getBean();
 
-            // Ensure that requested announcement's container matches current container (where perms have been checked)
-            if (!getContainer().getId().equals(update.getContainerId()))
-            {
-                throw new UnauthorizedException();
-            }
-
             try
             {
-                AnnouncementManager.updateAnnouncement(getUser(), update, getAttachmentFileList());
+                AnnouncementManager.updateAnnouncement(getContainer(), getUser(), oldAnn.getRowId(), update, getAttachmentFileList());
             }
             catch (RuntimeValidationException e)
             {
@@ -1628,6 +1635,12 @@ public class AnnouncementsController extends SpringActionController
     private static NotFoundException createThreadNotFoundException(Container c)
     {
         return new NotFoundException("Could not find " + getSettings(c).getConversationName().toLowerCase());
+    }
+
+    // GH Issue 1662: an unreadable thread looks missing, except that guests must still be prompted to log in
+    private static RuntimeException createUnreadableThreadException(Container c, @Nullable User user)
+    {
+        return null == user || user.isGuest() ? new UnauthorizedException() : createThreadNotFoundException(c);
     }
     
     public static class AnnouncementDeleteForm extends ReturnUrlForm
@@ -2063,7 +2076,7 @@ public class AnnouncementsController extends SpringActionController
         if (!displayAll)
         {
             if (settings.hasExpires())
-                filter.addWhereClause("Expires IS NULL OR Expires > ?", new Object[]{new Date(System.currentTimeMillis() - DateUtils.MILLIS_PER_DAY)});
+                filter.addWhereClause(SQLFragment.unsafe("Expires IS NULL OR Expires > ?", new Date(System.currentTimeMillis() - DateUtils.MILLIS_PER_DAY)));
         }
 
         return filter;
@@ -2302,13 +2315,17 @@ public class AnnouncementsController extends SpringActionController
 
         protected void init(Container c, AnnouncementFullModel ann, URLHelper currentURL, Permissions perm, boolean isResponse, boolean print)
         {
-            if (null == c || !perm.allowRead(ann))
-            {
+            if (null == c)
                 throw new UnauthorizedException();
-            }
 
             if (null == ann)
                 throw createThreadNotFoundException(c);
+
+            if (!perm.allowRead(ann))
+            {
+                ViewContext context = HttpView.currentContext();
+                throw createUnreadableThreadException(c, null == context ? null : context.getUser());
+            }
 
             ThreadViewBean bean = getModelBean();
             bean.announcementModel = ann;
@@ -2483,9 +2500,10 @@ public class AnnouncementsController extends SpringActionController
                 throw new UnauthorizedException();
             }
             Permissions perm = getPermissions(threadContainer, getUser(), getSettings(threadContainer));
+            // GH Issue 1662: report an unreadable thread as missing
             if (!perm.allowRead(ann))
             {
-                throw new UnauthorizedException();
+                throw new NotFoundException("No such message thread: " + id);
             }
 
             // We track the subscriptions on the last post for the thread
@@ -2498,12 +2516,12 @@ public class AnnouncementsController extends SpringActionController
             // Remove or add the thread-level subscription from the database table
             if (bean.isUnsubscribe())
             {
-                new SqlExecutor(CommSchema.getInstance().getSchema()).execute("DELETE FROM comm.userlist WHERE UserId = ? AND MessageId = ?", getUser(), postId);
+                new SqlExecutor(CommSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("DELETE FROM comm.userlist WHERE UserId = ? AND MessageId = ?", getUser(), postId));
             }
             else if (!ann.getMemberListIds().contains(getUser().getUserId()))
             {
-                new SqlExecutor(CommSchema.getInstance().getSchema()).execute("INSERT INTO comm.userlist (UserId, MessageId) SELECT ? AS UserId, ? AS MessageId WHERE NOT EXISTS (SELECT * FROM comm.userlist WHERE UserId = ? AND MessageId = ?)",
-                        getUser(), postId, getUser(), postId);
+                new SqlExecutor(CommSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("INSERT INTO comm.userlist (UserId, MessageId) SELECT ? AS UserId, ? AS MessageId WHERE NOT EXISTS (SELECT * FROM comm.userlist WHERE UserId = ? AND MessageId = ?)",
+                        getUser(), postId, getUser(), postId));
             }
             return true;
         }
@@ -2701,9 +2719,9 @@ public class AnnouncementsController extends SpringActionController
         }
     }
 
-    private @Nullable AnnouncementModel getThread(Container container, Integer rowId, String entityId)
+    private @Nullable AnnouncementFullModel getThread(Container container, Integer rowId, String entityId)
     {
-        AnnouncementModel thread = null;
+        AnnouncementFullModel thread = null;
 
         if (rowId != null)
             thread = AnnouncementManager.getAnnouncement(container, rowId);
@@ -2769,7 +2787,7 @@ public class AnnouncementsController extends SpringActionController
             // Ensure parent exists
             if (form.isReply())
             {
-                var parentThread = getThread(getContainer(), null, newThread.getParent());
+                var parentThread = getReadableThread(null, newThread.getParent(), false);
 
                 if (parentThread == null || parentThread.getParent() != null)
                 {
@@ -2816,7 +2834,7 @@ public class AnnouncementsController extends SpringActionController
         @Override
         public Object execute(ThreadIdentityForm form, BindException errors)
         {
-            var thread = getThread(getContainer(), form.getRowId(), form.getEntityId());
+            var thread = getReadableThread(form.getRowId(), form.getEntityId(), false);
 
             if (thread == null)
             {
@@ -2848,6 +2866,35 @@ public class AnnouncementsController extends SpringActionController
         }
     }
 
+    // GH Issue 1662: the announcement schema applies secure board member lists and, optionally, moderation, so API
+    // reads go through it
+    private static Set<Integer> getReadableRowIds(User user, Container c, SimpleFilter filter, boolean approvedOnly)
+    {
+        AnnouncementSchema schema = new AnnouncementSchema(user, c);
+        ContainerFilter cf = ContainerFilter.current(c, user);
+        TableInfo table = approvedOnly ? schema.createAnnouncementTable(cf) : new AnnouncementTable(schema, cf, new SimpleFilter());
+        return new HashSet<>(new TableSelector(table, List.of(table.getColumn("RowId")), filter, null).getArrayList(Integer.class));
+    }
+
+    // Reports an unreadable thread as missing, so callers can't probe for its existence. Write callers pass
+    // approvedOnly=false so moderators can act on unapproved threads.
+    private @Nullable AnnouncementFullModel getReadableThread(Integer rowId, String entityId, boolean approvedOnly)
+    {
+        AnnouncementFullModel thread = getThread(getContainer(), rowId, entityId);
+
+        if (thread == null)
+            return null;
+
+        // Secure boards are rare, so skip the query when only folder read matters; the model lacks Approved for moderation
+        if (!approvedOnly && !getSettings().isSecureOn())
+            return getContainer().hasPermission(getUser(), ReadPermission.class) ? thread : null;
+
+        if (getReadableRowIds(getUser(), getContainer(), new SimpleFilter(FieldKey.fromParts("RowId"), thread.getRowId()), approvedOnly).isEmpty())
+            return null;
+
+        return thread;
+    }
+
     @RequiresPermission(ReadPermission.class)
     public static class GetDiscussionsAction extends ReadOnlyApiAction<GetDiscussionsForm>
     {
@@ -2861,7 +2908,19 @@ public class AnnouncementsController extends SpringActionController
         @Override
         public Object execute(GetDiscussionsForm form, BindException errors)
         {
-            return success(AnnouncementManager.getDiscussions(getContainer(), form.getDiscussionSrcIdentifier()));
+            List<AnnouncementModel> discussions = AnnouncementManager.getDiscussions(getContainer(), form.getDiscussionSrcIdentifier());
+
+            // getDiscussions() already omits unapproved threads, so only a secure board needs the schema check
+            if (!AnnouncementManager.getMessageBoardSettings(getContainer()).isSecureOn())
+                return success(discussions);
+
+            SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("DiscussionSrcIdentifier"), form.getDiscussionSrcIdentifier())
+                .addCondition(FieldKey.fromParts("Parent"), null, CompareType.ISBLANK);
+            Set<Integer> readable = getReadableRowIds(getUser(), getContainer(), filter, true);
+
+            return success(discussions.stream()
+                .filter(thread -> readable.contains(thread.getRowId()))
+                .toList());
         }
     }
 
@@ -2878,7 +2937,7 @@ public class AnnouncementsController extends SpringActionController
         @Override
         public Object execute(ThreadIdentityForm form, BindException errors)
         {
-            AnnouncementModel thread = getThread(getContainer(), form.getRowId(), form.getEntityId());
+            AnnouncementModel thread = getReadableThread(form.getRowId(), form.getEntityId(), true);
 
             if (thread == null)
             {
@@ -2904,7 +2963,7 @@ public class AnnouncementsController extends SpringActionController
         public Object execute(ThreadForm form, BindException errors)
         {
             var rawThread = form.getThread();
-            var thread = getThread(getContainer(), rawThread.getRowId(), rawThread.getEntityId());
+            var thread = getReadableThread(rawThread.getRowId(), rawThread.getEntityId(), false);
 
             if (thread == null)
             {
@@ -2921,12 +2980,17 @@ public class AnnouncementsController extends SpringActionController
 
             try
             {
-                AnnouncementManager.updateAnnouncement(getUser(), updatedThread, getAttachmentFileList());
+                AnnouncementManager.updateAnnouncement(getContainer(), getUser(), thread.getRowId(), updatedThread, getAttachmentFileList());
+            }
+            catch (UnauthorizedException | NotFoundException e)
+            {
+                throw e;
             }
             catch (Exception e)
             {
                 errors.reject(ERROR_MSG, "Failed to update thread in folder " + getContainer().getPath());
                 errors.reject(ERROR_MSG, e.getMessage() == null ? e.toString() : e.getMessage());
+                return null;
             }
 
             updatedThread = getThread(getContainer(), updatedThread.getRowId(), updatedThread.getEntityId());
@@ -2939,6 +3003,24 @@ public class AnnouncementsController extends SpringActionController
 
             return success(updatedThread);
         }
+    }
+
+    private static AnnouncementModel insertTestPost(Container c, User user, String title, @Nullable AnnouncementModel parent, User... members) throws Exception
+    {
+        return insertTestPost(c, user, title, parent, List.of(), members);
+    }
+
+    private static AnnouncementModel insertTestPost(Container c, User user, String title, @Nullable AnnouncementModel parent, List<AttachmentFile> files, User... members) throws Exception
+    {
+        AnnouncementModel post = new AnnouncementModel();
+        post.setTitle(title);
+        post.setBody("body");
+        if (parent != null)
+            post.setParent(parent.getEntityId());
+        // insertAnnouncement rebuilds memberListIds from memberListInput, so set the input, not the ids directly.
+        if (members.length > 0)
+            post.setMemberListInput(Arrays.stream(members).map(member -> String.valueOf(member.getUserId())).collect(Collectors.joining("\n")));
+        return AnnouncementManager.insertAnnouncement(c, user, post, files, false);
     }
 
     public static class ContainerScopingTestCase extends AbstractContainerScopingTest
@@ -2954,10 +3036,7 @@ public class AnnouncementsController extends SpringActionController
             // (cross-container by design), so each test addresses B's thread through a folder-A request.
             _folderA = getSharedContainer("A");
             _folderB = getSharedContainer("B");
-            AnnouncementModel insert = new AnnouncementModel();
-            insert.setTitle("Container scoping test thread");
-            insert.setBody("body");
-            _thread = AnnouncementManager.insertAnnouncement(_folderB, getAdmin(), insert, null, false);
+            _thread = insertTestPost(_folderB, getAdmin(), "Container scoping test thread", null);
         }
 
         @Test
@@ -2969,7 +3048,7 @@ public class AnnouncementsController extends SpringActionController
             // Negative: the @RequiresPermission(ReadPermission) gate only proves read on folder A; a caller who
             // cannot read the thread's own folder must not be able to subscribe to it.
             User readerA = createUserInRole(_folderA, ReaderRole.class);
-            assertStatus(HttpServletResponse.SC_FORBIDDEN, post(url, readerA));
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, post(url, readerA));
 
             // Positive control: the same subscription succeeds (302 to the success URL) once the caller can also
             // read the thread's folder.
@@ -2993,19 +3072,14 @@ public class AnnouncementsController extends SpringActionController
             User member = createUserInRole(secure, ReaderRole.class);
             User nonMember = createUserInRole(secure, ReaderRole.class);
 
-            AnnouncementModel insert = new AnnouncementModel();
-            insert.setTitle("Secure member-list test thread");
-            insert.setBody("body");
-            // insertAnnouncement rebuilds memberListIds from memberListInput, so set the input, not the ids directly.
-            insert.setMemberListInput(String.valueOf(member.getUserId()));
-            AnnouncementModel secureThread = AnnouncementManager.insertAnnouncement(secure, getAdmin(), insert, null, false);
+            AnnouncementModel secureThread = insertTestPost(secure, getAdmin(), "Secure member-list test thread", null, member);
 
             ActionURL url = new ActionURL(SubscribeThreadAction.class, secure)
                     .addParameter("threadId", secureThread.getEntityId());
 
             // Negative: a reader of the secure board who is not on the member list cannot read the thread, so cannot
             // subscribe. Under the old container-ReadPermission check this incorrectly succeeded.
-            assertStatus(HttpServletResponse.SC_FORBIDDEN, post(url, nonMember));
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, post(url, nonMember));
 
             // Positive control: a reader who is on the member list can read the thread, so the subscription succeeds.
             assertStatus(HttpServletResponse.SC_FOUND, post(url, member));
@@ -3024,23 +3098,9 @@ public class AnnouncementsController extends SpringActionController
             for (User user : List.of(member, nonMember, editor))
                 grantRole(user, _folderA, ReaderRole.class);
 
-            AnnouncementModel memberThread = new AnnouncementModel();
-            memberThread.setTitle("Member thread");
-            memberThread.setBody("body");
-            memberThread.setMemberListInput(String.valueOf(member.getUserId()));
-            memberThread = AnnouncementManager.insertAnnouncement(secure, getAdmin(), memberThread, null, false);
-
-            AnnouncementModel response = new AnnouncementModel();
-            response.setTitle("Member thread response");
-            response.setBody("body");
-            response.setParent(memberThread.getEntityId());
-            response.setMemberListInput(String.valueOf(member.getUserId()));
-            response = AnnouncementManager.insertAnnouncement(secure, getAdmin(), response, null, false);
-
-            AnnouncementModel otherThread = new AnnouncementModel();
-            otherThread.setTitle("Other thread");
-            otherThread.setBody("body");
-            otherThread = AnnouncementManager.insertAnnouncement(secure, getAdmin(), otherThread, null, false);
+            AnnouncementModel memberThread = insertTestPost(secure, getAdmin(), "Member thread", null, member);
+            AnnouncementModel response = insertTestPost(secure, getAdmin(), "Member thread response", memberThread, member);
+            AnnouncementModel otherThread = insertTestPost(secure, getAdmin(), "Other thread", null);
 
             Set<Integer> all = Set.of(memberThread.getRowId(), response.getRowId(), otherThread.getRowId());
             assertEquals(Set.of(), queryRowIds(nonMember, secure, AnnouncementSchema.ANNOUNCEMENT_TABLE_NAME));
@@ -3064,6 +3124,84 @@ public class AnnouncementsController extends SpringActionController
             assertEquals(all, only(queryRowIds(editor, secure, AnnouncementSchema.ANNOUNCEMENT_TABLE_NAME), all));
         }
 
+        // GH Issue 1662
+        @Test
+        public void testReadApisEnforceSecureBoardMemberList() throws Exception
+        {
+            Container secure = getSecureBoard();
+            User member = createUserInRole(secure, ReaderRole.class);
+            User nonMember = createUserInRole(secure, ReaderRole.class);
+            User editor = createUserInRole(secure, EditorRole.class);
+
+            String identifier = "GH1662-" + GUID.makeGUID();
+            AnnouncementModel memberThread = insertDiscussion(secure, identifier, String.valueOf(member.getUserId()));
+            AnnouncementModel otherThread = insertDiscussion(secure, identifier, null);
+
+            assertEquals(Set.of(), getDiscussionRowIds(nonMember, secure, identifier));
+            assertEquals(Set.of(memberThread.getRowId()), getDiscussionRowIds(member, secure, identifier));
+            assertEquals(Set.of(memberThread.getRowId(), otherThread.getRowId()), getDiscussionRowIds(editor, secure, identifier));
+
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, getThreadResponse(nonMember, secure, memberThread));
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, getThreadResponse(member, secure, otherThread));
+            assertStatus(HttpServletResponse.SC_OK, getThreadResponse(member, secure, memberThread));
+            assertStatus(HttpServletResponse.SC_OK, getThreadResponse(editor, secure, otherThread));
+        }
+
+        // GH Issue 1662
+        @Test
+        public void testGetThreadHidesUnapprovedThread() throws Exception
+        {
+            User reader = createUserInRole(_folderB, ReaderRole.class);
+            AnnouncementModel pending = insertDiscussion(_folderB, null, null);
+            TableInfo announcements = CommSchema.getInstance().getTableInfoAnnouncements();
+            new SqlExecutor(announcements.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(announcements).unsafeAppend(" SET Approved = NULL WHERE RowId = ?", pending.getRowId()));
+
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, getThreadResponse(reader, _folderB, pending));
+            assertStatus(HttpServletResponse.SC_OK, getThreadResponse(reader, _folderB, _thread));
+        }
+
+        // GH Issue 1662
+        @Test
+        public void testServiceGetDiscussionsSkipsSecureBoard() throws Exception
+        {
+            String identifier = "GH1662-" + GUID.makeGUID();
+            AnnouncementModel normal = insertDiscussion(_folderB, identifier, null);
+            List<Integer> found = AnnouncementService.get().getDiscussions(_folderB, identifier, true).stream().map(Announcement::getRowId).toList();
+            assertEquals(List.of(normal.getRowId()), found);
+            assertEquals(Set.of(normal.getRowId()), getDiscussionRowIds(createUserInRole(_folderB, ReaderRole.class), _folderB, identifier));
+
+            Container secure = getSecureBoard();
+            insertDiscussion(secure, identifier, null);
+            assertTrue(AnnouncementService.get().getDiscussions(secure, identifier, true).isEmpty());
+        }
+
+        private AnnouncementModel insertDiscussion(Container c, @Nullable String identifier, @Nullable String memberListInput) throws Exception
+        {
+            AnnouncementModel insert = new AnnouncementModel();
+            insert.setTitle("Read API test thread");
+            insert.setBody("body");
+            insert.setDiscussionSrcIdentifier(identifier);
+            insert.setMemberListInput(memberListInput);
+            return AnnouncementManager.insertAnnouncement(c, getAdmin(), insert, null, false);
+        }
+
+        private Set<Integer> getDiscussionRowIds(User user, Container c, String identifier) throws Exception
+        {
+            ActionURL url = new ActionURL(GetDiscussionsAction.class, c).addParameter("discussionSrcIdentifier", identifier);
+            MockHttpServletResponse response = get(url, user);
+            assertStatus(HttpServletResponse.SC_OK, response);
+            var data = new JSONObject(response.getContentAsString()).getJSONArray("data");
+            Set<Integer> rowIds = new HashSet<>();
+            for (int i = 0; i < data.length(); i++)
+                rowIds.add(data.getJSONObject(i).getInt("rowId"));
+            return rowIds;
+        }
+
+        private MockHttpServletResponse getThreadResponse(User user, Container c, AnnouncementModel thread) throws Exception
+        {
+            return get(new ActionURL(GetThreadAction.class, c).addParameter("rowId", thread.getRowId()), user);
+        }
+
         // GH Issue 1637: on a secure board, AnnouncementSubscription rows are the member list that grants read
         @Test
         public void testSubscriptionTableEnforcesSecureBoardMemberList() throws Exception
@@ -3075,19 +3213,9 @@ public class AnnouncementsController extends SpringActionController
             User editor = createUserInRole(secure, EditorRole.class);
             grantRole(nonMember, _folderA, ReaderRole.class);
 
-            AnnouncementModel thread = new AnnouncementModel();
-            thread.setTitle("Member thread");
-            thread.setBody("body");
-            thread.setMemberListInput(String.valueOf(member.getUserId()));
-            thread = AnnouncementManager.insertAnnouncement(secure, getAdmin(), thread, null, false);
-
+            AnnouncementModel thread = insertTestPost(secure, getAdmin(), "Member thread", null, member);
             // The thread's effective member list lives on its latest post
-            AnnouncementModel response = new AnnouncementModel();
-            response.setTitle("Member thread response");
-            response.setBody("body");
-            response.setParent(thread.getEntityId());
-            response.setMemberListInput(String.valueOf(member.getUserId()));
-            response = AnnouncementManager.insertAnnouncement(secure, getAdmin(), response, null, false);
+            AnnouncementModel response = insertTestPost(secure, getAdmin(), "Member thread response", thread, member);
 
             for (Container from : List.of(secure, _folderA))
             {
@@ -3148,7 +3276,7 @@ public class AnnouncementsController extends SpringActionController
 
             Map<String, Object> row = new HashMap<>(Map.of("User", victim.getUserId(), "Folder", _folderB.getId(), "EmailOption", EmailOption.MESSAGES_ALL.getValue()));
             forumSubscriptionService(adminOfB).insertRows(adminOfB, _folderB, List.of(row), new BatchValidationException(), null, null);
-            new SqlExecutor(CommSchema.getInstance().getSchema()).execute("INSERT INTO comm.userlist (UserId, MessageId) VALUES (?, ?)", victim.getUserId(), _thread.getRowId());
+            Table.insert(null, CommSchema.getInstance().getTableInfoUserList(), new HashMap<>(Map.of("UserId", victim.getUserId(), "MessageId", _thread.getRowId())));
 
             // Both query from A across all folders; only B's admin sees B's rows for another user
             assertEquals(Map.of(AnnouncementSchema.FORUM_SUBSCRIPTION_TABLE_NAME, 0L, AnnouncementSchema.ANNOUNCEMENT_SUBSCRIPTION_TABLE_NAME, 0L), subscriptionCounts(adminOfA, victim));
@@ -3161,16 +3289,13 @@ public class AnnouncementsController extends SpringActionController
             forumSubscriptionService(adminOfB).updateRows(adminOfB, _folderB, List.of(update), List.of(key), errors, null, null);
             assertFalse(errors.getMessage(), errors.hasErrors());
             TableInfo emailPrefs = CoreSchema.getInstance().getTableInfoEmailPrefs();
-            assertEquals(Integer.valueOf(mine), new TableSelector(emailPrefs, List.of(emailPrefs.getColumn("EmailOptionId")), new SimpleFilter(FieldKey.fromParts("UserId"), victim.getUserId()).addCondition(FieldKey.fromParts("Type"), "messages"), null).getObject(Integer.class));
+            assertEquals(Integer.valueOf(mine), new TableSelector(emailPrefs, List.of(emailPrefs.getColumn("EmailOptionId")), new SimpleFilter(FieldKey.fromParts("UserId"), victim.getUserId()).addCondition(FieldKey.fromParts("Type"), AnnouncementEmailConfig.TYPE), null).getObject(Integer.class));
 
             Map<String, Object> noSuchUser = new HashMap<>(Map.of("User", Integer.MAX_VALUE, "Folder", _folderB.getId(), "EmailOption", mine));
             assertThrows(QueryUpdateServiceException.class, () -> forumSubscriptionService(adminOfB).insertRows(adminOfB, _folderB, List.of(noSuchUser), new BatchValidationException(), null, null));
 
             // Admin moves the other user's subscription to another thread, then removes it
-            AnnouncementModel otherThread = new AnnouncementModel();
-            otherThread.setTitle("Other thread");
-            otherThread.setBody("body");
-            otherThread = AnnouncementManager.insertAnnouncement(_folderB, getAdmin(), otherThread, null, false);
+            AnnouncementModel otherThread = insertTestPost(_folderB, getAdmin(), "Other thread", null);
             QueryUpdateService qus = new AnnouncementSchema(adminOfB, _folderB).getTable(AnnouncementSchema.ANNOUNCEMENT_SUBSCRIPTION_TABLE_NAME).getUpdateService();
             Map<String, Object> oldKey = new HashMap<>(Map.of("Announcement", _thread.getRowId(), "User", victim.getUserId()));
             Map<String, Object> moved = new HashMap<>(Map.of("Announcement", otherThread.getRowId(), "User", victim.getUserId()));
@@ -3208,7 +3333,7 @@ public class AnnouncementsController extends SpringActionController
 
         private long forumSubscriptionCount(User user)
         {
-            return new TableSelector(CoreSchema.getInstance().getTableInfoEmailPrefs(), new SimpleFilter(FieldKey.fromParts("UserId"), user.getUserId()).addCondition(FieldKey.fromParts("Type"), "messages"), null).getRowCount();
+            return new TableSelector(CoreSchema.getInstance().getTableInfoEmailPrefs(), new SimpleFilter(FieldKey.fromParts("UserId"), user.getUserId()).addCondition(FieldKey.fromParts("Type"), AnnouncementEmailConfig.TYPE), null).getRowCount();
         }
 
         private void insertSubscription(User user, Container from, AnnouncementModel target) throws Exception
@@ -3236,15 +3361,9 @@ public class AnnouncementsController extends SpringActionController
         public void testModerationTablesRequireAdmin() throws Exception
         {
             TableInfo announcements = CommSchema.getInstance().getTableInfoAnnouncements();
-            AnnouncementModel pending = new AnnouncementModel();
-            pending.setTitle("Pending review");
-            pending.setBody("body");
-            pending = AnnouncementManager.insertAnnouncement(_folderB, getAdmin(), pending, null, false);
-            AnnouncementModel spam = new AnnouncementModel();
-            spam.setTitle("Spam");
-            spam.setBody("body");
-            spam = AnnouncementManager.insertAnnouncement(_folderB, getAdmin(), spam, null, false);
-            new SqlExecutor(announcements.getSchema()).execute("UPDATE " + announcements.getSelectName() + " SET Approved = NULL WHERE RowId IN (?, ?)", pending.getRowId(), spam.getRowId());
+            AnnouncementModel pending = insertTestPost(_folderB, getAdmin(), "Pending review", null);
+            AnnouncementModel spam = insertTestPost(_folderB, getAdmin(), "Spam", null);
+            new SqlExecutor(announcements.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(announcements).unsafeAppend(" SET Approved = NULL WHERE RowId IN (?, ?)", pending.getRowId(), spam.getRowId()));
             AnnouncementManager.markAsSpam(_folderB, spam);
             Set<Integer> mine = Set.of(pending.getRowId(), spam.getRowId());
 
@@ -3270,6 +3389,150 @@ public class AnnouncementsController extends SpringActionController
             // Admin of A who only reads B can't reach B's moderation queue across folders
             assertEquals(Set.of(), only(queryRowIds(adminOfAOnly, _folderA, _folderB, AnnouncementSchema.MODERATOR_REVIEW_TABLE_NAME), mine));
             assertEquals(Set.of(), only(queryRowIds(adminOfAOnly, _folderA, _folderB, AnnouncementSchema.SPAM_TABLE_NAME), mine));
+        }
+
+        // GH Issue 1688
+        @Test
+        public void testQueryUpdateCannotRetargetMessage() throws Exception
+        {
+            Container secure = getSecureBoard();
+            User member = createUserInRole(secure, ReaderRole.class);
+            User otherReader = createUserInRole(secure, ReaderRole.class);
+            User editorA = createUserInRole(_folderA, EditorRole.class);
+
+            AnnouncementModel victim = insertThreadAs(getAdmin(), secure, member);
+            AnnouncementModel own = insertThreadAs(editorA, _folderA);
+
+            QueryUpdateService qus = Objects.requireNonNull(new AnnouncementSchema(editorA, _folderA).getTable(AnnouncementSchema.ANNOUNCEMENT_TABLE_NAME).getUpdateService());
+            Map<String, Object> ownKey = Map.of("RowId", own.getRowId());
+            String memberList = String.valueOf(otherReader.getUserId());
+
+            assertThrows(UnauthorizedException.class, () -> updateMessage(qus, editorA, ownKey, Map.of("RowId", victim.getRowId(), "Container", secure.getId(), "Title", "Overwritten", "memberListInput", memberList)));
+            assertThrows(UnauthorizedException.class, () -> updateMessage(qus, editorA, ownKey, Map.of("RowId", victim.getRowId(), "Title", "Overwritten", "memberListInput", memberList)));
+            assertThrows(UnauthorizedException.class, () -> updateMessage(qus, editorA, ownKey, Map.of("RowId", own.getRowId(), "Container", secure.getId(), "Title", "Overwritten")));
+
+            assertEquals(victim.getTitle(), Objects.requireNonNull(AnnouncementManager.getAnnouncement(secure, victim.getRowId())).getTitle());
+            assertEquals(List.of(member.getUserId()), AnnouncementManager.getPostMemberList(victim.getRowId()));
+
+            // Positive control: an ordinary edit of the caller's own message still works
+            updateMessage(qus, editorA, ownKey, Map.of("RowId", own.getRowId(), "Title", "Edited"));
+            assertEquals("Edited", Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, own.getRowId())).getTitle());
+        }
+
+        // GH Issue 1853
+        @Test
+        public void testQueryUpdateCannotRetargetWithinFolder() throws Exception
+        {
+            User editorA = createUserInRole(_folderA, EditorRole.class);
+            AnnouncementModel victim = insertThreadAs(getAdmin(), _folderA);
+            AnnouncementModel own = insertThreadAs(editorA, _folderA);
+
+            QueryUpdateService qus = Objects.requireNonNull(new AnnouncementSchema(editorA, _folderA).getTable(AnnouncementSchema.ANNOUNCEMENT_TABLE_NAME).getUpdateService());
+            assertThrows(UnauthorizedException.class, () -> updateMessage(qus, editorA, Map.of("RowId", own.getRowId()), Map.of("RowId", victim.getRowId(), "Title", "Overwritten")));
+            assertEquals(victim.getTitle(), Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, victim.getRowId())).getTitle());
+
+            // Parent is ignored, so the edit can't move the message into another thread
+            updateMessage(qus, editorA, Map.of("RowId", own.getRowId()), Map.of("RowId", own.getRowId(), "Parent", victim.getEntityId(), "Title", "Edited"));
+            AnnouncementModel ownAfter = Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, own.getRowId()));
+            assertEquals("Edited", ownAfter.getTitle());
+            assertNull(ownAfter.getParent());
+
+            // The folder id is compared case-insensitively
+            updateMessage(qus, editorA, Map.of("RowId", own.getRowId()), Map.of("RowId", own.getRowId(), "Container", _folderA.getId().toUpperCase(), "Title", "Edited again"));
+            assertEquals("Edited again", Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, own.getRowId())).getTitle());
+
+            // A null folder id means the current folder
+            Map<String, Object> nullContainer = new HashMap<>(Map.of("RowId", own.getRowId(), "Title", "Edited once more"));
+            nullContainer.put("Container", null);
+            updateMessage(qus, editorA, Map.of("RowId", own.getRowId()), nullContainer);
+            assertEquals("Edited once more", Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, own.getRowId())).getTitle());
+        }
+
+        // GH Issue 1853
+        @Test
+        public void testUpdateFormCannotRetargetMessage() throws Exception
+        {
+            User author = createUserInRole(_folderA, AuthorRole.class);
+            AnnouncementModel victim = insertThreadAs(getAdmin(), _folderA);
+            AnnouncementModel own = insertThreadAs(author, _folderA);
+
+            ActionURL retarget = new ActionURL(UpdateAction.class, _folderA)
+                    .addParameter("entityId", own.getEntityId())
+                    .addParameter("rowId", victim.getRowId())
+                    .addParameter("title", "Overwritten")
+                    .addParameter("body", "body");
+            assertStatus(HttpServletResponse.SC_FORBIDDEN, post(retarget, author));
+            assertEquals(victim.getTitle(), Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, victim.getRowId())).getTitle());
+
+            // Positive control: the author can still edit their own message (302 to the thread)
+            ActionURL edit = new ActionURL(UpdateAction.class, _folderA)
+                    .addParameter("entityId", own.getEntityId())
+                    .addParameter("rowId", own.getRowId())
+                    .addParameter("title", "Edited")
+                    .addParameter("body", "body");
+            assertStatus(HttpServletResponse.SC_FOUND, post(edit, author));
+            assertEquals("Edited", Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, own.getRowId())).getTitle());
+
+            // Parent is ignored, so the edit can't move the message into another thread
+            ActionURL reparent = edit.clone()
+                    .replaceParameter("title", "Edited again")
+                    .addParameter("parent", victim.getEntityId());
+            assertStatus(HttpServletResponse.SC_FOUND, post(reparent, author));
+            AnnouncementModel ownAfter = Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, own.getRowId()));
+            assertEquals("Edited again", ownAfter.getTitle());
+            assertNull(ownAfter.getParent());
+        }
+
+        // GH Issue 1853
+        @Test
+        public void testUpdateThreadApiCannotRetargetMessage() throws Exception
+        {
+            User author = createUserInRole(_folderA, AuthorRole.class);
+            AnnouncementModel victim = insertThreadAs(getAdmin(), _folderA);
+            AnnouncementModel own = insertThreadAs(author, _folderA);
+
+            ActionURL direct = new ActionURL(UpdateThreadAction.class, _folderA)
+                    .addParameter("thread.rowId", victim.getRowId())
+                    .addParameter("thread.title", "Overwritten");
+            assertStatus(HttpServletResponse.SC_FORBIDDEN, post(direct, author));
+
+            // Identity fields alongside the author's own rowId must not redirect or reparent the write
+            ActionURL retarget = new ActionURL(UpdateThreadAction.class, _folderA)
+                    .addParameter("thread.rowId", own.getRowId())
+                    .addParameter("thread.entityId", victim.getEntityId())
+                    .addParameter("thread.parent", victim.getEntityId())
+                    .addParameter("thread.title", "Edited");
+            assertStatus(HttpServletResponse.SC_OK, post(retarget, author));
+
+            assertEquals(victim.getTitle(), Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, victim.getRowId())).getTitle());
+            AnnouncementModel ownAfter = Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, own.getRowId()));
+            assertEquals("Edited", ownAfter.getTitle());
+            assertNull(ownAfter.getParent());
+
+            // A failed update reports its error rather than success
+            ActionURL invalid = new ActionURL(UpdateThreadAction.class, _folderA)
+                    .addParameter("thread.rowId", own.getRowId())
+                    .addParameter("thread.title", "Rejected")
+                    .addParameter("thread.assignedTo", Integer.MAX_VALUE);
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, post(invalid, author));
+            assertEquals("Edited", Objects.requireNonNull(AnnouncementManager.getAnnouncement(_folderA, own.getRowId())).getTitle());
+        }
+
+        private void updateMessage(QueryUpdateService qus, User user, Map<String, Object> oldKey, Map<String, Object> values) throws Exception
+        {
+            BatchValidationException errors = new BatchValidationException();
+            qus.updateRows(user, _folderA, List.of(new HashMap<>(values)), List.of(new HashMap<>(oldKey)), errors, null, null);
+            if (errors.hasErrors())
+                throw errors;
+        }
+
+        private AnnouncementModel insertThreadAs(User creator, Container c, User... members) throws Exception
+        {
+            AnnouncementModel insert = new AnnouncementModel();
+            insert.setTitle("Member list test thread");
+            insert.setBody("body");
+            insert.setMemberListInput(Arrays.stream(members).map(member -> String.valueOf(member.getUserId())).collect(Collectors.joining("\n")));
+            return AnnouncementManager.insertAnnouncement(c, creator, insert, null, false);
         }
 
         // Shared across tests, so reset the settings some tests change
@@ -3315,9 +3578,20 @@ public class AnnouncementsController extends SpringActionController
     // GH Issue 1444
     public static class MemberListTestCase extends AbstractContainerScopingTest
     {
+        // Shared across tests, which reset the settings and assert only on their own threads
+        private Container getBoard(String secure)
+        {
+            return configureBoard(getSharedContainer(secure), secure);
+        }
+
+        /** A board of its own, for a test that changes the container's policy */
         private Container createBoard(String name, String secure)
         {
-            Container c = createContainer(name);
+            return configureBoard(createContainer(name), secure);
+        }
+
+        private static Container configureBoard(Container c, String secure)
+        {
             Settings settings = AnnouncementManager.getMessageBoardSettings(c);
             settings.setSecure(secure);
             settings.setMemberList(true);
@@ -3327,11 +3601,36 @@ public class AnnouncementsController extends SpringActionController
 
         private AnnouncementModel insertThread(Container c, User... members) throws Exception
         {
-            AnnouncementModel insert = new AnnouncementModel();
-            insert.setTitle("Member list test thread");
-            insert.setBody("body");
-            insert.setMemberListInput(Arrays.stream(members).map(member -> String.valueOf(member.getUserId())).collect(Collectors.joining("\n")));
-            return AnnouncementManager.insertAnnouncement(c, getAdmin(), insert, null, false);
+            return insertTestPost(c, getAdmin(), "Member list test thread", null, members);
+        }
+
+        private AnnouncementModel insertResponse(Container c, AnnouncementModel thread, User... members) throws Exception
+        {
+            return insertTestPost(c, getAdmin(), "Response", thread, members);
+        }
+
+        private static ActionURL apiReplyUrl(Container c, AnnouncementModel parent)
+        {
+            return new ActionURL(CreateThreadAction.class, c)
+                .addParameter("reply", true)
+                .addParameter("thread.parent", parent.getEntityId())
+                .addParameter("thread.title", "Reply")
+                .addParameter("thread.body", "reply body");
+        }
+
+        private static ActionURL uiReplyUrl(Container c, AnnouncementModel parent)
+        {
+            return new ActionURL(RespondAction.class, c)
+                .addParameter("parentId", parent.getEntityId())
+                .addParameter("title", "Reply")
+                .addParameter("body", "reply body");
+        }
+
+        private static ActionURL updateUrl(Container c, AnnouncementModel thread)
+        {
+            return new ActionURL(UpdateThreadAction.class, c)
+                .addParameter("thread.rowId", thread.getRowId())
+                .addParameter("thread.body", "updated body");
         }
 
         private List<Integer> currentMemberList(Container c, AnnouncementModel thread)
@@ -3342,23 +3641,18 @@ public class AnnouncementsController extends SpringActionController
         @Test
         public void testSecureReplyRequiresMembership() throws Exception
         {
-            Container secure = createBoard("Secure", Settings.SECURE_WITHOUT_EMAIL);
+            Container secure = getBoard(Settings.SECURE_WITHOUT_EMAIL);
             User member = createUserInRole(secure, MessageBoardContributorRole.class);
             User nonMember = createUserInRole(secure, MessageBoardContributorRole.class);
             AnnouncementModel thread = insertThread(secure, member);
 
-            ActionURL apiReply = new ActionURL(CreateThreadAction.class, secure)
-                .addParameter("reply", true)
-                .addParameter("thread.parent", thread.getEntityId())
-                .addParameter("thread.title", "Reply")
-                .addParameter("thread.body", "reply body");
-            ActionURL uiReply = new ActionURL(RespondAction.class, secure)
-                .addParameter("parentId", thread.getEntityId())
-                .addParameter("title", "Reply")
-                .addParameter("body", "reply body");
+            ActionURL apiReply = apiReplyUrl(secure, thread);
+            ActionURL uiReply = uiReplyUrl(secure, thread);
 
-            assertStatus(HttpServletResponse.SC_FORBIDDEN, post(apiReply, nonMember));
-            assertStatus(HttpServletResponse.SC_FORBIDDEN, post(uiReply, nonMember));
+            // A thread the caller can't read is reported as missing
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, post(apiReply, nonMember));
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, post(uiReply, nonMember));
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, get(uiReply, nonMember));
             assertEquals(List.of(member.getUserId()), currentMemberList(secure, thread));
 
             // Positive control: a member can reply through the API, and the reply keeps them on the member list
@@ -3366,89 +3660,135 @@ public class AnnouncementsController extends SpringActionController
             assertEquals(List.of(member.getUserId()), currentMemberList(secure, thread));
         }
 
+        // GH Issue 1662
+        @Test
+        public void testApiWritesHideUnreadableThread() throws Exception
+        {
+            Container secure = createBoard("SecureProbe", Settings.SECURE_WITHOUT_EMAIL);
+            User member = createUserInRole(secure, MessageBoardContributorRole.class);
+            User nonMember = createUserInRole(secure, MessageBoardContributorRole.class);
+            AnnouncementModel thread = insertThread(secure, member);
+
+            ActionURL deleteMissing = new ActionURL(DeleteThreadAction.class, secure).addParameter("rowId", Integer.MAX_VALUE);
+            ActionURL delete = new ActionURL(DeleteThreadAction.class, secure).addParameter("rowId", thread.getRowId());
+            ActionURL update = new ActionURL(UpdateThreadAction.class, secure)
+                .addParameter("thread.rowId", thread.getRowId())
+                .addParameter("thread.body", "updated body");
+
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, post(deleteMissing, nonMember));
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, post(delete, nonMember));
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, post(update, nonMember));
+            assertNotNull(AnnouncementManager.getAnnouncement(secure, thread.getRowId()));
+
+            // Admins can still remove an unapproved thread. Secure boards never allow deletes, so use a normal board.
+            Container board = createBoard("NormalUnapproved", Settings.SECURE_OFF);
+            AnnouncementModel pending = insertThread(board);
+            TableInfo announcements = CommSchema.getInstance().getTableInfoAnnouncements();
+            new SqlExecutor(announcements.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(announcements).unsafeAppend(" SET Approved = NULL WHERE RowId = ?", pending.getRowId()));
+            assertStatus(HttpServletResponse.SC_OK, post(new ActionURL(DeleteThreadAction.class, board).addParameter("rowId", pending.getRowId()), getAdmin()));
+            assertNull(AnnouncementManager.getAnnouncement(board, pending.getRowId()));
+        }
+
+        // GH Issue 1662
+        @Test
+        public void testUiReadsHideUnreadableThread() throws Exception
+        {
+            Container secure = createBoard("SecureUiRead", Settings.SECURE_WITHOUT_EMAIL);
+            User member = createUserInRole(secure, MessageBoardContributorRole.class);
+            User nonMember = createUserInRole(secure, MessageBoardContributorRole.class);
+            User guest = UserManager.getGuestUser();
+            MutableSecurityPolicy policy = new MutableSecurityPolicy(secure.getPolicy());
+            policy.addRoleAssignment(SecurityManager.getGroup(Group.groupGuests), ReaderRole.class);
+            SecurityPolicyManager.savePolicyForTests(policy, getAdmin());
+            AnnouncementModel thread = insertThread(secure, member);
+
+            ActionURL view = new ActionURL(ThreadAction.class, secure).addParameter("rowId", thread.getRowId());
+            ActionURL download = new ActionURL(DownloadAction.class, secure)
+                .addParameter("entityId", thread.getEntityId())
+                .addParameter("name", "missing.txt");
+
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, get(view, nonMember));
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, get(download, nonMember));
+            assertStatus(HttpServletResponse.SC_OK, get(view, member));
+
+            // Guests are prompted to log in rather than told the thread is missing
+            int guestStatus = get(view, guest).getStatus();
+            assertNotEquals(HttpServletResponse.SC_NOT_FOUND, guestStatus);
+            assertNotEquals(HttpServletResponse.SC_OK, guestStatus);
+        }
+
         @Test
         public void testRemovedMemberCannotReplyViaOldResponse() throws Exception
         {
-            Container secure = createBoard("SecureRemoved", Settings.SECURE_WITHOUT_EMAIL);
+            Container secure = getBoard(Settings.SECURE_WITHOUT_EMAIL);
             User formerMember = createUserInRole(secure, MessageBoardContributorRole.class);
             AnnouncementModel thread = insertThread(secure, formerMember);
 
             // The first response still records formerMember on its member list; the second removes them from the thread
-            AnnouncementModel oldResponse = insertResponse(secure, thread, String.valueOf(formerMember.getUserId()));
-            insertResponse(secure, thread, null);
+            AnnouncementModel oldResponse = insertResponse(secure, thread, formerMember);
+            insertResponse(secure, thread);
             assertEquals(List.of(), currentMemberList(secure, thread));
 
-            ActionURL viaOldResponse = new ActionURL(RespondAction.class, secure)
-                .addParameter("parentId", oldResponse.getEntityId())
-                .addParameter("title", "Reply")
-                .addParameter("body", "reply body");
-            ActionURL viaThread = new ActionURL(RespondAction.class, secure)
-                .addParameter("parentId", thread.getEntityId())
-                .addParameter("title", "Reply")
-                .addParameter("body", "reply body");
-
-            assertStatus(HttpServletResponse.SC_NOT_FOUND, post(viaOldResponse, formerMember));
-            assertStatus(HttpServletResponse.SC_FORBIDDEN, post(viaThread, formerMember));
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, post(uiReplyUrl(secure, oldResponse), formerMember));
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, post(uiReplyUrl(secure, thread), formerMember));
         }
 
         @Test
         public void testApiReplyToResponseRejected() throws Exception
         {
-            Container secure = createBoard("SecureApiResponse", Settings.SECURE_WITHOUT_EMAIL);
+            Container secure = getBoard(Settings.SECURE_WITHOUT_EMAIL);
             User member = createUserInRole(secure, MessageBoardContributorRole.class);
             AnnouncementModel thread = insertThread(secure, member);
-            AnnouncementModel response = insertResponse(secure, thread, String.valueOf(member.getUserId()));
+            AnnouncementModel response = insertResponse(secure, thread, member);
 
-            ActionURL viaResponse = new ActionURL(CreateThreadAction.class, secure)
-                .addParameter("reply", true)
-                .addParameter("thread.parent", response.getEntityId())
-                .addParameter("thread.title", "Reply")
-                .addParameter("thread.body", "reply body");
-
-            assertStatus(HttpServletResponse.SC_BAD_REQUEST, post(viaResponse, member));
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, post(apiReplyUrl(secure, response), member));
             assertEquals(1, AnnouncementManager.getAnnouncement(secure, thread.getEntityId()).getResponses().size());
         }
 
-        private AnnouncementModel insertResponse(Container c, AnnouncementModel thread, String memberListInput) throws Exception
+        @Test
+        public void testResponseDownloadUsesThreadMemberList() throws Exception
         {
-            AnnouncementModel response = new AnnouncementModel();
-            response.setParent(thread.getEntityId());
-            response.setTitle("Response");
-            response.setBody("response body");
-            response.setMemberListInput(memberListInput);
-            return AnnouncementManager.insertAnnouncement(c, getAdmin(), response, null, false);
+            Container secure = createBoard("SecureDownload", Settings.SECURE_WITHOUT_EMAIL);
+            User formerMember = createUserInRole(secure, MessageBoardContributorRole.class);
+            User newMember = createUserInRole(secure, MessageBoardContributorRole.class);
+            AnnouncementModel thread = insertThread(secure, formerMember);
+
+            // The first response's member list keeps formerMember; the second swaps them for newMember on the thread
+            AnnouncementModel oldResponse = insertTestPost(secure, getAdmin(), "Response", thread,
+                List.of(new ByteArrayAttachmentFile("notes.txt", "notes".getBytes(StandardCharsets.UTF_8), "text/plain")), formerMember);
+            insertResponse(secure, thread, newMember);
+            assertEquals(List.of(newMember.getUserId()), currentMemberList(secure, thread));
+
+            ActionURL download = new ActionURL(DownloadAction.class, secure)
+                .addParameter("entityId", oldResponse.getEntityId())
+                .addParameter("name", "notes.txt");
+
+            assertStatus(HttpServletResponse.SC_NOT_FOUND, get(download, formerMember));
+            assertStatus(HttpServletResponse.SC_OK, get(download, newMember));
         }
 
         @Test
         public void testApiUpdateRetainsMemberList() throws Exception
         {
-            Container board = createBoard("Normal", Settings.SECURE_OFF);
+            Container board = getBoard(Settings.SECURE_OFF);
             User member = createUserInRole(board, MessageBoardContributorRole.class);
             AnnouncementModel thread = insertThread(board, member);
 
-            ActionURL update = new ActionURL(UpdateThreadAction.class, board)
-                .addParameter("thread.rowId", thread.getRowId())
-                .addParameter("thread.body", "updated body");
-
-            assertStatus(HttpServletResponse.SC_OK, post(update, getAdmin()));
+            assertStatus(HttpServletResponse.SC_OK, post(updateUrl(board, thread), getAdmin()));
             assertEquals(List.of(member.getUserId()), currentMemberList(board, thread));
         }
 
         @Test
         public void testApiUpdateRetainsPostMemberList() throws Exception
         {
-            Container board = createBoard("NormalResponded", Settings.SECURE_OFF);
+            Container board = getBoard(Settings.SECURE_OFF);
             User member = createUserInRole(board, MessageBoardContributorRole.class);
             User other = createUserInRole(board, MessageBoardContributorRole.class);
             AnnouncementModel thread = insertThread(board, member, other);
-            insertResponse(board, thread, String.valueOf(member.getUserId()));
-
-            ActionURL update = new ActionURL(UpdateThreadAction.class, board)
-                .addParameter("thread.rowId", thread.getRowId())
-                .addParameter("thread.body", "updated body");
+            insertResponse(board, thread, member);
 
             // Editing the original must keep its own list, not copy the latest response's list onto it
-            assertStatus(HttpServletResponse.SC_OK, post(update, getAdmin()));
+            assertStatus(HttpServletResponse.SC_OK, post(updateUrl(board, thread), getAdmin()));
             assertEquals(Set.of(member.getUserId(), other.getUserId()), new HashSet<>(AnnouncementManager.getPostMemberList(thread.getRowId())));
             assertEquals(List.of(member.getUserId()), currentMemberList(board, thread));
         }
@@ -3456,26 +3796,17 @@ public class AnnouncementsController extends SpringActionController
         @Test
         public void testApiWritesDropMembersWhoCannotRead() throws Exception
         {
-            Container board = createBoard("NormalInactive", Settings.SECURE_OFF);
+            Container board = getBoard(Settings.SECURE_OFF);
             User member = createUserInRole(board, MessageBoardContributorRole.class);
             User inactive = createUserInRole(board, MessageBoardContributorRole.class);
             AnnouncementModel updated = insertThread(board, member, inactive);
             AnnouncementModel repliedTo = insertThread(board, member, inactive);
             UserManager.setUserActive(getAdmin(), inactive, false);
 
-            ActionURL update = new ActionURL(UpdateThreadAction.class, board)
-                .addParameter("thread.rowId", updated.getRowId())
-                .addParameter("thread.body", "updated body");
-            ActionURL apiReply = new ActionURL(CreateThreadAction.class, board)
-                .addParameter("reply", true)
-                .addParameter("thread.parent", repliedTo.getEntityId())
-                .addParameter("thread.title", "Reply")
-                .addParameter("thread.body", "reply body");
-
             // Without the filter, validation rejects these writes because a listed member can't read the thread
-            assertStatus(HttpServletResponse.SC_OK, post(update, getAdmin()));
+            assertStatus(HttpServletResponse.SC_OK, post(updateUrl(board, updated), getAdmin()));
             assertEquals(List.of(member.getUserId()), currentMemberList(board, updated));
-            assertStatus(HttpServletResponse.SC_OK, post(apiReply, member));
+            assertStatus(HttpServletResponse.SC_OK, post(apiReplyUrl(board, repliedTo), member));
             assertEquals(List.of(member.getUserId()), currentMemberList(board, repliedTo));
         }
     }

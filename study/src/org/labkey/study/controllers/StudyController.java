@@ -991,7 +991,7 @@ public class StudyController extends BaseStudyController
 
             HtmlStringBuilder sb = HtmlStringBuilder.of();
             if (def.getDescription() != null && !def.getDescription().isEmpty())
-                sb.unsafeAppend(PageFlowUtil.filter(def.getDescription(), true, true)).unsafeAppend("<br/>");
+                sb.append(HtmlString.unsafe(PageFlowUtil.filter(def.getDescription(), true, true))).unsafeAppend("<br/>");
             CohortFilter cohortFilter = queryView instanceof StudyQueryView studyQueryView ? studyQueryView.getCohortFilter() : null;
             if (cohortFilter != null)
                 sb.unsafeAppend("<br/><span><b>Cohort:</b> ").append(cohortFilter.getDescription(getContainer(), getUser())).unsafeAppend("</span>");
@@ -4284,8 +4284,8 @@ public class StudyController extends BaseStudyController
 
             TableInfo tinfoParticipantVisit = StudySchema.getInstance().getTableInfoParticipantVisit();
             _count = new SqlSelector(StudySchema.getInstance().getSchema(),
-                    "SELECT COUNT(VisitDate) FROM " + tinfoParticipantVisit + "\nWHERE Container = ?",
-                    getContainer()).getObject(Integer.class);
+                    SQLFragment.unsafe("SELECT COUNT(VisitDate) FROM ").append(tinfoParticipantVisit).unsafeAppend("\nWHERE Container = ?",
+                    getContainer())).getObject(Integer.class);
 
             return true;
         }
@@ -4828,6 +4828,7 @@ public class StudyController extends BaseStudyController
         private boolean _useCustomView;
         private boolean _reshow;
         private boolean _editable = true;
+        private String _previewScript = DEFAULT_PARTICIPANT_VIEW_SOURCE;
 
         public boolean isEditable()
         {
@@ -4847,6 +4848,17 @@ public class StudyController extends BaseStudyController
         public String getDefaultScript()
         {
             return DEFAULT_PARTICIPANT_VIEW_SOURCE;
+        }
+
+        // Not a bean setter, so request parameters can't reach the unencoded preview
+        public void initPreview(@Nullable CustomParticipantView view)
+        {
+            _previewScript = view != null && view.isActive() ? view.getBody() : DEFAULT_PARTICIPANT_VIEW_SOURCE;
+        }
+
+        public HtmlString getPreviewHtml()
+        {
+            return HtmlString.unsafe(_previewScript);
         }
 
         public void setCustomScript(String customScript)
@@ -4898,6 +4910,7 @@ public class StudyController extends BaseStudyController
         {
             Study study = getStudyRedirectIfNull();
             CustomParticipantView view = StudyManager.getInstance().getCustomParticipantView(study);
+            form.initPreview(view);
             if (view != null)
             {
                 form.setCustomScript(view.getBody());

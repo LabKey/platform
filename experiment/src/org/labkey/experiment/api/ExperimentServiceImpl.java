@@ -83,8 +83,6 @@ import org.labkey.api.data.Filter;
 import org.labkey.api.data.JdbcType;
 import org.labkey.api.data.NameGenerator;
 import org.labkey.api.data.ObjectFactory;
-import org.labkey.api.data.Parameter;
-import org.labkey.api.data.ParameterMapStatement;
 import org.labkey.api.data.RemapCache;
 import org.labkey.api.data.RuntimeSQLException;
 import org.labkey.api.data.SQLFragment;
@@ -159,6 +157,7 @@ import org.labkey.api.exp.api.ProtocolImplementation;
 import org.labkey.api.exp.api.ProvenanceService;
 import org.labkey.api.exp.api.SampleChangeNotify;
 import org.labkey.api.exp.api.SampleTypeService;
+import org.labkey.api.exp.api.SampleTypeTestHelper;
 import org.labkey.api.exp.api.SimpleRunRecord;
 import org.labkey.api.exp.list.ListService;
 import org.labkey.api.exp.property.Domain;
@@ -297,6 +296,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -439,7 +439,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     {
         if (rowIds == null || rowIds.isEmpty())
             return emptyList();
-        return getExpRuns(new SimpleFilter().addInClause(FieldKey.fromParts(ExpRunTable.Column.RowId.name()), rowIds));
+        FieldKey rowId = ExpRunTable.Column.RowId.fieldKey();
+        SimpleFilter filter = new SimpleFilter().addInClause(rowId, rowIds);
+        return ExpRunImpl.fromRuns(new TableSelector(getTinfoExperimentRun(), filter, new Sort(rowId)).getArrayList(ExperimentRun.class));
     }
 
     @Override
@@ -511,10 +513,10 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     {
         // Get the Protocol LSIDs out instead of doing a DISTINCT on exp.Protocol.* since SQLServer can't do DISTINCT
         // on ntext fields
-        SQLFragment sql = new SQLFragment("SELECT DISTINCT er.ProtocolLSID FROM ");
+        SQLFragment sql = SQLFragment.unsafe("SELECT DISTINCT er.ProtocolLSID FROM ");
         sql.append(getTinfoExperimentRun(), "er");
         sql.unsafeAppend(" WHERE ");
-        sql.append(containerFilter.getSQLFragment(getSchema(), new SQLFragment("er.Container")));
+        sql.append(containerFilter.getSQLFragment(getSchema(), SQLFragment.unsafe("er.Container")));
 
         // Translate the LSIDs into protocol objects
         List<ExpProtocolImpl> result = new ArrayList<>();
@@ -606,7 +608,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public boolean hasExpRuns(Container container, @NotNull Predicate<ExpRun> filterFn)
     {
-        SQLFragment sql = new SQLFragment(" SELECT ER.* "
+        SQLFragment sql = SQLFragment.unsafe(" SELECT ER.* "
                 + " FROM exp.ExperimentRun ER "
                 + " WHERE ER.Container = ? ");
         sql.add(container.getId());
@@ -620,7 +622,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public List<ExpRunImpl> getExpRuns(@Nullable SQLFragment filterSQL, @NotNull Predicate<ExpRun> filterFn, @NotNull Container container, int limit)
     {
-        SQLFragment sql = new SQLFragment("SELECT ER.* FROM exp.ExperimentRun ER WHERE ER.Container = ?");
+        SQLFragment sql = SQLFragment.unsafe("SELECT ER.* FROM exp.ExperimentRun ER WHERE ER.Container = ?");
         sql.add(container.getId());
         if (null != filterSQL && !filterSQL.isEmpty())
             sql.unsafeAppend(" AND ").append(filterSQL);
@@ -640,7 +642,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public List<? extends ExpExperiment> getExpBatches(@NotNull Container container, @NotNull ExpProtocol batchProtocol,
                                                        @Nullable Date modifiedSince, long minRowId, int limit)
     {
-        SQLFragment sql = new SQLFragment("SELECT E.* FROM ").append(getTinfoExperiment(), "E")
+        SQLFragment sql = SQLFragment.unsafe("SELECT E.* FROM ").append(getTinfoExperiment(), "E")
                 .unsafeAppend(" WHERE E.Container = ?").add(container.getId())
                 .unsafeAppend(" AND E.BatchProtocolId = ?").add(batchProtocol.getRowId())
                 .unsafeAppend(" AND E.RowId > ?").add(minRowId);
@@ -926,7 +928,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public List<ExpMaterialImpl> getExpMaterialsByName(@NotNull String name, @Nullable Container container, User user)
     {
-        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(ExpMaterialTable.Column.Name.name()), name);
+        SimpleFilter filter = new SimpleFilter(ExpMaterialTable.Column.Name.fieldKey(), name);
         if (container != null)
             filter.addCondition(FieldKey.fromParts("Container"), container);
 
@@ -943,7 +945,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         ExpSampleType sampleType = SampleTypeService.get().getSampleType(container, sampleTypeName, true);
         if (sampleType == null)
             return Collections.emptyList();
-        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(ExpMaterialTable.Column.Name.name()), names, IN);
+        SimpleFilter filter = new SimpleFilter(ExpMaterialTable.Column.Name.fieldKey(), names, IN);
         filter.addCondition(FieldKey.fromParts("Container"), container);
         filter.addCondition(FieldKey.fromParts("CpasType"), sampleType.getLSID());
 
@@ -962,13 +964,21 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public @Nullable ExpMaterialImpl getExpMaterial(long rowId)
     {
-        return getExpMaterial(new SimpleFilter(FieldKey.fromParts(ExpMaterialTable.Column.RowId.name()), rowId));
+        return getExpMaterial(new SimpleFilter(ExpMaterialTable.Column.RowId.fieldKey(), rowId));
     }
 
     @Override
     public @Nullable ExpMaterialImpl getExpMaterial(String lsid)
     {
-        return getExpMaterial(new SimpleFilter(FieldKey.fromParts(ExpMaterialTable.Column.LSID.name()), lsid));
+        return getExpMaterial(new SimpleFilter(ExpMaterialTable.Column.LSID.fieldKey(), lsid));
+    }
+
+    @Override
+    public @Nullable ExpMaterialImpl getExpMaterial(@NotNull Container c, @NotNull String lsid)
+    {
+        SimpleFilter filter = SimpleFilter.createContainerFilter(c);
+        filter.addCondition(ExpMaterialTable.Column.LSID.fieldKey(), lsid);
+        return getExpMaterial(filter);
     }
 
     @Override
@@ -1042,7 +1052,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         if (rowIds.isEmpty())
             return emptyList();
 
-        return getExpMaterials(new SimpleFilter().addInClause(FieldKey.fromParts(ExpMaterialTable.Column.RowId.name()), rowIds));
+        return getExpMaterials(new SimpleFilter().addInClause(ExpMaterialTable.Column.RowId.fieldKey(), rowIds));
     }
 
     @Override
@@ -1051,7 +1061,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         if (rowIds.isEmpty())
             return;
 
-        SimpleFilter filter = new SimpleFilter().addInClause(FieldKey.fromParts(ExpMaterialTable.Column.RowId.name()), rowIds);
+        SimpleFilter filter = new SimpleFilter().addInClause(ExpMaterialTable.Column.RowId.fieldKey(), rowIds);
         Set<String> columns = Set.of("RowId", "Container", "SampleState", "CpasType");
         new TableSelector(getTinfoMaterial(), columns, filter, null).forEach(Material.class,
                 m -> block.accept(new SampleOperationRow(m.getRowId(), m.getContainer(), m.getSampleState(), m.getCpasType())));
@@ -1072,7 +1082,28 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         if (lsids.isEmpty())
             return emptyList();
 
-        return getExpMaterials(new SimpleFilter().addInClause(FieldKey.fromParts(ExpMaterialTable.Column.LSID.name()), lsids));
+        return getExpMaterials(new SimpleFilter().addInClause(ExpMaterialTable.Column.LSID.fieldKey(), lsids));
+    }
+
+    @Override
+    public @NotNull List<ExpMaterialImpl> getExpMaterialsByLsid(@NotNull Container c, @NotNull Collection<String> lsids)
+    {
+        return getExpMaterialsInContainer(c, null, ExpMaterialTable.Column.LSID, lsids);
+    }
+
+    /** Materials in {@code c} whose {@code column} is one of {@code values}, optionally within one sample type */
+    @NotNull List<ExpMaterialImpl> getExpMaterialsInContainer(@NotNull Container c, @Nullable String cpasType, @NotNull ExpMaterialTable.Column column, @NotNull Collection<String> values)
+    {
+        List<ExpMaterialImpl> materials = new ArrayList<>();
+        for (List<String> batch : ListUtils.partition(new ArrayList<>(new LinkedHashSet<>(values)), BatchSize.get(ROWS)))
+        {
+            SimpleFilter filter = SimpleFilter.createContainerFilter(c);
+            if (cpasType != null)
+                filter.addCondition(ExpMaterialTable.Column.CpasType.fieldKey(), cpasType);
+            filter.addInClause(column.fieldKey(), batch);
+            materials.addAll(getExpMaterials(filter));
+        }
+        return materials;
     }
 
     @Override
@@ -1148,13 +1179,13 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         // Clear the last indexed value on all tables that back a search document
         for (TableInfo indexedTable : List.of(getTinfoSampleType(), getTinfoDataClass()))
         {
-            new SqlExecutor(getExpSchema()).execute("UPDATE " + indexedTable +
-                    " SET LastIndexed = NULL WHERE LastIndexed IS NOT NULL");
+            new SqlExecutor(getExpSchema()).execute(SQLFragment.unsafe("UPDATE ").append(indexedTable).unsafeAppend(
+                    " SET LastIndexed = NULL WHERE LastIndexed IS NOT NULL"));
         }
 
         for (TableInfo indexedTable : List.of(getTinfoMaterialIndexed(), getTinfoDataIndexed()))
         {
-            new SqlExecutor(getExpSchema()).execute("TRUNCATE TABLE " + indexedTable);
+            new SqlExecutor(getExpSchema()).execute(SQLFragment.unsafe("TRUNCATE TABLE ").append(indexedTable));
         }
     }
 
@@ -1163,13 +1194,15 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         Container container = queue.getContainer();
         final String materialAlias = "_m_";
         final String materialIndexedAlias = "_mi_";
-        // Big hack to prevent indexing study specimens and bogus samples created from some plate assays (Issue 46037). Also in ExpMaterialImpl.index()
-        SQLFragment sql = new SQLFragment("SELECT ").append(materialAlias).unsafeAppend(".* FROM ").
+        // Big hack to prevent indexing study specimens and bogus samples created from some plate assays (Issue 46037)
+        SQLFragment sql = SQLFragment.unsafe("SELECT ").append(ExpMaterialImpl.getIndexColumnsSelectList(materialAlias)).unsafeAppend(" FROM ").
                 append(getTinfoMaterial(), "_m_").
                 unsafeAppend(" LEFT OUTER JOIN ").append(getTinfoMaterialIndexed(), "_mi_").
-                unsafeAppend(" ON ").append(materialAlias).unsafeAppend(".RowId = ").
-                append(materialIndexedAlias).append(".MaterialId WHERE Container = ? AND LSID NOT LIKE '%:" +
-                        StudyService.SPECIMEN_NAMESPACE_PREFIX + "%' AND cpastype != 'Material' AND RowId > ?");
+                unsafeAppend(" ON ").appendIdentifier(materialAlias).unsafeAppend(".RowId = ").
+                appendIdentifier(materialIndexedAlias).unsafeAppend(".MaterialId").
+                // The planner doesn't carry RowId > ? across the outer join, so without its own bound the join reads materialindexed from the start every batch
+                unsafeAppend(" AND ").appendIdentifier(materialIndexedAlias).unsafeAppend(".MaterialId > ?").add(minRowId).
+                unsafeAppend(" WHERE Container = ? AND LSID NOT LIKE '%:" + StudyService.SPECIMEN_NAMESPACE_PREFIX + "%' AND cpastype != 'Material' AND RowId > ?");
         sql.add(container.getId());
         sql.add(minRowId);
         SQLFragment modifiedSQL = new SearchService.LastIndexedClause(getTinfoMaterial(), modifiedSince, materialAlias, getTinfoMaterialIndexed(), materialIndexedAlias).toSQLFragment(null, null);
@@ -1183,11 +1216,19 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
         // Work in modest block sizes and fetch as a list so we don't keep the ResultSet open, which could lock the tables
         Map<AbstractRunItemImpl.TableCacheKey, TableInfo> tableCache = new HashMap<>();
-        tracker.forEach(selector.getArrayList(Material.class), Material::getRowId, m -> new ExpMaterialImpl(m).indexWithTableCache(queue, tableCache));
+        List<Material> batch = ExpMaterialImpl.readIndexMaterials(selector);
+        batch.forEach(m -> tracker.advance(m.getRowId()));
 
-        if (tracker.wasFull())
+        try
+        {
+            ExpMaterialImpl.indexBatch(queue, batch, tableCache);
+        }
+        finally
+        {
             // Requeue for the next batch. This avoids overwhelming the indexer's queue with documents
-            queue.addRunnable((q) -> indexMaterials(q, modifiedSince, tracker.getMaxRowId()));
+            if (tracker.wasFull())
+                queue.addRunnable((q) -> indexMaterials(q, modifiedSince, tracker.getMaxRowId()));
+        }
     }
 
     public void indexData(final @NotNull SearchService.TaskIndexingQueue queue, final Date modifiedSince, long minRowId)
@@ -1196,10 +1237,10 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         final String dataAlias = "_d_";
         final String dataIndexedAlias = "_di_";
 
-        SQLFragment sql = new SQLFragment("SELECT ").append(dataAlias).unsafeAppend(".* FROM ").
+        SQLFragment sql = SQLFragment.unsafe("SELECT ").appendIdentifier(dataAlias).unsafeAppend(".* FROM ").
                 append(getTinfoData(), dataAlias).
                 unsafeAppend(" LEFT OUTER JOIN ").append(getTinfoDataIndexed(), dataIndexedAlias).
-                unsafeAppend(" ON ").append(dataAlias).unsafeAppend(".RowId = ").append(dataIndexedAlias).unsafeAppend(".DataId ").
+                unsafeAppend(" ON ").appendIdentifier(dataAlias).unsafeAppend(".RowId = ").appendIdentifier(dataIndexedAlias).unsafeAppend(".DataId ").
                 unsafeAppend(" WHERE Container = ? AND classId IS NOT NULL AND RowId > ?");
         sql.add(container.getId());
         sql.add(minRowId);
@@ -1224,7 +1265,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     public List<ExpDataClassImpl> getIndexableDataClasses(Container container, @Nullable Date modifiedSince)
     {
-        SQLFragment sql = new SQLFragment("SELECT * FROM " + getTinfoDataClass() + " _x_ WHERE Container = ?").add(container.getId());
+        SQLFragment sql = new SQLFragment().unsafeAppend("SELECT * FROM ").append(getTinfoDataClass().getSQLName()).unsafeAppend(" _x_ WHERE Container = ?").add(container.getId());
         SQLFragment modifiedSQL = new SearchService.LastIndexedClause(getTinfoDataClass(), modifiedSince, "_x_").toSQLFragment(null, null);
         if (!modifiedSQL.isEmpty())
             sql.unsafeAppend(" AND ").append(modifiedSQL);
@@ -1233,7 +1274,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     private Collection<ExpSampleTypeImpl> getIndexableSampleTypes(@NotNull Container container, @Nullable Date modifiedSince)
     {
-        SQLFragment sql = new SQLFragment("SELECT * FROM " + getTinfoSampleType() + " _st_ WHERE Container = ?").add(container.getId());
+        SQLFragment sql = new SQLFragment().unsafeAppend("SELECT * FROM ").append(getTinfoSampleType().getSQLName()).unsafeAppend(" _st_ WHERE Container = ?").add(container.getId());
         SQLFragment modifiedSQL = new SearchService.LastIndexedClause(getTinfoSampleType(), modifiedSince, "_st_").toSQLFragment(null, null);
         if (!modifiedSQL.isEmpty())
             sql.unsafeAppend(" AND ").append(modifiedSQL);
@@ -1243,9 +1284,14 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public void setDataLastIndexed(long rowId, long ms)
     {
         Date d = new Date(ms);
-        SQLFragment sql = new SQLFragment("UPDATE " + getTinfoDataIndexed() + " SET LastIndexed = ? WHERE DataId = ?").appendEOS().
-                append("INSERT INTO " + getTinfoDataIndexed() + " (DataId, LastIndexed) SELECT ?, ? WHERE NOT EXISTS (SELECT DataId FROM " +
-                getTinfoDataIndexed() + " WHERE DataId = ?) AND EXISTS (SELECT RowId FROM " + getTinfoData() + " WHERE RowId = ?)");
+        SQLFragment sql = new SQLFragment().unsafeAppend("UPDATE ").append(getTinfoDataIndexed().getSQLName()).unsafeAppend(" SET LastIndexed = ? WHERE DataId = ?").appendEOS().
+                unsafeAppend("INSERT INTO ")
+                        .append(getTinfoDataIndexed().getSQLName())
+                        .unsafeAppend(" (DataId, LastIndexed) SELECT ?, ? WHERE NOT EXISTS (SELECT DataId FROM ")
+                        .append(getTinfoDataIndexed().getSQLName())
+                        .unsafeAppend(" WHERE DataId = ?) AND EXISTS (SELECT RowId FROM ")
+                        .append(getTinfoData().getSQLName())
+                        .unsafeAppend(" WHERE RowId = ?)");
         sql.add(d);
         sql.add(rowId);
         sql.add(rowId);
@@ -1273,54 +1319,35 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     {
         if (null == updates || updates.isEmpty())
             return;
-        DbScope dbscope = getSchema().getScope();
-        try (Connection c = dbscope.getConnection())
+
+        // Latest time per sample, since one upsert can't touch a row twice; RowId order keeps lock order consistent (Issue 51263)
+        TreeMap<Long, Long> latest = new TreeMap<>();
+        updates.forEach(p -> latest.merge(p.first, p.second, Math::max));
+
+        DbScope scope = getSchema().getScope();
+        // Holding the thread's connection lets every chunk reuse it instead of borrowing and validating one per chunk
+        try (Connection ignored = scope.getConnection())
         {
-            Parameter updateMaterialId = new Parameter("materialid", JdbcType.INTEGER);
-            Parameter updateTS = new Parameter("ts", JdbcType.TIMESTAMP);
-            SQLFragment updateSql = new SQLFragment("UPDATE " + getTinfoMaterialIndexed() + " SET LastIndexed = ? WHERE MaterialId = ?");
-            updateSql.add(updateTS);
-            updateSql.add(updateMaterialId);
-
-            Parameter insertTS = new Parameter("ts", JdbcType.TIMESTAMP);
-            Parameter insertRowId = new Parameter("rowid", JdbcType.INTEGER);
-            Parameter insertMaterialId = new Parameter("materialid", JdbcType.INTEGER);
-            SQLFragment insertSql = new SQLFragment("INSERT INTO " + getTinfoMaterialIndexed() + " (MaterialId, LastIndexed) " +
-                    "SELECT RowId, ? FROM " + getTinfoMaterial() + " WHERE RowId = ? AND " +
-                            " NOT EXISTS (SELECT MaterialId FROM " + getTinfoMaterialIndexed() + " WHERE MaterialId = ?)");
-            insertSql.add(insertTS);
-            insertSql.add(insertRowId);
-            insertSql.add(insertMaterialId);
-
-            try (ParameterMapStatement insertPM = new ParameterMapStatement(getSchema().getScope(), c, insertSql, null);
-                 ParameterMapStatement updatePM = new ParameterMapStatement(getSchema().getScope(), c, updateSql, null))
+            ListUtils.partition(new ArrayList<>(latest.keySet()), BatchSize.get(ROWS)).forEach(rowIds ->
             {
-                ListUtils.partition(updates, BatchSize.get(ROWS)).forEach(sublist ->
+                Timestamp[] times = rowIds.stream().map(id -> new Timestamp(latest.get(id))).toArray(Timestamp[]::new);
+                // The join skips samples deleted since they were indexed
+                SQLFragment sql = new SQLFragment()
+                        .unsafeAppend("INSERT INTO ").append(getTinfoMaterialIndexed()).unsafeAppend(" (MaterialId, LastIndexed)")
+                        .unsafeAppend(" SELECT u.id, u.ts FROM unnest(?::BIGINT[], ?::TIMESTAMP[]) AS u(id, ts)").add(rowIds.toArray(new Long[0])).add(times)
+                        .unsafeAppend(" JOIN ").append(getTinfoMaterial(), "m").unsafeAppend(" ON m.RowId = u.id ORDER BY u.id")
+                        .unsafeAppend(" ON CONFLICT (MaterialId) DO UPDATE SET LastIndexed = EXCLUDED.LastIndexed");
+                try
                 {
-                    try
-                    {
-                        for (Pair<Long, Long> p : sublist)
-                        {
-                            insertMaterialId.setValue(p.first);
-                            insertTS.setValue(new Timestamp(p.second));
-                            insertRowId.setValue(p.first);
-                            insertPM.addBatch();
-
-                            updateMaterialId.setValue(p.first);
-                            updateTS.setValue(new Timestamp(p.second));
-                            updatePM.addBatch();
-                        }
-                        insertPM.executeBatch();
-                        updatePM.executeBatch();
-                    }
-                    catch (PessimisticLockingFailureException | DataIntegrityViolationException e)
-                    {
-                        // if we're not in a transaction just keep going...
-                        if (dbscope.isTransactionActive())
-                            throw e;
-                    }
-                });
-            }
+                    new SqlExecutor(scope).execute(sql);
+                }
+                catch (PessimisticLockingFailureException | DataIntegrityViolationException e)
+                {
+                    // if we're not in a transaction just keep going...
+                    if (scope.isTransactionActive())
+                        throw e;
+                }
+            });
         }
         catch (SQLException x)
         {
@@ -1335,8 +1362,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     private void setLastIndexed(TableInfo table, long rowId, long ms)
     {
-        new SqlExecutor(getSchema()).execute("UPDATE " + table + " SET LastIndexed = ? WHERE RowId = ?",
-                new Timestamp(ms), rowId);
+        new SqlExecutor(getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(table).unsafeAppend(" SET LastIndexed = ? WHERE RowId = ?",
+                new Timestamp(ms), rowId));
     }
 
     public void indexDataClass(ExpDataClassImpl dataClass, SearchService.TaskIndexingQueue queue)
@@ -1357,7 +1384,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 return;
 
             // Index the data class if it has never been indexed OR it has changed since it was last indexed
-            SQLFragment sql = new SQLFragment("SELECT * FROM ")
+            SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ")
                     .append(getTinfoDataClass(), "dc")
                     .unsafeAppend(" WHERE dc.LSID = ?").add(dataClass.getLSID())
                     .unsafeAppend(" AND (dc.lastIndexed IS NULL OR dc.lastIndexed < ?)")
@@ -2235,7 +2262,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         // Try to find an existing run group with the same set of runs.
         // An identical group will have the same total run count, and the same total count when the runs
         // are restricted to just the runs of interest
-        SQLFragment sql = new SQLFragment("SELECT E.* FROM ");
+        SQLFragment sql = SQLFragment.unsafe("SELECT E.* FROM ");
         sql.append(getTinfoExperiment(), "E");
         sql.unsafeAppend(", (SELECT ExperimentId, COUNT(ExperimentRunId) AS C FROM ");
         sql.append(getTinfoRunList(), "RL");
@@ -2358,7 +2385,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     private Set<String> getInputRoles(Container ignoredContainer, ContainerFilter filter, TableInfo table, ExpProtocol.ApplicationType... types)
     {
-        SQLFragment sql = new SQLFragment("SELECT DISTINCT role FROM ");
+        SQLFragment sql = SQLFragment.unsafe("SELECT DISTINCT role FROM ");
         sql.append(table, "t");
         sql.unsafeAppend(" WHERE targetapplicationid IN (SELECT pa.rowid FROM ");
         sql.append(getTinfoProtocolApplication(), "pa");
@@ -2382,7 +2409,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         sql.unsafeAppend(" pa.runid IN (SELECT rowid FROM ");
         sql.append(getTinfoExperimentRun(), "er");
         sql.unsafeAppend(" WHERE ");
-        sql.append(filter.getSQLFragment(getSchema(), new SQLFragment("Container")));
+        sql.append(filter.getSQLFragment(getSchema(), SQLFragment.unsafe("Container")));
         sql.unsafeAppend("))");
         return new TreeSet<>(new SqlSelector(getSchema(), sql).getCollection(String.class));
     }
@@ -2810,12 +2837,11 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public SQLFragment generateExperimentTreeSQLLsidSeeds(List<String> lsids, ExpLineageOptions options)
     {
         assert !options.isUseObjectIds();
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ",");
         SQLFragment sqlf = new SQLFragment();
         for (String lsid : lsids)
         {
-            sqlf.append(comma).unsafeAppend("?").add(lsid);
-            comma = ",";
+            sqlf.append(comma.next()).unsafeAppend("?").add(lsid);
         }
         return generateExperimentTreeSQL(sqlf, options);
     }
@@ -2823,18 +2849,17 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public SQLFragment generateExperimentTreeSQLObjectIdsSeeds(Collection<Long> objectIds, ExpLineageOptions options)
     {
         assert options.isUseObjectIds();
-        String comma = "";
-        SQLFragment sqlf = new SQLFragment("VALUES ");
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ",");
+        SQLFragment sqlf = SQLFragment.unsafe("VALUES ");
         for (Long objectId : objectIds)
         {
-            sqlf.append(comma).unsafeAppend("(").appendValue(objectId).unsafeAppend(")");
-            comma = ",";
+            sqlf.append(comma.next()).unsafeAppend("(").appendValue(objectId).unsafeAppend(")");
         }
         return generateExperimentTreeSQL(sqlf, options);
     }
 
     /* return <ParentsQuery,ChildrenQuery> */
-    private Pair<String,String> getRunGraphCommonTableExpressions(SQLFragment ret, SQLFragment lsidsFrag, ExpLineageOptions options)
+    private Pair<SQLFragment,SQLFragment> getRunGraphCommonTableExpressions(SQLFragment ret, SQLFragment lsidsFrag, ExpLineageOptions options)
     {
         String jspPath = options.isForLookup() ? "/org/labkey/experiment/api/ExperimentRunGraphForLookup2.jsp" : "/org/labkey/experiment/api/ExperimentRunGraph2.jsp";
 
@@ -2875,33 +2900,39 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
         String edgesToken = null;
 
-        String parentsToken = null;
+        SQLFragment parentsToken = null;
         if (options.isParents())
         {
             String parentsInnerSelect = map.get("$PARENTS_INNER$");
-            SQLFragment parentsInnerSelectFrag = new SQLFragment().setSqlUnsafe(parentsInnerSelect);
+            SQLFragment parentsInnerSelectFrag = new SQLFragment();
+            parentsInnerSelectFrag.setSqlUnsafe(parentsInnerSelect);
             parentsInnerSelectFrag.addAll(lsidsFrag.getParams());
-            String parentsInnerToken = ret.addCommonTableExpression(dialect, parentsInnerSelect, "org_lk_exp_PARENTS_INNER", parentsInnerSelectFrag, true);
+            SQLFragment parentsInnerToken = ret.addCommonTableExpressionRef(dialect, parentsInnerSelect, "org_lk_exp_PARENTS_INNER", parentsInnerSelectFrag, true);
 
             String parentsSelect = map.get("$PARENTS$");
-            parentsSelect = Strings.CS.replace(parentsSelect, "$PARENTS_INNER$", parentsInnerToken);
+            parentsSelect = Strings.CS.replace(parentsSelect, "$PARENTS_INNER$", parentsInnerToken.getRawSQL());
             // don't use parentsSelect as key, it may not consolidate correctly because of parentsInnerToken
-            parentsToken = ret.addCommonTableExpression(dialect, "$PARENTS$/" + Objects.toString(options.getExpTypeValue(), "ALL") + "/" + parentsInnerSelect, "org_lk_exp_PARENTS", new SQLFragment().setSqlUnsafe(parentsSelect), true);
+            SQLFragment parentsSelectFrag = new SQLFragment();
+            parentsSelectFrag.setSqlUnsafe(parentsSelect);
+            parentsToken = ret.addCommonTableExpressionRef(dialect, "$PARENTS$/" + Objects.toString(options.getExpTypeValue(), "ALL") + "/" + parentsInnerSelect, "org_lk_exp_PARENTS", parentsSelectFrag, true);
         }
 
-        String childrenToken = null;
+        SQLFragment childrenToken = null;
         if (options.isChildren())
         {
             String childrenInnerSelect = map.get("$CHILDREN_INNER$");
             childrenInnerSelect = Strings.CS.replace(childrenInnerSelect, "$EDGES$", edgesToken);
-            SQLFragment childrenInnerSelectFrag = new SQLFragment().setSqlUnsafe(childrenInnerSelect);
+            SQLFragment childrenInnerSelectFrag = new SQLFragment();
+            childrenInnerSelectFrag.setSqlUnsafe(childrenInnerSelect);
             childrenInnerSelectFrag.addAll(lsidsFrag.getParams());
-            String childrenInnerToken = ret.addCommonTableExpression(dialect, childrenInnerSelect, "org_lk_exp_CHILDREN_INNER", childrenInnerSelectFrag, true);
+            SQLFragment childrenInnerToken = ret.addCommonTableExpressionRef(dialect, childrenInnerSelect, "org_lk_exp_CHILDREN_INNER", childrenInnerSelectFrag, true);
 
             String childrenSelect = map.get("$CHILDREN$");
-            childrenSelect = Strings.CS.replace(childrenSelect, "$CHILDREN_INNER$", childrenInnerToken);
+            childrenSelect = Strings.CS.replace(childrenSelect, "$CHILDREN_INNER$", childrenInnerToken.getRawSQL());
             // don't use childrenSelect as key, it may not consolidate correctly because of childrenInnerToken
-            childrenToken = ret.addCommonTableExpression(dialect, "$CHILDREN$/" + Objects.toString(options.getExpTypeValue(), "ALL") + "/" + childrenInnerSelect, "org_lk_exp_CHILDREN", new SQLFragment().setSqlUnsafe(childrenSelect), true);
+            SQLFragment childrenSelectFrag = new SQLFragment();
+            childrenSelectFrag.setSqlUnsafe(childrenSelect);
+            childrenToken = ret.addCommonTableExpressionRef(dialect, "$CHILDREN$/" + Objects.toString(options.getExpTypeValue(), "ALL") + "/" + childrenInnerSelect, "org_lk_exp_CHILDREN", childrenSelectFrag, true);
         }
 
         return new Pair<>(parentsToken,childrenToken);
@@ -2929,7 +2960,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public @NotNull SQLFragment generateExperimentTreeSQL(SQLFragment lsidsFrag, ExpLineageOptions options)
     {
         SQLFragment sqlf = new SQLFragment();
-        Pair<String,String> tokens = getRunGraphCommonTableExpressions(sqlf, lsidsFrag, options);
+        Pair<SQLFragment,SQLFragment> tokens = getRunGraphCommonTableExpressions(sqlf, lsidsFrag, options);
         boolean up = options.isParents();
         boolean down = options.isChildren();
 
@@ -2937,54 +2968,54 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             if (up)
             {
+                SQLFragment parentsCte = tokens.first;
                 SQLFragment parents = new SQLFragment();
                 if (options.isOnlySelectObjectId())
                 {
-                    parents.unsafeAppend("\nSELECT objectid FROM ").append(tokens.first);
+                    parents.unsafeAppend("\nSELECT objectid FROM ").append(parentsCte);
                 }
                 else if (options.isForLookup())
                 {
                     parents.unsafeAppend("\nSELECT MIN(depth) AS depth, self, objectid, ");
                     parents.unsafeAppend("MIN(container) AS container, MIN(exptype) AS exptype, MIN(cpastype) AS cpastype, MIN(name) AS name, MIN(lsid) AS lsid, MIN(rowid) AS rowid ");
-                    parents.unsafeAppend("\nFROM ").append(tokens.first);
+                    parents.unsafeAppend("\nFROM ").append(parentsCte);
                 }
                 else
                 {
-                    parents.append("\nSELECT * FROM ").append(tokens.first);
+                    parents.unsafeAppend("\nSELECT * FROM ").append(parentsCte);
                 }
 
                 parents.unsafeAppend("\nWHERE depth != 0");
-                String and = "\nAND ";
 
                 if (options.isForLookup())
                 {
-                    parents.append(and).unsafeAppend("objectid <> self");
+                    parents.AND().unsafeAppend("objectid <> self");
                 }
 
                 if (options.getExpTypeValue() != null && !"NULL".equalsIgnoreCase(options.getExpTypeValue()))
                 {
                     if (options.isForLookup())
-                        parents.append(and).unsafeAppend("exptype = ?\n");
+                        parents.AND().unsafeAppend("exptype = ?\n");
                     else
-                        parents.append(and).unsafeAppend("parent_exptype = ?\n");
+                        parents.AND().unsafeAppend("parent_exptype = ?\n");
                     parents.add(options.getExpTypeValue());
                 }
 
                 if (options.getCpasType() != null && !"NULL".equalsIgnoreCase(options.getCpasType()))
                 {
                     if (options.isForLookup())
-                        parents.append(and).unsafeAppend("cpastype = ?\n");
+                        parents.AND().unsafeAppend("cpastype = ?\n");
                     else
-                        parents.append(and).unsafeAppend("parent_cpastype = ?\n");
+                        parents.AND().unsafeAppend("parent_cpastype = ?\n");
                     parents.add(options.getCpasType());
                 }
 
                 if (options.getRunProtocolLsid() != null && !"NULL".equalsIgnoreCase(options.getRunProtocolLsid()))
                 {
                     if (options.isForLookup())
-                        parents.append(and).unsafeAppend("cpastype = ?\n");
+                        parents.AND().unsafeAppend("cpastype = ?\n");
                     else
-                        parents.append(and).unsafeAppend("child_protocolLsid IN ('NONE', ?)\n");
+                        parents.AND().unsafeAppend("child_protocolLsid IN ('NONE', ?)\n");
                     parents.add(options.getRunProtocolLsid());
                 }
 
@@ -2994,7 +3025,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                     int depth = options.getDepth();
                     if (depth > 0)
                         depth *= -1;
-                    parents.append(and).unsafeAppend("depth >= ").appendValue(depth);
+                    parents.AND().unsafeAppend("depth >= ").appendValue(depth);
                 }
 
                 if (options.isForLookup() && !options.isOnlySelectObjectId())
@@ -3011,61 +3042,61 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
             if (down)
             {
+                SQLFragment childrenCte = tokens.second;
                 SQLFragment children = new SQLFragment();
 
                 if (options.isOnlySelectObjectId())
                 {
-                    children.unsafeAppend("\nSELECT objectid FROM ").append(tokens.second);
+                    children.unsafeAppend("\nSELECT objectid FROM ").append(childrenCte);
                 }
                 else if (options.isForLookup())
                 {
                     children.unsafeAppend("\nSELECT MIN(depth) AS depth, self, objectid, ");
                     children.unsafeAppend("MIN(container) AS container, MIN(exptype) AS exptype, MIN(cpastype) AS cpastype, MIN(name) AS name, MIN(lsid) AS lsid, MIN(rowid) AS rowid ");
-                    children.unsafeAppend("\nFROM ").append(tokens.second);
+                    children.unsafeAppend("\nFROM ").append(childrenCte);
                 }
                 else
                 {
-                    children.append("\nSELECT * FROM ").append(tokens.second);
+                    children.unsafeAppend("\nSELECT * FROM ").append(childrenCte);
                 }
 
                 children.unsafeAppend("\nWHERE depth != 0");
-                String and = "\nAND ";
 
                 if (options.isForLookup())
                 {
-                    children.append(and).unsafeAppend("objectid <> self");
+                    children.AND().unsafeAppend("objectid <> self");
                 }
 
                 if (options.getExpTypeValue() != null && !"NULL".equalsIgnoreCase(options.getExpTypeValue()))
                 {
                     if (options.isForLookup())
-                        children.append(and).unsafeAppend("exptype = ?\n");
+                        children.AND().unsafeAppend("exptype = ?\n");
                     else
-                        children.append(and).unsafeAppend("child_exptype = ?\n");
+                        children.AND().unsafeAppend("child_exptype = ?\n");
                     children.add(options.getExpTypeValue());
                 }
 
                 if (options.getCpasType() != null && !"NULL".equalsIgnoreCase(options.getCpasType()))
                 {
                     if (options.isForLookup())
-                        children.append(and).unsafeAppend("cpastype = ?\n");
+                        children.AND().unsafeAppend("cpastype = ?\n");
                     else
-                        children.append(and).unsafeAppend("child_cpastype = ?\n");
+                        children.AND().unsafeAppend("child_cpastype = ?\n");
                     children.add(options.getCpasType());
                 }
 
                 if (options.getRunProtocolLsid() != null && !"NULL".equalsIgnoreCase(options.getRunProtocolLsid()))
                 {
                     if (options.isForLookup())
-                        children.append(and).unsafeAppend("cpastype = ?\n");
+                        children.AND().unsafeAppend("cpastype = ?\n");
                     else
-                        children.append(and).unsafeAppend("parent_protocolLsid IN ('NONE', ?)\n");
+                        children.AND().unsafeAppend("parent_protocolLsid IN ('NONE', ?)\n");
                     children.add(options.getRunProtocolLsid());
                 }
 
                 if (options.getDepth() > 0)
                 {
-                    children.append(and).unsafeAppend("depth <= ").appendValue(options.getDepth());
+                    children.AND().unsafeAppend("depth <= ").appendValue(options.getDepth());
                 }
 
                 if (options.isForLookup() && !options.isOnlySelectObjectId())
@@ -3083,11 +3114,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         return sqlf;
     }
 
-    private void removeEdgesForRun(long runId)
+    private void removeEdgesForRuns(Collection<Long> runIds)
     {
         TableInfo edge = getTinfoEdge();
-        int count = new SqlExecutor(edge.getSchema().getScope()).execute("DELETE FROM " + edge + " WHERE runId=?", runId);
-        LOG.debug("Removed edges for run {}; count = {}", runId, count);
+        int count = new SqlExecutor(edge.getSchema().getScope()).execute(SQLFragment.unsafe("DELETE FROM ").append(edge)
+            .unsafeAppend(" WHERE ").appendInClause(SQLFragment.unsafe("runId"), runIds, edge.getSqlDialect()));
+        LOG.debug("Removed edges for runs {}; count = {}", runIds, count);
     }
 
     // prepare for bulk insert of edges
@@ -3304,9 +3336,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         try
         {
             TableInfo edge = getTinfoEdge();
-            String edgeSql = "INSERT INTO " + edge +
-                    " (fromObjectId, toObjectId, runId)\n"+
-                    "VALUES (?, ?, ?)";
+            SQLFragment edgeSql = SQLFragment.unsafe("INSERT INTO ").append(edge).unsafeAppend(" (fromObjectId, toObjectId, runId)\n"+
+                    "VALUES (?, ?, ?)");
             Table.batchExecute(getExpSchema(), edgeSql, params);
         }
         catch (SQLException e)
@@ -3571,7 +3602,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
             // delete all existing edges for this run
             if (deleteFirst)
-                removeEdgesForRun(runId);
+                removeEdgesForRuns(List.of(runId));
 
             int edgeCount = fromDataLsids.size() + fromMaterialLsids.size() + toDataLsids.size() + toMaterialLsids.size() + provenanceStartingInputs.size() + provenanceFinalOutputs.size();
             LOG.debug("  edge counts: input data={}, input materials={}, output data={}, output materials={}, input prov={}, output prov={}, total={}", fromDataLsids.size(), fromMaterialLsids.size(), toDataLsids.size(), toMaterialLsids.size(), provenanceStartingInputs.size(), provenanceFinalOutputs.size(), edgeCount);
@@ -3875,40 +3906,63 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             return Collections.emptyList();
 
         List<ExpDataImpl> datasToDelete = getExpDatasForRun(runId);
-        deleteRun(run, datasToDelete, user, null);
+        beforeRunRowsDelete(List.of(new RunDeletion(run, null, datasToDelete, List.of())), user);
+        deleteRunRows(List.of(run), user);
+        afterRunRowsDelete(run, user, null);
         return datasToDelete;
     }
 
-    private void deleteRun(ExpRunImpl run, List<ExpDataImpl> datasToDelete, User user, String userComment)
+    /** Steps that must precede {@link #deleteRunRows} */
+    private void beforeRunRowsDelete(List<RunDeletion> deletions, User user)
     {
-        for (ExperimentListener listener : _listeners)
+        for (RunDeletion deletion : deletions)
         {
-            listener.beforeRunDelete(run.getProtocol(), run, user);
+            ExpRunImpl run = deletion.run();
+            for (ExperimentListener listener : _listeners)
+            {
+                listener.beforeRunDelete(run.getProtocol(), run, user);
+            }
+
+            // Note: At the moment, FlowRun is the only example of an ExpRun attachment parent, but we're keeping this general
+            // so other cases can be added in the future
+            AttachmentService.get().deleteAttachments(new ExpRunAttachmentParent(run));
         }
 
-        // Note: At the moment, FlowRun is the only example of an ExpRun attachment parent, but we're keeping this general
-        // so other cases can be added in the future
-        AttachmentService.get().deleteAttachments(new ExpRunAttachmentParent(run));
+        // Edges go first: beforeDeleteData() deletes assay-result exp.objects that provenance edges reference
+        removeEdgesForRuns(deletions.stream().map(deletion -> deletion.run().getRowId()).toList());
 
-        // remove edges prior to deleting protocol applications
-        // Calling deleteProtocolApplications calls ExperimentService.beforeDeleteData() which
-        // eventually calls AbstractAssayTsvDataHandler.beforeDeleteData() to clean up any assay results
-        // as well as the exp.object for the assay result rows.  The assay result rows will have an
-        // output exp.edge created by the provenance module.
-        removeEdgesForRun(run.getRowId());
+        for (RunDeletion deletion : deletions)
+        {
+            deletion.run().beforeDeleteProtocolApplications(deletion.datasToDelete(), user);
+        }
+    }
 
-        run.deleteProtocolApplications(datasToDelete, user);
+    /** Deletes the runs, their protocol applications, and their properties; each run must have had beforeRunRowsDelete() called */
+    private void deleteRunRows(List<ExpRunImpl> runs, User user)
+    {
+        if (runs.isEmpty())
+            return;
 
-        SQLFragment sql = new SQLFragment("DELETE FROM exp.RunList WHERE ExperimentRunId = ?").add(run.getRowId()).appendEOS();
-        sql.unsafeAppend("\nUPDATE exp.ExperimentRun SET ReplacedByRunId = NULL WHERE ReplacedByRunId = ?").add(run.getRowId()).appendEOS();
-        sql.unsafeAppend("\nDELETE FROM ").append(getTinfoEdge()).unsafeAppend(" WHERE runId = ?").add(run.getRowId()).appendEOS();
-        sql.unsafeAppend("\nDELETE FROM exp.ExperimentRun WHERE RowId = ?").add(run.getRowId()).appendEOS();
+        ExpRunImpl.deleteProtocolApplicationRows(runs, user);
+
+        Map<Container, List<Long>> runObjectIds = runs.stream()
+            .filter(run -> run.getObjectId() != null)
+            .collect(Collectors.groupingBy(ExpRunImpl::getContainer, Collectors.mapping(ExpRunImpl::getObjectId, Collectors.toList())));
+
+        SqlDialect dialect = getExpSchema().getSqlDialect();
+        List<Long> runIds = runs.stream().map(ExpRunImpl::getRowId).toList();
+        SQLFragment sql = SQLFragment.unsafe("DELETE FROM exp.RunList WHERE ").appendInClause(SQLFragment.unsafe("ExperimentRunId"), runIds, dialect).appendEOS();
+        sql.unsafeAppend("\nUPDATE exp.ExperimentRun SET ReplacedByRunId = NULL WHERE ").appendInClause(SQLFragment.unsafe("ReplacedByRunId"), runIds, dialect).appendEOS();
+        sql.unsafeAppend("\nDELETE FROM exp.ExperimentRun WHERE ").appendInClause(SQLFragment.unsafe("RowId"), runIds, dialect).appendEOS();
 
         new SqlExecutor(getExpSchema()).execute(sql);
 
-        // delete run properties and all children
-        OntologyManager.deleteOntologyObject(run.getLSID(), run.getContainer(), true);
+        // One delete per container clears the ontology caches once instead of once per run
+        runObjectIds.forEach((c, ids) -> OntologyManager.deleteOntologyObjects(c, true, ids.stream().mapToLong(Long::longValue).toArray()));
+    }
 
+    private void afterRunRowsDelete(ExpRunImpl run, User user, String userComment)
+    {
         ExpProtocolImpl protocol = run.getProtocol();
         if (protocol == null)
         {
@@ -4152,7 +4206,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         // AssayRunMaterial, AssayRunTSVData, GeneralAssayProtocol, LuminexAssayProtocol
         // Recipe
         // AssayDomain-SampleWellGroup
-        Set<String> types = new HashSet<>(new SqlSelector(getExpSchema(), findTypeSql, lsid.toString()).getArrayList(String.class));
+        Set<String> types = new HashSet<>(new SqlSelector(getExpSchema(), SQLFragment.unsafe(findTypeSql, lsid.toString())).getArrayList(String.class));
         if (types.size() == 1)
         {
             return LsidType.get(types.iterator().next());
@@ -4259,7 +4313,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public List<ExpProtocolApplicationImpl> getExpProtocolApplicationsByObjectId(Container container, String objectId)
     {
         String likeFilter = "%:" + objectId;
-        final SQLFragment sql = new SQLFragment("SELECT * FROM ");
+        final SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ");
         sql.append(getTinfoProtocolApplication(), "pa");
         sql.unsafeAppend(" WHERE LSID LIKE ? AND RunId IN (SELECT RowId FROM ");
         sql.append(getTinfoExperimentRun(), "er");
@@ -4277,8 +4331,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     public List<Material> getRunInputMaterial(String runLSID)
     {
-        final String sql = "SELECT * FROM " + getTinfoExperimentRunMaterialInputs() + " WHERE RunLSID = ?";
-        Map<String, Object>[] maps = new SqlSelector(getExpSchema(), new SQLFragment(sql, runLSID)).getMapArray();
+        SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ").append(getTinfoExperimentRunMaterialInputs()).unsafeAppend(" WHERE RunLSID = ?", runLSID);
+        Map<String, Object>[] maps = new SqlSelector(getExpSchema(), sql).getMapArray();
         Map<String, List<Material>> material = getRunInputMaterial(maps);
         List<Material> result = material.get(runLSID);
         if (result == null)
@@ -4481,149 +4535,183 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 AbstractQueryUpdateService.addTransactionAuditEvent(transaction,  user, auditEvent);
             }
 
-            AssayService assayService = AssayService.get();
             // This can be slightly expensive to fetch, so don't do it multiple times if runs share protocols
             Map<ExpProtocol, ProtocolImplementation> protocolImpls = new HashMap<>();
-
-            for (ExpRunImpl run : runs)
+            for (List<ExpRunImpl> batch : ListUtils.partition(new ArrayList<>(runs), BatchSize.get(ROWS)))
             {
-                SimpleFilter containerFilter = new SimpleFilter(FieldKey.fromParts("RunId"), run.getRowId());
-                Table.delete(getTinfoAssayQCFlag(), containerFilter);
-
-                ExpProtocol protocol = run.getProtocol();
-                ProtocolImplementation protocolImpl = null;
-                if (protocol != null)
-                {
-                    protocolImpl = protocolImpls.computeIfAbsent(protocol, ExpProtocol::getImplementation);
-
-                    if (!run.canDelete(user))
-                        throw new UnauthorizedException("You do not have permission to delete runs in " + run.getContainer());
-                    StudyPublishService publishService = StudyPublishService.get();
-                    if (publishService != null)
-                    {
-                        AssayWellExclusionService svc = AssayWellExclusionService.getProvider(protocol);
-                        if (svc != null)
-                            svc.deleteExclusionsForRun(protocol, run.getRowId());
-
-                        for (Dataset dataset : publishService.getDatasetsForAssayRuns(Collections.singletonList(run), user))
-                        {
-                            // NOTE: these datasets come from various different containers
-                            UserSchema schema = QueryService.get().getUserSchema(user, dataset.getContainer(), "study");
-                            TableInfo tableInfo = schema.getTable(dataset.getName());
-                            if (null == tableInfo || !dataset.hasPermission(user, DeletePermission.class))
-                            {
-                                throw new UnauthorizedException("Cannot delete rows from dataset " + dataset);
-                            }
-
-                            if (assayService != null)
-                            {
-                                AssayProvider provider = assayService.getProvider(protocol);
-                                if (provider != null)
-                                {
-                                    AssayTableMetadata tableMetadata = provider.getTableMetadata(protocol);
-                                    SimpleFilter filter = new SimpleFilter(tableMetadata.getRunRowIdFieldKeyFromResults(), run.getRowId());
-                                    Collection<String> lsids = new TableSelector(tableInfo, singleton("LSID"), filter, null).getCollection(String.class);
-
-                                    // Add an audit event to the link to study history
-                                    publishService.addRecallAuditEvent(run.getContainer(), user, dataset, lsids.size(), null);
-
-                                    // Do the actual delete on the dataset for the rows in question
-                                    dataset.deleteDatasetRows(user, lsids);
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        LOG.info("Skipping delete of dataset rows associated with this run: Study service not available.");
-                    }
-                }
-
-                // Grab these to delete after we've deleted the Data rows
-                List<ExpDataImpl> datasToDelete = getExpDatasForRun(run.getRowId());
-
-                // Find the cross-run file input or output exp.data to delete after the run is deleted:
-                // - data outputs that have the same dataFileUrl as an "cross run input" exp.data input and aren't being used in another run.
-                // - data inputs with "cross run input" role, have no custom file properties, and aren't being used in another run.
-                List<ExpDataImpl> crossRunInputs = new ArrayList<>();
-                List<ExpDataImpl> crossRunOutputs = new ArrayList<>();
-                List<ExpDataImpl> inputData = run.getInputDatas(DefaultAssayRunCreator.CROSS_RUN_DATA_INPUT_ROLE, null);
-                if (!inputData.isEmpty())
-                {
-                    for (ExpDataImpl input : inputData)
-                    {
-                        // Find a matching exp.data output with the same dataFileUrl
-                        for (ExpDataImpl output : datasToDelete)
-                        {
-                            if (input.getDataFileUrl().equals(output.getDataFileUrl()))
-                            {
-                                // Don't delete the exp.data output if it is being used in other runs
-                                List<? extends ExpRun> otherUsages = getRunsUsingDatas(List.of(output));
-                                otherUsages.remove(run);
-                                if (!otherUsages.isEmpty())
-                                {
-                                    LOG.debug("Skipping delete of cross-run output data '{}' ({}) used by other runs: {}", output.getName(), output.getRowId(), otherUsages.stream().map(ExpRun::getName).collect(Collectors.joining(", ")));
-                                    break;
-                                }
-
-                                crossRunOutputs.add(output);
-                            }
-                        }
-
-                        // If there are comments or file properties attached to the exp.data don't delete it.
-                        // TODO: We don't want to delete exp.data for uploaded files since we track created/createdby and other metadata... is there a better way to identify these exp.data we don't want to delete?
-                        // CONSIDER: move these properties to the matching output exp.data with the same dataFileUrl?
-                        if (hasFileProperties(container, input))
-                        {
-                            LOG.debug("Skipping delete of cross-run input data '{}' ({}) with custom file properties", input.getName(), input.getRowId());
-                            continue;
-                        }
-
-                        // If the file has no other usages, we can delete it.
-                        List<? extends ExpRun> otherUsages = getRunsUsingDatas(List.of(input));
-                        otherUsages.remove(run);
-                        if (otherUsages.isEmpty())
-                        {
-                            crossRunInputs.add(input);
-                        }
-                    }
-                }
-
-                // Archive all data files prior to deleting
-                //  ideally this would be transacted as a commit task but we decided against it due to complications
-                run.archiveDataFiles(user);
-                // Re-index replaced run if replacing run is deleted
-                if (assayService != null && run.getReplacesRuns() != null)
-                {
-                    new ReindexReplacedRunsTask(container).register(getExpSchema().getScope(),
-                        run.getReplacesRuns().stream().map(ExpRunImpl::getRowId).toList(),
-                        DbScope.CommitTaskOption.POSTCOMMIT);
-                }
-                deleteRun(run, datasToDelete, user, userComment);
-
-                for (ExpData data : datasToDelete)
-                {
-                    ExperimentDataHandler handler = data.findDataHandler();
-                    handler.deleteData(data, container, user);
-                }
-
-                // Delete the cross run data completely
-                for (ExpDataImpl data : crossRunInputs)
-                {
-                    LOG.debug("Deleting cross-run input data: name={}, rowId={}, dataFileUrl={}", data.getName(), data.getRowId(), data.getDataFileUrl());
-                    data.delete(user, false);
-                }
-                for (ExpDataImpl data : crossRunOutputs)
-                {
-                    LOG.debug("Deleting cross-run output data: name={}, rowId={}, dataFileUrl={}", data.getName(), data.getRowId(), data.getDataFileUrl());
-                    data.delete(user, false);
-                }
-
-                if (protocolImpl != null)
-                    protocolImpl.onRunDeleted(container, user);
+                deleteExperimentRunBatch(container, user, userComment, batch, protocolImpls);
             }
 
             transaction.commit();
+        }
+    }
+
+    private void deleteExperimentRunBatch(Container container, User user, @Nullable String userComment, List<ExpRunImpl> runs, Map<ExpProtocol, ProtocolImplementation> protocolImpls)
+    {
+        AssayService assayService = AssayService.get();
+        List<RunDeletion> deletions = new ArrayList<>(runs.size());
+        List<Long> runIds = runs.stream().map(ExpRunImpl::getRowId).toList();
+        Set<Long> batchRunIds = new HashSet<>(runIds);
+
+        Table.delete(getTinfoAssayQCFlag(), new SimpleFilter(FieldKey.fromParts("RunId"), runIds, CompareType.IN));
+
+        // Re-index replaced runs if replacing runs are deleted
+        if (assayService != null)
+        {
+            SimpleFilter replacedFilter = new SimpleFilter(FieldKey.fromParts("ReplacedByRunId"), runIds, CompareType.IN);
+            getExpRuns(replacedFilter).stream()
+                .filter(replaced -> !batchRunIds.contains(replaced.getRowId()))
+                .collect(Collectors.groupingBy(ExpRunImpl::getContainer, Collectors.mapping(ExpRunImpl::getRowId, Collectors.toList())))
+                .forEach((c, replacedRunIds) -> new ReindexReplacedRunsTask(c).register(getExpSchema().getScope(), replacedRunIds, DbScope.CommitTaskOption.POSTCOMMIT));
+        }
+
+        for (ExpRunImpl run : runs)
+        {
+            ExpProtocol protocol = run.getProtocol();
+            ProtocolImplementation protocolImpl = null;
+            if (protocol != null)
+            {
+                protocolImpl = protocolImpls.computeIfAbsent(protocol, ExpProtocol::getImplementation);
+
+                if (!run.canDelete(user))
+                    throw new UnauthorizedException("You do not have permission to delete runs in " + run.getContainer());
+                StudyPublishService publishService = StudyPublishService.get();
+                if (publishService != null)
+                {
+                    AssayWellExclusionService svc = AssayWellExclusionService.getProvider(protocol);
+                    if (svc != null)
+                        svc.deleteExclusionsForRun(protocol, run.getRowId());
+
+                    for (Dataset dataset : publishService.getDatasetsForAssayRuns(Collections.singletonList(run), user))
+                    {
+                        // NOTE: these datasets come from various different containers
+                        UserSchema schema = QueryService.get().getUserSchema(user, dataset.getContainer(), "study");
+                        TableInfo tableInfo = schema.getTable(dataset.getName());
+                        if (null == tableInfo || !dataset.hasPermission(user, DeletePermission.class))
+                        {
+                            throw new UnauthorizedException("Cannot delete rows from dataset " + dataset);
+                        }
+
+                        if (assayService != null)
+                        {
+                            AssayProvider provider = assayService.getProvider(protocol);
+                            if (provider != null)
+                            {
+                                AssayTableMetadata tableMetadata = provider.getTableMetadata(protocol);
+                                SimpleFilter filter = new SimpleFilter(tableMetadata.getRunRowIdFieldKeyFromResults(), run.getRowId());
+                                Collection<String> lsids = new TableSelector(tableInfo, singleton("LSID"), filter, null).getCollection(String.class);
+
+                                // Add an audit event to the link to study history
+                                publishService.addRecallAuditEvent(run.getContainer(), user, dataset, lsids.size(), null);
+
+                                // Do the actual delete on the dataset for the rows in question
+                                dataset.deleteDatasetRows(user, lsids);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    LOG.info("Skipping delete of dataset rows associated with this run: Study service not available.");
+                }
+            }
+
+            // Grab these to delete after we've deleted the Data rows
+            List<ExpDataImpl> datasToDelete = getExpDatasForRun(run.getRowId());
+
+            // Cross-run inputs are judged after the batch is deleted, so runs in the same batch don't count as other usages
+            List<ExpDataImpl> crossRunInputData = run.getInputDatas(DefaultAssayRunCreator.CROSS_RUN_DATA_INPUT_ROLE, null);
+
+            // Archive all data files prior to deleting
+            //  ideally this would be transacted as a commit task but we decided against it due to complications
+            run.archiveDataFiles(user, batchRunIds);
+            deletions.add(new RunDeletion(run, protocolImpl, datasToDelete, crossRunInputData));
+        }
+
+        beforeRunRowsDelete(deletions, user);
+        deleteRunRows(deletions.stream().map(RunDeletion::run).toList(), user);
+
+        for (RunDeletion deletion : deletions)
+        {
+            afterRunRowsDelete(deletion.run(), user, userComment);
+
+            for (ExpData data : deletion.datasToDelete())
+            {
+                ExperimentDataHandler handler = data.findDataHandler();
+                handler.deleteData(data, container, user);
+            }
+        }
+
+        // Separate pass: a run's cross-run cleanup can delete another run's output, which must reach its handler first
+        Set<Long> deletedCrossRunDataIds = new HashSet<>();
+        for (RunDeletion deletion : deletions)
+        {
+            deleteCrossRunData(user, deletion, deletedCrossRunDataIds);
+
+            if (deletion.protocolImpl() != null)
+                deletion.protocolImpl().onRunDeleted(container, user);
+        }
+    }
+
+    private record RunDeletion(ExpRunImpl run, @Nullable ProtocolImplementation protocolImpl, List<ExpDataImpl> datasToDelete, List<ExpDataImpl> crossRunInputData) {}
+
+    /**
+     * Deletes data outputs that share a dataFileUrl with a "cross run input" and aren't used by another run, and
+     * "cross run input" data that have no custom file properties and aren't used by another run.
+     */
+    private void deleteCrossRunData(User user, RunDeletion deletion, Set<Long> deletedDataIds)
+    {
+        List<ExpDataImpl> crossRunInputs = new ArrayList<>();
+        List<ExpDataImpl> crossRunOutputs = new ArrayList<>();
+        for (ExpDataImpl input : deletion.crossRunInputData())
+        {
+            // Find a matching exp.data output with the same dataFileUrl
+            for (ExpDataImpl output : deletion.datasToDelete())
+            {
+                if (input.getDataFileUrl().equals(output.getDataFileUrl()))
+                {
+                    // Don't delete the exp.data output if it is being used in other runs
+                    List<? extends ExpRun> otherUsages = getRunsUsingDatas(List.of(output));
+                    if (!otherUsages.isEmpty())
+                    {
+                        LOG.debug("Skipping delete of cross-run output data '{}' ({}) used by other runs: {}", output.getName(), output.getRowId(), otherUsages.stream().map(ExpRun::getName).collect(Collectors.joining(", ")));
+                        break;
+                    }
+
+                    crossRunOutputs.add(output);
+                }
+            }
+
+            // If there are comments or file properties attached to the exp.data don't delete it.
+            // TODO: We don't want to delete exp.data for uploaded files since we track created/createdby and other metadata... is there a better way to identify these exp.data we don't want to delete?
+            // CONSIDER: move these properties to the matching output exp.data with the same dataFileUrl?
+            if (hasFileProperties(deletion.run().getContainer(), input))
+            {
+                LOG.debug("Skipping delete of cross-run input data '{}' ({}) with custom file properties", input.getName(), input.getRowId());
+                continue;
+            }
+
+            // If the file has no other usages, we can delete it.
+            if (getRunsUsingDatas(List.of(input)).isEmpty())
+            {
+                crossRunInputs.add(input);
+            }
+        }
+
+        // Delete the cross run data completely; runs in one batch can share an input
+        for (ExpDataImpl data : crossRunInputs)
+        {
+            if (!deletedDataIds.add(data.getRowId()))
+                continue;
+            LOG.debug("Deleting cross-run input data: name={}, rowId={}, dataFileUrl={}", data.getName(), data.getRowId(), data.getDataFileUrl());
+            data.delete(user, false);
+        }
+        for (ExpDataImpl data : crossRunOutputs)
+        {
+            if (!deletedDataIds.add(data.getRowId()))
+                continue;
+            LOG.debug("Deleting cross-run output data: name={}, rowId={}, dataFileUrl={}", data.getName(), data.getRowId(), data.getDataFileUrl());
+            data.delete(user, false);
         }
     }
 
@@ -4662,9 +4750,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             SqlDialect dialect = getExpSchema().getSqlDialect();
 
-            SQLFragment parentSql = new SQLFragment("SELECT ParentProtocolId FROM exp.ProtocolAction WHERE ChildProtocolId");
+            SQLFragment parentSql = SQLFragment.unsafe("SELECT ParentProtocolId FROM exp.ProtocolAction WHERE ChildProtocolId");
             parentSql.appendInClause(idsToCheck, dialect);
-            SQLFragment childSql = new SQLFragment("SELECT ChildProtocolId FROM exp.ProtocolAction WHERE ParentProtocolId");
+            SQLFragment childSql = SQLFragment.unsafe("SELECT ChildProtocolId FROM exp.ProtocolAction WHERE ParentProtocolId");
             childSql.appendInClause(idsToCheck, dialect);
 
             Long[] newIds = new SqlSelector(getExpSchema(), parentSql).getArray(Long.class);
@@ -4707,11 +4795,11 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             return Collections.emptyList();
         }
 
-        SQLFragment sql = new SQLFragment("SELECT * FROM ")
-                .append(getTinfoExperimentRun().getSelectName())
-                .append(" WHERE ProtocolLSID IN (SELECT LSID FROM exp.Protocol WHERE RowId")
+        SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ")
+                .append(getTinfoExperimentRun().getSQLName())
+                .unsafeAppend(" WHERE ProtocolLSID IN (SELECT LSID FROM exp.Protocol WHERE RowId")
                 .appendInClause(allProtocolIds, getExpSchema().getSqlDialect())
-                .append(")");
+                .unsafeAppend(")");
         return ExpRunImpl.fromRuns(new SqlSelector(getExpSchema(), sql).getArrayList(ExperimentRun.class));
     }
 
@@ -4725,10 +4813,10 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         List<Long> protocolIds = Arrays.asList(ArrayUtils.toObject(selectedProtocolIds));
         SqlDialect dialect = getExpSchema().getSqlDialect();
 
-        SQLFragment sql = new SQLFragment("SELECT * FROM exp.Protocol WHERE RowId").appendInClause(protocolIds, dialect);
+        SQLFragment sql = SQLFragment.unsafe("SELECT * FROM exp.Protocol WHERE RowId").appendInClause(protocolIds, dialect);
         Protocol[] protocols = new SqlSelector(getExpSchema(), sql).getArray(Protocol.class);
 
-        sql = new SQLFragment("SELECT RowId FROM exp.ProtocolAction ");
+        sql = SQLFragment.unsafe("SELECT RowId FROM exp.ProtocolAction ");
         sql.unsafeAppend(" WHERE (ChildProtocolId").appendInClause(protocolIds, dialect);
         sql.unsafeAppend(" OR ParentProtocolId").appendInClause(protocolIds, dialect).unsafeAppend(" )");
         Integer[] actionIds = new SqlSelector(getExpSchema(), sql).getArray(Integer.class);
@@ -4798,12 +4886,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 }
 
                 List<Integer> actionIdList = Arrays.asList(actionIds);
-                executor.execute(new SQLFragment("DELETE FROM exp.ProtocolActionPredecessor WHERE ActionId").appendInClause(actionIdList, dialect)
-                        .append(" OR PredecessorId").appendInClause(actionIdList, dialect));
-                executor.execute(new SQLFragment("DELETE FROM exp.ProtocolAction WHERE RowId").appendInClause(actionIdList, dialect));
+                executor.execute(SQLFragment.unsafe("DELETE FROM exp.ProtocolActionPredecessor WHERE ActionId").appendInClause(actionIdList, dialect)
+                        .unsafeAppend(" OR PredecessorId").appendInClause(actionIdList, dialect));
+                executor.execute(SQLFragment.unsafe("DELETE FROM exp.ProtocolAction WHERE RowId").appendInClause(actionIdList, dialect));
             }
 
-            executor.execute(new SQLFragment("DELETE FROM exp.ProtocolParameter WHERE ProtocolId").appendInClause(protocolIds, dialect));
+            executor.execute(SQLFragment.unsafe("DELETE FROM exp.ProtocolParameter WHERE ProtocolId").appendInClause(protocolIds, dialect));
 
             deleteAllProtocolInputs(c, protocolIds);
 
@@ -4816,9 +4904,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 OntologyManager.deleteOntologyObjects(c, protocol.getLSID());
             }
 
-            executor.execute(new SQLFragment("DELETE FROM exp.Protocol WHERE RowId").appendInClause(protocolIds, dialect));
+            executor.execute(SQLFragment.unsafe("DELETE FROM exp.Protocol WHERE RowId").appendInClause(protocolIds, dialect));
 
-            sql = new SQLFragment("SELECT RowId FROM exp.Protocol WHERE RowId NOT IN (SELECT ParentProtocolId FROM exp.ProtocolAction UNION SELECT ChildProtocolId FROM exp.ProtocolAction) AND Container = ?");
+            sql = SQLFragment.unsafe("SELECT RowId FROM exp.Protocol WHERE RowId NOT IN (SELECT ParentProtocolId FROM exp.ProtocolAction UNION SELECT ChildProtocolId FROM exp.ProtocolAction) AND Container = ?");
             sql.add(c.getId());
             long[] orphanedProtocolIds = ArrayUtils.toPrimitive(new SqlSelector(getExpSchema(), sql).getArray(Long.class));
             deleteProtocolByRowIds(c, user,null, orphanedProtocolIds);
@@ -4869,8 +4957,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     private void deleteAllProtocolInputs(Container c, Collection<Long> protocolIds)
     {
         SqlDialect dialect = getSchema().getSqlDialect();
-        OntologyManager.deleteOntologyObjects(getSchema(), new SQLFragment("SELECT LSID FROM exp.ProtocolInput WHERE ProtocolId").appendInClause(protocolIds, dialect), c);
-        new SqlExecutor(getSchema()).execute(new SQLFragment("DELETE FROM exp.ProtocolInput WHERE ProtocolId").appendInClause(protocolIds, dialect));
+        OntologyManager.deleteOntologyObjects(getSchema(), SQLFragment.unsafe("SELECT LSID FROM exp.ProtocolInput WHERE ProtocolId").appendInClause(protocolIds, dialect), c);
+        new SqlExecutor(getSchema()).execute(SQLFragment.unsafe("DELETE FROM exp.ProtocolInput WHERE ProtocolId").appendInClause(protocolIds, dialect));
     }
 
     private void deleteProtocolInputs(@NotNull Protocol protocol, Collection<? extends ExpProtocolInput> protocolInputsToDelete)
@@ -4883,12 +4971,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             return;
 
         var table = getTinfoProtocolInput();
-        SQLFragment ontologyLSIDSql = new SQLFragment("SELECT LSID FROM ").append(getTinfoProtocolInput(), "")
+        SQLFragment ontologyLSIDSql = SQLFragment.unsafe("SELECT LSID FROM ").append(getTinfoProtocolInput(), "")
                 .unsafeAppend(" WHERE ProtocolId = ?").add(protocol.getRowId())
                 .unsafeAppend(" AND RowId ");
         table.getSqlDialect().appendInClauseSql(ontologyLSIDSql, protocolInputRowIds);
 
-        SQLFragment deleteSql = new SQLFragment("DELETE FROM ").append(getTinfoProtocolInput(), "")
+        SQLFragment deleteSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoProtocolInput(), "")
                         .unsafeAppend(" WHERE ProtocolId = ?").add(protocol.getRowId())
                         .unsafeAppend(" AND RowId ");
         table.getSqlDialect().appendInClauseSql(deleteSql, protocolInputRowIds);
@@ -4950,7 +5038,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 Set<Integer> linkedDatasetsBySelectedRow = new HashSet<>();
 
                 // Over each selected row
-                SimpleFilter filter = new SimpleFilter().addInClause(FieldKey.fromParts(ExpMaterialTable.Column.RowId.toString()), deletable);
+                SimpleFilter filter = new SimpleFilter().addInClause(ExpMaterialTable.Column.RowId.fieldKey(), deletable);
                 TableSelector rowIdsFromTableSelector = new TableSelector(tableInfo, linkedColumnNames, filter, null);
                 Collection<Map<String, Object>> selectedRow = rowIdsFromTableSelector.getMapCollection();
 
@@ -4999,7 +5087,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         boolean truncateContainer
     )
     {
-        SQLFragment rowIdSQL = new SQLFragment("RowId ");
+        SQLFragment rowIdSQL = SQLFragment.unsafe("RowId ");
         rowIdSQL.appendInClause(selectedMaterialIds, getSchema().getSqlDialect());
         return deleteMaterialBySqlFilter(user, container, rowIdSQL, deleteRunsUsingMaterials, false, stDeleteFrom, ignoreStatus, truncateContainer, null);
     }
@@ -5053,7 +5141,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             boolean moreBatches = true;
             while (moreBatches)
             {
-                SQLFragment sql = dialect.limitRows(new SQLFragment("SELECT *"), new SQLFragment("FROM exp.Material"), new SQLFragment("WHERE ").append(materialFilterSQL), new SQLFragment("ORDER BY RowId"), null, maxBatch, count);
+                SQLFragment sql = dialect.limitRows(SQLFragment.unsafe("SELECT *"), SQLFragment.unsafe("FROM exp.Material"), SQLFragment.unsafe("WHERE ").append(materialFilterSQL), SQLFragment.unsafe("ORDER BY RowId"), null, maxBatch, count);
                 List<Material> rawMaterials = new SqlSelector(getExpSchema(), sql).getArrayList(Material.class);
 
                 moreBatches = rawMaterials.size() == maxBatch;
@@ -5112,49 +5200,49 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             }
 
             // generate in clause for the Material LSIDs
-            SQLFragment lsidInFrag = new SQLFragment(" IN (SELECT Lsid FROM ");
+            SQLFragment lsidInFrag = SQLFragment.unsafe(" IN (SELECT Lsid FROM ");
             lsidInFrag.append(getTinfoMaterial(), "m");
             lsidInFrag.unsafeAppend(" WHERE ");
             lsidInFrag.append(materialFilterSQL);
             lsidInFrag.unsafeAppend(")");
 
             SqlExecutor executor = new SqlExecutor(getExpSchema());
-            SQLFragment deleteAliasSql = new SQLFragment("DELETE FROM ").append(String.valueOf(getTinfoMaterialAliasMap())).unsafeAppend(" WHERE LSID ")
+            SQLFragment deleteAliasSql = SQLFragment.unsafe("DELETE FROM ").append(getTinfoMaterialAliasMap().getSQLName()).unsafeAppend(" WHERE LSID ")
                     .append(lsidInFrag);
             executor.execute(deleteAliasSql);
 
             // Stash the ObjectIds that we're going to delete after we delete from exp.material
             final String suffix = StringUtilsLabKey.getPaddedUniquifier(9);
             final String objectTempTableName = getSchema().getSqlDialect().getTempTablePrefix() + "ObjectId" + suffix;
-            executor.execute(new SQLFragment("CREATE ")
-                    .append(getSchema().getSqlDialect().getTempTableKeyword())
+            executor.execute(SQLFragment.unsafe("CREATE ")
+                    .append(getSchema().getSqlDialect().getTempTableKeywordAsSql())
                     .unsafeAppend(" TABLE ")
-                    .append(objectTempTableName)
+                    .appendIdentifier(objectTempTableName)
                     .unsafeAppend("(ObjectId BIGINT NOT NULL PRIMARY KEY)"));
 
-            executor.execute(new SQLFragment("INSERT INTO ")
-                    .append(objectTempTableName)
+            executor.execute(SQLFragment.unsafe("INSERT INTO ")
+                    .appendIdentifier(objectTempTableName)
                     .unsafeAppend("(ObjectId) SELECT ObjectId FROM exp.Material WHERE ")
                     .append(materialFilterSQL));
 
             TableInfo edge = getTinfoEdge();
-            executor.execute(new SQLFragment("DELETE FROM ").append(edge).unsafeAppend(" WHERE fromObjectId IN (SELECT ObjectId FROM ").append(objectTempTableName).unsafeAppend(")"));
-            executor.execute(new SQLFragment("DELETE FROM ").append(edge).unsafeAppend(" WHERE toObjectId IN (SELECT ObjectId FROM ").append(objectTempTableName).unsafeAppend(")"));
-            executor.execute(new SQLFragment("DELETE FROM ").append(edge).unsafeAppend(" WHERE sourceId IN (SELECT ObjectId FROM ").append(objectTempTableName).unsafeAppend(")"));
+            executor.execute(SQLFragment.unsafe("DELETE FROM ").append(edge).unsafeAppend(" WHERE fromObjectId IN (SELECT ObjectId FROM ").appendIdentifier(objectTempTableName).unsafeAppend(")"));
+            executor.execute(SQLFragment.unsafe("DELETE FROM ").append(edge).unsafeAppend(" WHERE toObjectId IN (SELECT ObjectId FROM ").appendIdentifier(objectTempTableName).unsafeAppend(")"));
+            executor.execute(SQLFragment.unsafe("DELETE FROM ").append(edge).unsafeAppend(" WHERE sourceId IN (SELECT ObjectId FROM ").appendIdentifier(objectTempTableName).unsafeAppend(")"));
 
-            SQLFragment materialIdSql = new SQLFragment("(SELECT RowId FROM ");
+            SQLFragment materialIdSql = SQLFragment.unsafe("(SELECT RowId FROM ");
             materialIdSql.append(getTinfoMaterial(), "m");
             materialIdSql.unsafeAppend(" WHERE ");
             materialIdSql.append(materialFilterSQL);
             materialIdSql.unsafeAppend(")");
 
             // Delete MaterialInput exp.object and properties
-            SQLFragment inputObjects = new SQLFragment("SELECT ")
+            SQLFragment inputObjects = SQLFragment.unsafe("SELECT ")
                     .append(dialect.concatenate(
                             new SQLFragment().appendValue(MaterialInput.lsidPrefix(), dialect),
-                            new SQLFragment("CAST(mi.materialId AS VARCHAR)"),
-                            new SQLFragment("'.'"),
-                            new SQLFragment("CAST(mi.targetApplicationId AS VARCHAR)")))
+                            SQLFragment.unsafe("CAST(mi.materialId AS VARCHAR)"),
+                            SQLFragment.unsafe("'.'"),
+                            SQLFragment.unsafe("CAST(mi.targetApplicationId AS VARCHAR)")))
                     .unsafeAppend(" FROM ").append(getTinfoMaterialInput(), "mi")
                     .unsafeAppend(" WHERE mi.materialId IN ")
                     .append(materialIdSql);
@@ -5163,7 +5251,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             // exp.MaterialIndexed handled via a ON DELETE CASCADE foreign key
 
             // delete exp.MaterialInput
-            SQLFragment materialInputSQL = new SQLFragment("DELETE FROM exp.MaterialInput WHERE MaterialId IN ");
+            SQLFragment materialInputSQL = SQLFragment.unsafe("DELETE FROM exp.MaterialInput WHERE MaterialId IN ");
             materialInputSQL.append(materialIdSql);
             executor.execute(materialInputSQL);
 
@@ -5177,7 +5265,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 // NOTE: study specimens don't have a domain for their samples, so no table
                 if (null != dbTinfo)
                 {
-                    SQLFragment sampleTypeSQL = new SQLFragment("DELETE FROM ").append(dbTinfo)
+                    SQLFragment sampleTypeSQL = SQLFragment.unsafe("DELETE FROM ").append(dbTinfo)
                         .unsafeAppend(" WHERE RowId IN ").append(materialIdSql);
                     executor.execute(sampleTypeSQL);
                 }
@@ -5185,17 +5273,17 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
             int deletedCount;
             // Take ids from the delete itself so they match exactly what was removed
-            SQLFragment materialSQL = new SQLFragment("WITH deleted AS (DELETE FROM exp.Material WHERE ")
+            SQLFragment materialSQL = SQLFragment.unsafe("WITH deleted AS (DELETE FROM exp.Material WHERE ")
                 .append(materialFilterSQL)
-                .append(" RETURNING RowId, CpasType, RootMaterialRowId)\n")
-                .append("SELECT CpasType, COUNT(*) AS DeletedCount");
+                .unsafeAppend(" RETURNING RowId, CpasType, RootMaterialRowId)\n")
+                .unsafeAppend("SELECT CpasType, COUNT(*) AS DeletedCount");
             if (truncateContainer)
-                materialSQL.append(", CAST(NULL AS BIGINT[]) AS RowIds");
+                materialSQL.unsafeAppend(", CAST(NULL AS BIGINT[]) AS RowIds");
             else
-                materialSQL.append(", CASE WHEN COUNT(*) <= ?").add(ExpMaterialTableImpl.InvalidationCounters.MAX_LOGGED_DELETES)
-                    .append(" THEN array_agg(CAST(RowId AS BIGINT)) END AS RowIds")
-                    .append(", array_agg(DISTINCT CAST(RootMaterialRowId AS BIGINT)) FILTER (WHERE RowId <> RootMaterialRowId) AS AliquotRoots");
-            materialSQL.append("\nFROM deleted GROUP BY CpasType");
+                materialSQL.unsafeAppend(", CASE WHEN COUNT(*) <= ?").add(ExpMaterialTableImpl.InvalidationCounters.MAX_LOGGED_DELETES)
+                    .unsafeAppend(" THEN array_agg(CAST(RowId AS BIGINT)) END AS RowIds")
+                    .unsafeAppend(", array_agg(DISTINCT CAST(RootMaterialRowId AS BIGINT)) FILTER (WHERE RowId <> RootMaterialRowId) AS AliquotRoots");
+            materialSQL.unsafeAppend("\nFROM deleted GROUP BY CpasType");
 
             deletedCount = executor.executeWithResults(materialSQL, (rs, _) -> {
                 int total = 0;
@@ -5229,12 +5317,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             ProvenanceService.get().deleteProvenanceByLsids(container, user, lsidInFrag, false, Set.of(StudyPublishService.STUDY_PUBLISH_PROTOCOL_LSID));
 
             // delete exp.objects
-            SQLFragment objectIdSql = new SQLFragment("SELECT ObjectId FROM ")
-                    .append(objectTempTableName);
+            SQLFragment objectIdSql = SQLFragment.unsafe("SELECT ObjectId FROM ")
+                    .appendIdentifier(objectTempTableName);
             OntologyManager.deleteOntologyObjectsByObjectIdSql(getSchema(), objectIdSql);
 
             // Get rid of our temp table
-            executor.execute("DROP TABLE " + objectTempTableName);
+            executor.execute(SQLFragment.unsafe("DROP TABLE ").appendIdentifier(objectTempTableName));
 
             // recalculate rollup
             if (!truncateContainer)
@@ -5500,12 +5588,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
          */
         SQLFragment sql = new SQLFragment();
 
-        sql.unsafeAppend("SELECT DISTINCT i.").append(inputsIdFieldName).unsafeAppend("\n");
+        sql.unsafeAppend("SELECT DISTINCT i.").appendIdentifier(inputsIdFieldName).unsafeAppend("\n");
         sql.unsafeAppend("FROM ").append(inputsTInfo, "i").unsafeAppend(", \n\t");
         sql.append(getTinfoProtocolApplication(), "pa").unsafeAppend("\n");
         sql.unsafeAppend("WHERE i.TargetApplicationId = pa.rowId\n\t")
                 .unsafeAppend("AND pa.cpastype IN (?, ?) \n").add(ProtocolApplication.name()).add(ExperimentRun.name())
-                .unsafeAppend("AND i.").append(inputsIdFieldName).unsafeAppend(" ").append(rowIdInFrag).unsafeAppend("\n");
+                .unsafeAppend("AND i.").appendIdentifier(inputsIdFieldName).unsafeAppend(" ").append(rowIdInFrag).unsafeAppend("\n");
 
         ArrayList<Long> parents = new SqlSelector(getExpSchema(), sql).getArrayList(Long.class);
 
@@ -5566,10 +5654,10 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 }
 
                 SQLFragment deleteSql = new SQLFragment()
-                    .unsafeAppend("DELETE FROM ").append(String.valueOf(getTinfoDataAliasMap())).unsafeAppend(" WHERE LSID = ?").add(data.getLSID()).appendEOS()
-                    .unsafeAppend("DELETE FROM ").append(String.valueOf(getTinfoEdge())).unsafeAppend(" WHERE fromObjectId = (select objectid from exp.object where objecturi = ?)").add(data.getLSID()).appendEOS()
-                    .unsafeAppend("DELETE FROM ").append(String.valueOf(getTinfoEdge())).unsafeAppend(" WHERE toObjectId = (select objectid from exp.object where objecturi = ?)").add(data.getLSID()).appendEOS()
-                    .unsafeAppend("DELETE FROM ").append(String.valueOf(getTinfoEdge())).unsafeAppend(" WHERE sourceId = (select objectid from exp.object where objecturi = ?)").add(data.getLSID()).appendEOS();
+                    .unsafeAppend("DELETE FROM ").append(getTinfoDataAliasMap().getSQLName()).unsafeAppend(" WHERE LSID = ?").add(data.getLSID()).appendEOS()
+                    .unsafeAppend("DELETE FROM ").append(getTinfoEdge().getSQLName()).unsafeAppend(" WHERE fromObjectId = (select objectid from exp.object where objecturi = ?)").add(data.getLSID()).appendEOS()
+                    .unsafeAppend("DELETE FROM ").append(getTinfoEdge().getSQLName()).unsafeAppend(" WHERE toObjectId = (select objectid from exp.object where objecturi = ?)").add(data.getLSID()).appendEOS()
+                    .unsafeAppend("DELETE FROM ").append(getTinfoEdge().getSQLName()).unsafeAppend(" WHERE sourceId = (select objectid from exp.object where objecturi = ?)").add(data.getLSID()).appendEOS();
                 new SqlExecutor(getExpSchema()).execute(deleteSql);
 
                 if (data.getClassId() != null)
@@ -5583,19 +5671,19 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             SqlDialect dialect = getExpSchema().getSqlDialect();
 
             // Delete DataInput exp.object and properties
-            SQLFragment inputObjects = new SQLFragment("SELECT ")
+            SQLFragment inputObjects = SQLFragment.unsafe("SELECT ")
                     .append(dialect.concatenate(
                             new SQLFragment().appendValue(DataInput.lsidPrefix(), dialect),
-                                new SQLFragment("CAST(di.dataId AS VARCHAR)"),
-                                new SQLFragment("'.'"),
-                                new SQLFragment("CAST(di.targetApplicationId AS VARCHAR)")))
+                                SQLFragment.unsafe("CAST(di.dataId AS VARCHAR)"),
+                                SQLFragment.unsafe("'.'"),
+                                SQLFragment.unsafe("CAST(di.targetApplicationId AS VARCHAR)")))
                     .unsafeAppend(" FROM ").append(getTinfoDataInput(), "di").unsafeAppend(" WHERE di.DataId ");
             dialect.appendInClauseSql(inputObjects, selectedDataIds);
             OntologyManager.deleteOntologyObjects(getSchema(), inputObjects, container);
 
             SqlExecutor executor = new SqlExecutor(getExpSchema());
 
-            SQLFragment dataInputSQL = new SQLFragment("DELETE FROM ").append(getTinfoDataInput()).unsafeAppend(" WHERE DataId ");
+            SQLFragment dataInputSQL = SQLFragment.unsafe("DELETE FROM ").append(getTinfoDataInput()).unsafeAppend(" WHERE DataId ");
             dialect.appendInClauseSql(dataInputSQL, selectedDataIds);
             executor.execute(dataInputSQL);
 
@@ -5612,18 +5700,18 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 if (!rowIds.isEmpty())
                 {
                     TableInfo t = dataClass.getTinfo();
-                    SQLFragment sql = new SQLFragment("DELETE FROM ").append(t).unsafeAppend(" WHERE rowId ");
+                    SQLFragment sql = SQLFragment.unsafe("DELETE FROM ").append(t).unsafeAppend(" WHERE rowId ");
                     dialect.appendInClauseSql(sql, rowIds);
                     executor.execute(sql);
                 }
             }
 
-            SQLFragment dataSQL = new SQLFragment("DELETE FROM ").append(getTinfoData()).unsafeAppend(" WHERE RowId ");
+            SQLFragment dataSQL = SQLFragment.unsafe("DELETE FROM ").append(getTinfoData()).unsafeAppend(" WHERE RowId ");
             dialect.appendInClauseSql(dataSQL, selectedDataIds);
             executor.execute(dataSQL);
 
             // generate in clause for the Material LSIDs
-            SQLFragment lsidInFrag = new SQLFragment("SELECT o.ObjectUri FROM ").append(getTinfoObject(), "o").unsafeAppend(" WHERE o.ObjectURI ");
+            SQLFragment lsidInFrag = SQLFragment.unsafe("SELECT o.ObjectUri FROM ").append(getTinfoObject(), "o").unsafeAppend(" WHERE o.ObjectURI ");
             dialect.appendInClauseSql(lsidInFrag, allLsids);
             OntologyManager.deleteOntologyObjects(getSchema(), lsidInFrag, container);
 
@@ -5677,11 +5765,13 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
             SqlExecutor executor = new SqlExecutor(getExpSchema());
 
-            SQLFragment sql = new SQLFragment("DELETE FROM " + getTinfoRunList()
-                    + " WHERE ExperimentId IN ("
-                    + " SELECT E.RowId FROM " + getTinfoExperiment() + " E "
-                    + " WHERE E.RowId = " + experiment.getRowId()
-                    + " AND E.Container = ? )", experiment.getContainer());
+            SQLFragment sql = new SQLFragment().unsafeAppend("DELETE FROM ")
+                    .append(getTinfoRunList().getSQLName())
+                    .unsafeAppend(" WHERE ExperimentId IN (SELECT E.RowId FROM ")
+                    .append(getTinfoExperiment().getSQLName())
+                    .unsafeAppend(" E WHERE E.RowId = ")
+                    .appendValue(experiment.getRowId())
+                    .unsafeAppend(" AND E.Container = ? )").addAll(experiment.getContainer());
             executor.execute(sql);
 
             OntologyManager.deleteOntologyObjects(experiment.getContainer(), experiment.getLSID());
@@ -5692,9 +5782,11 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 listener.beforeExperimentDeleted(c, user, experiment);
             }
 
-            sql = new SQLFragment("DELETE FROM " + getTinfoExperiment()
-                    + " WHERE RowId = " + experiment.getRowId()
-                    + " AND Container = ?", experiment.getContainer());
+            sql = new SQLFragment().unsafeAppend("DELETE FROM ")
+                    .append(getTinfoExperiment().getSQLName())
+                    .unsafeAppend(" WHERE RowId = ")
+                    .appendValue(experiment.getRowId())
+                    .unsafeAppend(" AND Container = ?").addAll(experiment.getContainer());
             executor.execute(sql);
 
             for (ExperimentListener listener : _listeners)
@@ -5713,23 +5805,23 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             return;
         LOG.info("Beginning delete of expObj in container {}", c);
 
-        String sql = "SELECT RowId FROM " + getTinfoExperimentRun() + " WHERE Container = ?";
-        int[] runIds = ArrayUtils.toPrimitive(new SqlSelector(getExpSchema(), sql, c).getArray(Integer.class));
+        SQLFragment sql = SQLFragment.unsafe("SELECT RowId FROM ").append(getTinfoExperimentRun()).unsafeAppend(" WHERE Container = ?", c);
+        List<Long> runIds = new SqlSelector(getExpSchema(), sql).getArrayList(Long.class);
 
         List<ExpExperimentImpl> exps = getExperiments(c, false, true, true);
         List<ExpSampleTypeImpl> sampleTypes = ((SampleTypeServiceImpl) SampleTypeService.get()).getSampleTypes(c, false);
         List<ExpDataClassImpl> dataClasses = getDataClasses(c, false);
 
-        sql = "SELECT RowId FROM " + getTinfoProtocol() + " WHERE Container = ?";
-        long[] protIds = ArrayUtils.toPrimitive(new SqlSelector(getExpSchema(), sql, c).getArray(Long.class));
+        sql = SQLFragment.unsafe("SELECT RowId FROM ").append(getTinfoProtocol()).unsafeAppend(" WHERE Container = ?", c);
+        long[] protIds = ArrayUtils.toPrimitive(new SqlSelector(getExpSchema(), sql).getArray(Long.class));
 
         try (DbScope.Transaction transaction = ensureTransaction())
         {
             // first delete the runs in the container, as that should be fast.  Deletes all Materials, Data,
             // and protocol applications and associated properties and parameters that belong to the run
-            for (long runId : runIds)
+            for (List<Long> batch : ListUtils.partition(runIds, BatchSize.get(ROWS)))
             {
-                deleteExperimentRunsByRowIds(c, user, runId);
+                deleteExperimentRunsByRowIds(c, user, null, batch, null);
             }
 
             // Delete lists (because for some reason lists are under the purview of experiment...)
@@ -5781,11 +5873,11 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             // now delete starting materials that were not associated with a MaterialSource upload.
             // we get this list now so that it doesn't include all the run-scoped Materials that were
             // deleted already
-            deleteMaterialBySqlFilter(user, c, new SQLFragment("Container = ?", c), true, true, null, true, true, null);
+            deleteMaterialBySqlFilter(user, c, SQLFragment.unsafe("Container = ?", c), true, true, null, true, true, null);
 
             // same drill for data objects
-            sql = "SELECT RowId FROM exp.Data WHERE Container = ?";
-            Collection<Long> dataIds = new SqlSelector(getExpSchema(), sql, c).getCollection(Long.class);
+            sql = SQLFragment.unsafe("SELECT RowId FROM exp.Data WHERE Container = ?", c);
+            Collection<Long> dataIds = new SqlSelector(getExpSchema(), sql).getCollection(Long.class);
             LOG.debug("Deleting {} dataIds {} ", dataIds.size(), dataIds);
             deleteDataByRowIds(user, c, dataIds, null);
 
@@ -5914,7 +6006,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         SimpleFilter.InClause in1 = new SimpleFilter.InClause(FieldKey.fromParts("DataID"), ids);
         SimpleFilter.InClause in2 = new SimpleFilter.InClause(FieldKey.fromParts("RowId"), ids);
 
-        SQLFragment sql = new SQLFragment("SELECT * FROM exp.ExperimentRun WHERE\n" +
+        SQLFragment sql = SQLFragment.unsafe("SELECT * FROM exp.ExperimentRun WHERE\n" +
                             "RowId IN (SELECT pa.RunId FROM exp.ProtocolApplication pa WHERE pa.RowId IN (\n" +
                             "(SELECT di.TargetApplicationId FROM exp.DataInput di ");
         TableInfo dataInput = getExpSchema().getTable("DataInput");
@@ -5938,7 +6030,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     private List<Pair<String, String>> getRunsAndRolesUsingInput(ExpRunItem item, TableInfo inputTable, String inputColumn, Supplier<List<ExpRunImpl>> runSupplier)
     {
-        SQLFragment coreSql = new SQLFragment("""
+        SQLFragment coreSql = SQLFragment.unsafe("""
                     SELECT r.LSID, i.Role, r.Created
                     FROM exp.ExperimentRun r
                     INNER JOIN exp.ProtocolApplication pa ON pa.RunId = r.RowId
@@ -5946,9 +6038,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         coreSql.append(inputTable, "i");
         coreSql.unsafeAppend(" ON i.targetApplicationId = pa.RowId\nWHERE ");
 
-        SQLFragment sql = new SQLFragment("SELECT LSID, Role FROM (");
+        SQLFragment sql = SQLFragment.unsafe("SELECT LSID, Role FROM (");
         sql.append(coreSql);
-        sql.unsafeAppend("i.").append(inputColumn).unsafeAppend(" = ?\n");
+        sql.unsafeAppend("i.").appendIdentifier(inputColumn).unsafeAppend(" = ?\n");
         sql.add(item.getRowId());
         if (item.getSourceApplication() != null)
         {
@@ -6030,7 +6122,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public List<Long> getDerivationRunIdsForDataClassExport(long dataClassRowId)
     {
-        SQLFragment sql = new SQLFragment("""
+        SQLFragment sql = SQLFragment.unsafe("""
             SELECT DISTINCT er.RowId
             FROM exp.ExperimentRun er
             WHERE er.ProtocolLSID = ?
@@ -6072,7 +6164,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         SQLFragment inClause = getExpSchema().getSqlDialect().appendInClauseSql(new SQLFragment(), sampleTypeLsids);
 
         // Subquery to find runs that use materials from the given sample types and container
-        SQLFragment materialsSubquery = new SQLFragment("""
+        SQLFragment materialsSubquery = SQLFragment.unsafe("""
             SELECT pa.RunId FROM exp.ProtocolApplication pa
             INNER JOIN exp.MaterialInput mi ON mi.TargetApplicationId = pa.RowId
             INNER JOIN exp.Material m ON mi.MaterialId = m.RowId
@@ -6154,7 +6246,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     {
         List<Long> rowIds = dataClasses.stream().map(ExpObject::getRowId).toList();
 
-        SQLFragment sql = new SQLFragment("IN (SELECT RowId FROM ");
+        SQLFragment sql = SQLFragment.unsafe("IN (SELECT RowId FROM ");
         sql.append(getTinfoData(), "d");
         sql.unsafeAppend(" WHERE d.classId ");
         getExpSchema().getSqlDialect().appendInClauseSql(sql, rowIds);
@@ -6164,7 +6256,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     private List<ExperimentRun> getRunsForDataList(SQLFragment dataRowIdSQL)
     {
-        SQLFragment sql = new SQLFragment("SELECT * FROM ");
+        SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ");
         sql.append(getTinfoExperimentRun(), "er");
         sql.unsafeAppend(" WHERE \n RowId IN (SELECT RowId FROM ");
         sql.append(getTinfoExperimentRun(), "er2");
@@ -6194,7 +6286,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             materialSourceIds.add(source.getLSID());
         }
 
-        SQLFragment materialRowIdSQL = new SQLFragment("IN (SELECT RowId FROM ");
+        SQLFragment materialRowIdSQL = SQLFragment.unsafe("IN (SELECT RowId FROM ");
         materialRowIdSQL.append(getTinfoMaterial(), "m");
         materialRowIdSQL.unsafeAppend(" WHERE CpasType ");
         getExpSchema().getSqlDialect().appendInClauseSql(materialRowIdSQL, materialSourceIds);
@@ -6207,7 +6299,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
      */
     private List<ExperimentRun> getRunsForMaterialList(@NotNull SQLFragment materialRowIdSQL)
     {
-        SQLFragment sql = new SQLFragment("(\n");
+        SQLFragment sql = SQLFragment.unsafe("(\n");
         sql.append(getTargetRunIdsFromMaterialIds(materialRowIdSQL));
         sql.unsafeAppend("\n) UNION (\n");
         sql.append(getSourceRunIdsFromMaterialIds(materialRowIdSQL));
@@ -6223,7 +6315,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
      */
     private List<ExperimentRun> getRunsForRunIds(SQLFragment runIdsSQL)
     {
-        SQLFragment sql = new SQLFragment("SELECT *\n");
+        SQLFragment sql = SQLFragment.unsafe("SELECT *\n");
         sql.unsafeAppend("FROM ").append(getTinfoExperimentRun(), "er").unsafeAppend("\n");
         sql.unsafeAppend("WHERE RowId IN (\n");
         sql.append(runIdsSQL);
@@ -6276,7 +6368,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         sql.append(inputTable, "i").unsafeAppend("\n");
         sql.unsafeAppend("WHERE i.TargetApplicationId = pa.RowId ")
                 .unsafeAppend("AND pa.cpastype = ?\n").add(ExperimentRun.name())
-                .unsafeAppend("AND i.").append(idColumn).unsafeAppend(" ").append(rowIdSQL);
+                .unsafeAppend("AND i.").appendIdentifier(idColumn).unsafeAppend(" ").append(rowIdSQL);
 
         return sql;
     }
@@ -6382,8 +6474,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             deleteDomainObjects(dcContainer, dataClass.getLSID());
 
             SqlExecutor executor = new SqlExecutor(getExpSchema());
-            executor.execute("UPDATE " + getTinfoProtocolInput() + " SET dataClassId = NULL WHERE dataClassId = ?", rowId);
-            executor.execute("DELETE FROM " + getTinfoDataClass() + " WHERE RowId = ?", rowId);
+            executor.execute(SQLFragment.unsafe("UPDATE ").append(getTinfoProtocolInput()).unsafeAppend(" SET dataClassId = NULL WHERE dataClassId = ?", rowId));
+            executor.execute(SQLFragment.unsafe("DELETE FROM ").append(getTinfoDataClass()).unsafeAppend(" WHERE RowId = ?", rowId));
 
             removeDataTypeExclusion(Collections.singleton(rowId), DataTypeForExclusion.DataClass);
 
@@ -6404,7 +6496,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     {
         try (DbScope.Transaction transaction = ensureTransaction())
         {
-            SQLFragment sql = new SQLFragment("DELETE FROM ").
+            SQLFragment sql = SQLFragment.unsafe("DELETE FROM ").
                     append(getTinfoAlias(), "").
                     unsafeAppend(" WHERE RowId NOT IN (SELECT Alias FROM ").
                     append(getTinfoDataAliasMap(), "").unsafeAppend(")").
@@ -6497,23 +6589,23 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         }
 
         // get the set of starting materials, which do not belong to the run
-        String materialSQL = "SELECT M.* "
-                + " FROM " + getTinfoMaterial().getSelectName() + " M "
-                + " INNER JOIN " + getExpSchema().getTable("MaterialInput").getSelectName() + " MI "
-                + " ON (M.RowId = MI.MaterialId) "
-                + " WHERE MI.TargetApplicationId IN "
-                + " (SELECT PA.RowId FROM " + getTinfoProtocolApplication().getSelectName() + " PA "
-                + " WHERE PA.RunId = ? AND PA.CpasType= '" + ExpProtocol.ApplicationType.ExperimentRun + "')"
-                + "  ORDER BY RowId";
-        String materialInputSQL = "SELECT MI.* "
-                + " FROM " + getExpSchema().getTable("MaterialInput").getSelectName() + " MI "
-                + " WHERE MI.TargetApplicationId IN "
-                + " (SELECT PA.RowId FROM " + getTinfoProtocolApplication().getSelectName() + " PA "
-                + " WHERE PA.RunId = ? AND PA.CpasType= '" + ExpProtocol.ApplicationType.ExperimentRun + "')"
-                + "  ORDER BY MI.MaterialId";
+        SQLFragment materialSQL = SQLFragment.unsafe("SELECT M.* ")
+                .unsafeAppend(" FROM ").append(getTinfoMaterial()).unsafeAppend(" M ")
+                .unsafeAppend(" INNER JOIN ").append(getExpSchema().getTable("MaterialInput")).unsafeAppend(" MI ")
+                .unsafeAppend(" ON (M.RowId = MI.MaterialId) ")
+                .unsafeAppend(" WHERE MI.TargetApplicationId IN ")
+                .unsafeAppend(" (SELECT PA.RowId FROM ").append(getTinfoProtocolApplication()).unsafeAppend(" PA ")
+                .unsafeAppend(" WHERE PA.RunId = ? AND PA.CpasType= ", runId).appendValue(ExpProtocol.ApplicationType.ExperimentRun).unsafeAppend(")")
+                .unsafeAppend("  ORDER BY RowId");
+        SQLFragment materialInputSQL = SQLFragment.unsafe("SELECT MI.* ")
+                .unsafeAppend(" FROM ").append(getExpSchema().getTable("MaterialInput")).unsafeAppend(" MI ")
+                .unsafeAppend(" WHERE MI.TargetApplicationId IN ")
+                .unsafeAppend(" (SELECT PA.RowId FROM ").append(getTinfoProtocolApplication()).unsafeAppend(" PA ")
+                .unsafeAppend(" WHERE PA.RunId = ? AND PA.CpasType= ", runId).appendValue(ExpProtocol.ApplicationType.ExperimentRun).unsafeAppend(")")
+                .unsafeAppend("  ORDER BY MI.MaterialId");
 
-        materials = ExpMaterialImpl.fromMaterials(new SqlSelector(getExpSchema(), materialSQL, runId).getArrayList(Material.class));
-        List<MaterialInput> materialInputs = new SqlSelector(getExpSchema(), materialInputSQL, runId).getArrayList(MaterialInput.class);
+        materials = ExpMaterialImpl.fromMaterials(new SqlSelector(getExpSchema(), materialSQL).getArrayList(Material.class));
+        List<MaterialInput> materialInputs = new SqlSelector(getExpSchema(), materialInputSQL).getArrayList(MaterialInput.class);
         assert materials.size() == materialInputs.size();
         final Map<Long, ExpMaterialImpl> startingMaterialMap = new LongHashMap<>(materials.size());
         int index = 0;
@@ -6527,23 +6619,23 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         }
 
         // and starting data
-        String dataSQL = "SELECT D.*"
-                + " FROM " + getTinfoData().getSelectName() + " D "
-                + " INNER JOIN " + getTinfoDataInput().getSelectName() + " DI "
-                + " ON (D.RowId = DI.DataId) "
-                + " WHERE DI.TargetApplicationId IN "
-                + " (SELECT PA.RowId FROM " + getTinfoProtocolApplication().getSelectName() + " PA "
-                + " WHERE PA.RunId = ? AND PA.CpasType= '" + ExpProtocol.ApplicationType.ExperimentRun + "')"
-                + "  ORDER BY RowId ";
-        String dataInputSQL = "SELECT DI.*"
-                + " FROM " + getTinfoDataInput().getSelectName() + " DI "
-                + " WHERE DI.TargetApplicationId IN "
-                + " (SELECT PA.RowId FROM " + getTinfoProtocolApplication().getSelectName() + " PA "
-                + " WHERE PA.RunId = ? AND PA.CpasType= '" + ExpProtocol.ApplicationType.ExperimentRun + "')"
-                + "  ORDER BY DataId";
+        SQLFragment dataSQL = SQLFragment.unsafe("SELECT D.*")
+                .unsafeAppend(" FROM ").append(getTinfoData()).unsafeAppend(" D ")
+                .unsafeAppend(" INNER JOIN ").append(getTinfoDataInput()).unsafeAppend(" DI ")
+                .unsafeAppend(" ON (D.RowId = DI.DataId) ")
+                .unsafeAppend(" WHERE DI.TargetApplicationId IN ")
+                .unsafeAppend(" (SELECT PA.RowId FROM ").append(getTinfoProtocolApplication()).unsafeAppend(" PA ")
+                .unsafeAppend(" WHERE PA.RunId = ? AND PA.CpasType= ", runId).appendValue(ExpProtocol.ApplicationType.ExperimentRun).unsafeAppend(")")
+                .unsafeAppend("  ORDER BY RowId ");
+        SQLFragment dataInputSQL = SQLFragment.unsafe("SELECT DI.*")
+                .unsafeAppend(" FROM ").append(getTinfoDataInput()).unsafeAppend(" DI ")
+                .unsafeAppend(" WHERE DI.TargetApplicationId IN ")
+                .unsafeAppend(" (SELECT PA.RowId FROM ").append(getTinfoProtocolApplication()).unsafeAppend(" PA ")
+                .unsafeAppend(" WHERE PA.RunId = ? AND PA.CpasType= ", runId).appendValue(ExpProtocol.ApplicationType.ExperimentRun).unsafeAppend(")")
+                .unsafeAppend("  ORDER BY DataId");
 
-        datas = ExpDataImpl.fromDatas(new SqlSelector(getExpSchema(), dataSQL, runId).getArrayList(Data.class));
-        DataInput[] dataInputs = new SqlSelector(getExpSchema(), dataInputSQL, runId).getArray(DataInput.class);
+        datas = ExpDataImpl.fromDatas(new SqlSelector(getExpSchema(), dataSQL).getArrayList(Data.class));
+        DataInput[] dataInputs = new SqlSelector(getExpSchema(), dataInputSQL).getArray(DataInput.class);
         final Map<Long, ExpDataImpl> startingDataMap = new LongHashMap<>(datas.size());
         index = 0;
 
@@ -6556,14 +6648,14 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         }
 
         // now hook up material inputs to processes in both directions
-        dataSQL = "SELECT TargetApplicationId, MaterialId"
-                + " FROM " + getTinfoMaterialInput().getSelectName()
-                + " WHERE TargetApplicationId IN"
-                + " (SELECT PA.RowId FROM " + getTinfoProtocolApplication().getSelectName() + " PA"
-                + " WHERE PA.RunId = ?)"
-                + " ORDER BY TargetApplicationId, MaterialId";
+        dataSQL = SQLFragment.unsafe("SELECT TargetApplicationId, MaterialId")
+                .unsafeAppend(" FROM ").append(getTinfoMaterialInput())
+                .unsafeAppend(" WHERE TargetApplicationId IN")
+                .unsafeAppend(" (SELECT PA.RowId FROM ").append(getTinfoProtocolApplication()).unsafeAppend(" PA")
+                .unsafeAppend(" WHERE PA.RunId = ?)", runId)
+                .unsafeAppend(" ORDER BY TargetApplicationId, MaterialId");
 
-        new SqlSelector(getExpSchema(), dataSQL, runId).forEach(materialInputRS -> {
+        new SqlSelector(getExpSchema(), dataSQL).forEach(materialInputRS -> {
             Long appId = materialInputRS.getLong("TargetApplicationId");
             long matId = materialInputRS.getLong("MaterialId");
             ExpProtocolApplicationImpl pa = protStepMap.get(appId);
@@ -6591,14 +6683,14 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         });
 
         // now hook up data inputs in both directions
-        dataSQL = "SELECT TargetApplicationId, DataId"
-                + " FROM " + getTinfoDataInput().getSelectName()
-                + " WHERE TargetApplicationId IN"
-                + " (SELECT PA.RowId FROM " + getTinfoProtocolApplication().getSelectName() + " PA"
-                + " WHERE PA.RunId = ?)"
-                + " ORDER BY TargetApplicationId, DataId";
+        dataSQL = SQLFragment.unsafe("SELECT TargetApplicationId, DataId")
+                .unsafeAppend(" FROM ").append(getTinfoDataInput())
+                .unsafeAppend(" WHERE TargetApplicationId IN")
+                .unsafeAppend(" (SELECT PA.RowId FROM ").append(getTinfoProtocolApplication()).unsafeAppend(" PA")
+                .unsafeAppend(" WHERE PA.RunId = ?)", runId)
+                .unsafeAppend(" ORDER BY TargetApplicationId, DataId");
 
-        new SqlSelector(getExpSchema(), dataSQL, runId).forEach(dataInputRS -> {
+        new SqlSelector(getExpSchema(), dataSQL).forEach(dataInputRS -> {
             Long appId = dataInputRS.getLong("TargetApplicationId");
             Long datId = dataInputRS.getLong("DataId");
             ExpProtocolApplicationImpl pa = protStepMap.get(appId);
@@ -6656,13 +6748,13 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             for (int i = 0; i < dataIds.size(); i += batchSize)
             {
                 List<Long> subset = dataIds.subList(i, Math.min(dataIds.size(), i + batchSize));
-                SQLFragment sql = new SQLFragment("SELECT TargetApplicationId, DataId, PA.RunId ")
-                        .append(" FROM ").append(getTinfoDataInput().getSelectName()).append(" D  ")
-                        .append(" INNER JOIN ").append(getTinfoProtocolApplication().getSelectName()).append(" PA ")
-                        .append(" ON D.TargetApplicationId = PA.RowId ")
-                        .append(" WHERE DataId").appendInClause(subset, getExpSchema().getSqlDialect())
-                        .append(" AND PA.RunId <> ? ").add(runId)
-                        .append(" ORDER BY TargetApplicationId, DataId");
+                SQLFragment sql = SQLFragment.unsafe("SELECT TargetApplicationId, DataId, PA.RunId ")
+                        .unsafeAppend(" FROM ").append(getTinfoDataInput().getSQLName()).unsafeAppend(" D  ")
+                        .unsafeAppend(" INNER JOIN ").append(getTinfoProtocolApplication().getSQLName()).unsafeAppend(" PA ")
+                        .unsafeAppend(" ON D.TargetApplicationId = PA.RowId ")
+                        .unsafeAppend(" WHERE DataId").appendInClause(subset, getExpSchema().getSqlDialect())
+                        .unsafeAppend(" AND PA.RunId <> ? ").add(runId)
+                        .unsafeAppend(" ORDER BY TargetApplicationId, DataId");
 
                 new SqlSelector(getExpSchema(), sql).forEach(dataOutputRS -> {
                     long successorRunId = dataOutputRS.getLong("RunId");
@@ -6709,9 +6801,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     public List<DataInput> getDataOutputsForApplication(long applicationId)
     {
-        return new SqlSelector(getExpSchema(), "SELECT di.* FROM exp.DataInput di\n" +
+        return new SqlSelector(getExpSchema(), SQLFragment.unsafe("SELECT di.* FROM exp.DataInput di\n" +
                 "INNER JOIN exp.Data d ON d.rowId = di.dataId\n" +
-                "WHERE d.sourceApplicationId = ?", applicationId).getArrayList(DataInput.class);
+                "WHERE d.sourceApplicationId = ?", applicationId)).getArrayList(DataInput.class);
     }
 
     public List<Material> getOutputMaterialForApplication(long applicationId)
@@ -6721,9 +6813,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     public List<MaterialInput> getMaterialOutputsForApplication(long applicationId)
     {
-        return new SqlSelector(getExpSchema(), "SELECT mi.* FROM exp.MaterialInput mi\n" +
+        return new SqlSelector(getExpSchema(), SQLFragment.unsafe("SELECT mi.* FROM exp.MaterialInput mi\n" +
                 "INNER JOIN exp.Material m ON m.rowId = mi.materialId\n" +
-                "WHERE m.sourceApplicationId = ?", applicationId).getArrayList(MaterialInput.class);
+                "WHERE m.sourceApplicationId = ?", applicationId)).getArrayList(MaterialInput.class);
     }
 
     @Override
@@ -6734,10 +6826,10 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     public List<Data> getDataInputReferencesForApplication(long rowId)
     {
-        String outputSQL = "SELECT exp.Data.* from exp.Data, exp.DataInput " +
+        SQLFragment outputSQL = SQLFragment.unsafe("SELECT exp.Data.* from exp.Data, exp.DataInput " +
                 "WHERE exp.Data.RowId = exp.DataInput.DataId " +
-                "AND exp.DataInput.TargetApplicationId = ?";
-        return new SqlSelector(getExpSchema(), outputSQL, rowId).getArrayList(Data.class);
+                "AND exp.DataInput.TargetApplicationId = ?", rowId);
+        return new SqlSelector(getExpSchema(), outputSQL).getArrayList(Data.class);
     }
 
     public List<DataInput> getDataInputsForApplication(long applicationId)
@@ -6748,10 +6840,10 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     public List<Material> getMaterialInputReferencesForApplication(long rowId)
     {
-        String outputSQL = "SELECT exp.Material.* from exp.Material, exp.MaterialInput " +
+        SQLFragment outputSQL = SQLFragment.unsafe("SELECT exp.Material.* from exp.Material, exp.MaterialInput " +
                 "WHERE exp.Material.RowId = exp.MaterialInput.MaterialId " +
-                "AND exp.MaterialInput.TargetApplicationId = ?";
-        return new SqlSelector(getExpSchema(), outputSQL, rowId).getArrayList(Material.class);
+                "AND exp.MaterialInput.TargetApplicationId = ?", rowId);
+        return new SqlSelector(getExpSchema(), outputSQL).getArrayList(Material.class);
     }
 
     public List<MaterialInput> getMaterialInputsForApplication(long applicationId)
@@ -6769,12 +6861,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     public ProtocolActionStepDetail getProtocolActionStepDetail(String parentProtocolLSID, Integer actionSequence)
     {
-        String cmdSql = "SELECT * FROM exp.ProtocolActionStepDetailsView "
+        SQLFragment cmdSql = SQLFragment.unsafe("SELECT * FROM exp.ProtocolActionStepDetailsView "
                 + " WHERE ParentProtocolLSID = ? "
                 + " AND Sequence = ? "
-                + " ORDER BY Sequence";
+                + " ORDER BY Sequence", parentProtocolLSID, actionSequence);
 
-        ProtocolActionStepDetail[] details = new SqlSelector(getExpSchema(), cmdSql, parentProtocolLSID, actionSequence).getArray(ProtocolActionStepDetail.class);
+        ProtocolActionStepDetail[] details = new SqlSelector(getExpSchema(), cmdSql).getArray(ProtocolActionStepDetail.class);
         if (details.length == 0)
         {
             return null;
@@ -6784,10 +6876,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     }
 
     @Override
-    public List<ExpProtocolApplicationImpl> getExpProtocolApplicationsForProtocolLSID(String protocolLSID)
+    public boolean hasProtocolApplications(String protocolLSID)
     {
-        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("ProtocolLSID"), protocolLSID);
-        return ExpProtocolApplicationImpl.fromProtocolApplications(new TableSelector(getTinfoProtocolApplication(), filter, null).getArrayList(ProtocolApplication.class));
+        return new TableSelector(getTinfoProtocolApplication(), new SimpleFilter(FieldKey.fromParts("ProtocolLSID"), protocolLSID), null).exists();
     }
 
     public Protocol saveProtocol(User user, Protocol protocol)
@@ -6833,7 +6924,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             Collection<ProtocolParameter> protocolParams = protocol.retrieveProtocolParameters().values();
             if (!newProtocol)
             {
-                new SqlExecutor(getExpSchema()).execute("DELETE FROM exp.ProtocolParameter WHERE ProtocolId = ?", protocol.getRowId());
+                new SqlExecutor(getExpSchema()).execute(SQLFragment.unsafe("DELETE FROM exp.ProtocolParameter WHERE ProtocolId = ?", protocol.getRowId()));
             }
             for (ProtocolParameter param : protocolParams)
             {
@@ -7531,7 +7622,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             TableInfo table = getTinfoMaterial();
             SQLFragment sqlfilter = new SimpleFilter(FieldKey.fromParts("Lsid"), parentLSIDS, IN).getSQLFragment(table, "m");
 
-            new SqlSelector(table.getSchema(), new SQLFragment("SELECT Lsid, RootMaterialRowId FROM " + table + " ")
+            new SqlSelector(table.getSchema(), new SQLFragment().unsafeAppend("SELECT Lsid, RootMaterialRowId FROM ").append(table.getSQLName()).unsafeAppend(" ")
                     .append(sqlfilter).unsafeAppend(" AND RootMaterialRowId <> RowId")).forEach(rs ->
                     _aliquotRootCache.put(rs.getString("Lsid"), rs.getLong("RootMaterialRowId")));
         }
@@ -7547,14 +7638,13 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             List<List<?>> expObjectParams = params.stream().map(
                     runParams -> List.of(/* LSID */ runParams.getFirst(), c.getId())
             ).collect(toList());
-            String expObjectSql = "INSERT INTO " + OntologyManager.getTinfoObject() +
-                    " (ObjectUri, Container) VALUES (?, ?)";
+            SQLFragment expObjectSql = SQLFragment.unsafe("INSERT INTO ").append(OntologyManager.getTinfoObject()).unsafeAppend(" (ObjectUri, Container) VALUES (?, ?)");
             Table.batchExecute(getExpSchema(), expObjectSql, expObjectParams);
 
-            String sql = "INSERT INTO " + getTinfoExperimentRun().toString() +
-                    " (Lsid, ObjectId, Name, ProtocolLsid, FilePathRoot, EntityId, Created, CreatedBy, Modified, ModifiedBy, Container) " +
-                    "VALUES (?,(select objectid from exp.object where objecturi = ?),?,?,?,?,?,?,?,?, '" +
-                    c.getId() + "')";
+            SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoExperimentRun())
+                    .unsafeAppend(" (Lsid, ObjectId, Name, ProtocolLsid, FilePathRoot, EntityId, Created, CreatedBy, Modified, ModifiedBy, Container) " +
+                    "VALUES (?,(select objectid from exp.object where objecturi = ?),?,?,?,?,?,?,?,?, ")
+                    .appendValue(c.getEntityId()).unsafeAppend(")");
 
             Table.batchExecute(getExpSchema(), sql, params);
 
@@ -7602,7 +7692,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
             TableInfo pa = getTinfoProtocolApplication();
             SQLFragment sqlfilter = new SimpleFilter(FieldKey.fromParts("LSID"), protAppRowMap.keySet(), IN).getSQLFragment(pa, "pa");
-            new SqlSelector(pa.getSchema(), new SQLFragment("SELECT Lsid, RowId FROM " + pa + " ")
+            new SqlSelector(pa.getSchema(), new SQLFragment().unsafeAppend("SELECT Lsid, RowId FROM ").append(pa.getSQLName()).unsafeAppend(" ")
                     .append(sqlfilter)).forEach(rs ->
             {
                 if (protAppRowMap.containsKey(rs.getString("Lsid")))
@@ -7653,7 +7743,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
             TableInfo pa = getTinfoProtocolApplication();
             SQLFragment sqlfilter = new SimpleFilter(FieldKey.fromParts("LSID"), protAppRowMap.keySet(), IN).getSQLFragment(pa, "pa");
-            new SqlSelector(pa.getSchema(), new SQLFragment("SELECT Lsid, RowId FROM " + pa + " ")
+            new SqlSelector(pa.getSchema(), new SQLFragment().unsafeAppend("SELECT Lsid, RowId FROM ").append(pa.getSQLName()).unsafeAppend(" ")
                     .append(sqlfilter)).forEach(rs ->
             {
                 if (protAppRowMap.containsKey(rs.getString("Lsid")))
@@ -7738,7 +7828,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
                     for (ExpMaterial outputAliquot : rec._runRecord.getAliquotOutputs())
                     {
-                        SQLFragment sql = new SQLFragment("UPDATE ").append(tableInfo, "").
+                        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(tableInfo, "").
                                 unsafeAppend(" SET SourceApplicationId = ?, RunId = ?, RootMaterialRowId = ?, AliquotedFromLSID = ? WHERE RowId = ?");
 
                         Long rootMaterialRowId = null;
@@ -7777,7 +7867,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 {
                     for (ExpMaterial outputMaterial : rec._runRecord.getOutputMaterialMap().keySet())
                     {
-                        SQLFragment sql = new SQLFragment("UPDATE ").append(getTinfoMaterial(), "").
+                        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(getTinfoMaterial(), "").
                                 unsafeAppend(" SET SourceApplicationId = ?, RunId = ? WHERE RowId = ?");
 
                         sql.addAll(rec._protApp.getRowId(), rec._protApp._object.getRunId(), outputMaterial.getRowId());
@@ -7796,7 +7886,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 {
                     for (ExpData outputData : rec._runRecord.getOutputDataMap().keySet())
                     {
-                        SQLFragment sql = new SQLFragment("UPDATE ").append(getTinfoData(), "").
+                        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(getTinfoData(), "").
                                 unsafeAppend(" SET SourceApplicationId = ?, RunId = ? WHERE RowId = ?");
 
                         sql.addAll(rec._protApp.getRowId(), rec._protApp._object.getRunId(), outputData.getRowId());
@@ -7811,9 +7901,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             if (!params.isEmpty())
             {
-                String sql = "INSERT INTO " + getTinfoMaterialInput().toString() +
-                        " (MaterialId, TargetApplicationId, Role)" +
-                        " VALUES (?,?,?)";
+                SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoMaterialInput()).unsafeAppend(" (MaterialId, TargetApplicationId, Role)" +
+                        " VALUES (?,?,?)");
                 Table.batchExecute(getExpSchema(), sql, params);
             }
         }
@@ -7822,9 +7911,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             if (!params.isEmpty())
             {
-                String sql = "INSERT INTO " + getTinfoProtocolApplication().toString() +
-                        " (Name, CpasType, ProtocolLsid, ActivityDate, RunId, ActionSequence, Lsid, EntityId)" +
-                        " VALUES (?,?,?,?,?,?,?,?)";
+                SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoProtocolApplication()).unsafeAppend(" (Name, CpasType, ProtocolLsid, ActivityDate, RunId, ActionSequence, Lsid, EntityId)" +
+                        " VALUES (?,?,?,?,?,?,?,?)");
                 Table.batchExecute(getExpSchema(), sql, params);
             }
         }
@@ -7833,9 +7921,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             if (!params.isEmpty())
             {
-                String sql = "INSERT INTO " + getTinfoDataInput().toString() +
-                        " (Role, DataId, TargetApplicationId)" +
-                        " VALUES (?,?,?)";
+                SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoDataInput()).unsafeAppend(" (Role, DataId, TargetApplicationId)" +
+                        " VALUES (?,?,?)");
                 Table.batchExecute(getExpSchema(), sql, params);
             }
         }
@@ -8469,7 +8556,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     public List<ExpProtocolImpl> getExpProtocolsForRunsInContainer(Container container)
     {
-        SQLFragment sql = new SQLFragment("SELECT p.* FROM ");
+        SQLFragment sql = SQLFragment.unsafe("SELECT p.* FROM ");
         sql.append(getTinfoProtocol(), "p");
         sql.unsafeAppend(" WHERE LSID IN (SELECT ProtocolLSID FROM ");
         sql.append(getTinfoExperimentRun(), "er");
@@ -9060,7 +9147,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public void removeContainerDataTypeExclusions(String containerId)
     {
-        SQLFragment sql = new SQLFragment("DELETE FROM  ")
+        SQLFragment sql = SQLFragment.unsafe("DELETE FROM  ")
                 .append(getTinfoDataTypeExclusion())
                 .unsafeAppend(" WHERE excludedContainer = ? ");
         sql.add(containerId);
@@ -9076,7 +9163,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     private void removeDataTypeExclusion(Collection<Long> rowIds, DataTypeForExclusion dataType, @Nullable String excludedContainerId)
     {
-        SQLFragment sql = new SQLFragment("DELETE FROM  ")
+        SQLFragment sql = SQLFragment.unsafe("DELETE FROM  ")
                 .append(getTinfoDataTypeExclusion())
                 .unsafeAppend(" WHERE DataTypeRowId ");
         sql.appendInClause(rowIds, getExpSchema().getSqlDialect());
@@ -9098,15 +9185,15 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     @NotNull private List<Map<String, Object>> _getContainerDataTypeExclusions(@Nullable DataTypeForExclusion dataType, @Nullable String excludedContainerIdOrPath, @Nullable Long dataTypeRowId)
     {
-        SQLFragment sql = new SQLFragment("SELECT DataTypeRowId, DataType, ExcludedContainer FROM ")
+        SQLFragment sql = SQLFragment.unsafe("SELECT DataTypeRowId, DataType, ExcludedContainer FROM ")
                 .append(getTinfoDataTypeExclusion())
                 .unsafeAppend(" WHERE ");
-        String and = "";
+        SQLFragment.SqlSeparator and = SQLFragment.sep("", " AND ");
         if (dataType != null)
         {
+            sql.append(and.next());
             sql.unsafeAppend("DataType = ? ");
             sql.add(dataType.name());
-            and = " AND ";
         }
 
         if (!StringUtils.isEmpty(excludedContainerIdOrPath))
@@ -9124,15 +9211,14 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                 excludedContainerId = container.getId();
             }
 
-            sql.append(and);
+            sql.append(and.next());
             sql.unsafeAppend("ExcludedContainer = ? ");
             sql.add(excludedContainerId);
-            and = " AND ";
         }
 
         if (dataTypeRowId != null && dataTypeRowId > 0)
         {
-            sql.append(and);
+            sql.append(and.next());
             sql.unsafeAppend("DataTypeRowId = ? ");
             sql.add(dataTypeRowId);
         }
@@ -9314,7 +9400,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public @NotNull Set<Long> getDataTypeExcludedColors(DataTypeForExclusion dataType, long dataTypeId)
     {
-        SQLFragment sql = new SQLFragment("SELECT ColorRowId FROM ")
+        SQLFragment sql = SQLFragment.unsafe("SELECT ColorRowId FROM ")
                 .append(getTinfoDataTypeColorExclusion())
                 .unsafeAppend(" WHERE DataTypeRowId = ? AND DataType = ?")
                 .add(dataTypeId).add(dataType.name());
@@ -9371,11 +9457,11 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             }
             if (!toRemove.isEmpty())
             {
-                SQLFragment sql = new SQLFragment("DELETE FROM ")
+                SQLFragment sql = SQLFragment.unsafe("DELETE FROM ")
                         .append(getTinfoDataTypeColorExclusion())
-                        .unsafeAppend(" WHERE ").append(fixedColumn).unsafeAppend(" = ? AND DataType = ?")
+                        .unsafeAppend(" WHERE ").appendIdentifier(fixedColumn).unsafeAppend(" = ? AND DataType = ?")
                         .add(fixedValue).add(dataType.name())
-                        .unsafeAppend(" AND ").append(varyingColumn).unsafeAppend(" ");
+                        .unsafeAppend(" AND ").appendIdentifier(varyingColumn).unsafeAppend(" ");
                 sql.appendInClause(toRemove, getExpSchema().getSqlDialect());
                 new SqlExecutor(getExpSchema()).execute(sql);
             }
@@ -9408,7 +9494,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public @NotNull Set<Long> getDataTypesExcludingColor(DataTypeForExclusion dataType, long colorRowId)
     {
-        SQLFragment sql = new SQLFragment("SELECT DataTypeRowId FROM ")
+        SQLFragment sql = SQLFragment.unsafe("SELECT DataTypeRowId FROM ")
                 .append(getTinfoDataTypeColorExclusion())
                 .unsafeAppend(" WHERE ColorRowId = ? AND DataType = ?")
                 .add(colorRowId).add(dataType.name());
@@ -9442,7 +9528,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public void removeDataColorExclusionsForColor(long colorRowId)
     {
-        SQLFragment sql = new SQLFragment("DELETE FROM ")
+        SQLFragment sql = SQLFragment.unsafe("DELETE FROM ")
                 .append(getTinfoDataTypeColorExclusion())
                 .unsafeAppend(" WHERE ColorRowId = ?").add(colorRowId);
         new SqlExecutor(getExpSchema()).execute(sql);
@@ -9451,7 +9537,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public void removeDataColorExclusionsForDataType(long dataTypeId, DataTypeForExclusion dataType)
     {
-        SQLFragment sql = new SQLFragment("DELETE FROM ")
+        SQLFragment sql = SQLFragment.unsafe("DELETE FROM ")
                 .append(getTinfoDataTypeColorExclusion())
                 .unsafeAppend(" WHERE DataTypeRowId = ? AND DataType = ?")
                 .add(dataTypeId).add(dataType.name());
@@ -9462,12 +9548,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public void removeContainerDataColors(String containerId)
     {
         SqlExecutor executor = new SqlExecutor(getExpSchema());
-        SQLFragment delExclusions = new SQLFragment("DELETE FROM ")
+        SQLFragment delExclusions = SQLFragment.unsafe("DELETE FROM ")
                 .append(getTinfoDataTypeColorExclusion())
                 .unsafeAppend(" WHERE Container = ?").add(containerId);
         executor.execute(delExclusions);
 
-        SQLFragment delColors = new SQLFragment("DELETE FROM ")
+        SQLFragment delColors = SQLFragment.unsafe("DELETE FROM ")
                 .append(getTinfoDataColors())
                 .unsafeAppend(" WHERE Container = ?").add(containerId);
         executor.execute(delColors);
@@ -9499,12 +9585,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
         TableInfo tableInfo = getTinfoObjectLegacyNames();
 
-        String objecIdSql = ExpProtocol.DEFAULT_CPAS_TYPE.equals(dataType) ? "RowId FROM exp.Protocol" : "ObjectId FROM exp.Object";
-
         // find the last ObjectLegacyNames record with matched name and timestamp
-        SQLFragment sql = new SQLFragment("SELECT ObjectId, Created FROM exp.ObjectLegacyNames " +
-                "WHERE Name = ? AND ObjectType = ? AND Created >= ? " +
-                "AND ObjectId IN (SELECT " + objecIdSql + " WHERE Container ");
+        SQLFragment sql = new SQLFragment().unsafeAppend("SELECT ObjectId, Created FROM exp.ObjectLegacyNames "
+                    + "WHERE Name = ? AND ObjectType = ? AND Created >= ? "
+                    + "AND ObjectId IN (SELECT ")
+                .unsafeAppend(ExpProtocol.DEFAULT_CPAS_TYPE.equals(dataType) ? "RowId FROM exp.Protocol" : "ObjectId FROM exp.Object")
+                .unsafeAppend(" WHERE Container ");
         sql.add(name);
         sql.add(dataType);
         sql.add(effectiveDate);
@@ -9519,7 +9605,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             Long objectId = asLong(legacyNames[0].get("ObjectId"));
             Date nameEndTime = (Date) legacyNames[0].get("Created");
-            SQLFragment previousNameSql = new SQLFragment("SELECT Created FROM exp.ObjectLegacyNames " +
+            SQLFragment previousNameSql = SQLFragment.unsafe("SELECT Created FROM exp.ObjectLegacyNames " +
                     "WHERE ObjectType = ? AND Created < ? " +
                     "AND ObjectId IN (SELECT ObjectId FROM exp.Data WHERE Container ");
             previousNameSql.add(dataType);
@@ -9573,9 +9659,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
         try (DbScope.Transaction tx = ensureTransaction())
         {
-            String sql = "INSERT INTO " + getTinfoEdge().toString() +
-                    " (fromObjectId, toObjectId, sourceId, sourceKey) " +
-                    " VALUES (?, ?, ?, ?) ";
+            SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(getTinfoEdge()).unsafeAppend(" (fromObjectId, toObjectId, sourceId, sourceKey) " +
+                    " VALUES (?, ?, ?, ?) ");
 
             Table.batchExecute(getExpSchema(), sql, params);
             tx.commit();
@@ -9607,7 +9692,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         if (options.sourceIds != null)
         {
             if (options.sourceIds.isEmpty())
-                filter.addWhereClause("0 = 1", new Object[]{});
+                filter.addWhereClause(SQLFragment.unsafe("0 = 1"));
             else
                 filter.addCondition(FieldKey.fromParts("sourceId"), options.sourceIds, CompareType.IN);
         }
@@ -9663,7 +9748,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     private Map<String, Object> getAuditLevelOverrideMetrics()
     {
         DbSchema dbSchema = CoreSchema.getInstance().getSchema();
-        SQLFragment sql = new SQLFragment("SELECT \"schema\", metadata FROM query.querydef WHERE metadata LIKE '%<auditLogging>%'");
+        SQLFragment sql = SQLFragment.unsafe("SELECT \"schema\", metadata FROM query.querydef WHERE metadata LIKE '%<auditLogging>%'");
         Map<String, Object>[] results = new SqlSelector(dbSchema, sql).getMapArray();
         Map<String, Long> counts = new HashMap<>();
         final String auditNone = "<auditlogging>none";
@@ -9691,7 +9776,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     private Map<String, Object> getImportTemplatesMetrics()
     {
         DbSchema dbSchema = CoreSchema.getInstance().getSchema();
-        SQLFragment sql = new SQLFragment("SELECT \"schema\", metadata FROM query.querydef WHERE metadata LIKE '%<template%'");
+        SQLFragment sql = SQLFragment.unsafe("SELECT \"schema\", metadata FROM query.querydef WHERE metadata LIKE '%<template%'");
         Map<String, Object>[] results = new SqlSelector(dbSchema, sql).getMapArray();
         Map<String, Long> counts = new HashMap<>();
         final String sectionStart = "<importtemplates>";
@@ -9717,12 +9802,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
     private Pair<Long, Long> getParentAliasMetrics(TableInfo tableInfo, String aliasField)
     {
-        SQLFragment sql = new SQLFragment("SELECT ")
-            .append(aliasField)
+        SQLFragment sql = SQLFragment.unsafe("SELECT ")
+            .appendIdentifier(aliasField)
             .unsafeAppend(" FROM ")
             .append(tableInfo)
             .unsafeAppend(" WHERE ")
-            .append(aliasField)
+            .appendIdentifier(aliasField)
             .unsafeAppend(" IS NOT NULL");
         List<String> aliases = new SqlSelector(getExpSchema(), sql).getArrayList(String.class);
 
@@ -9772,14 +9857,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         for (NameExpressionType nameExpressionType : _nameExpressionTypes)
         {
             Map<String, Object> typeMetrics = new HashMap<>();
-            SQLFragment sql = new SQLFragment("SELECT ")
-                    .append(nameExpressionType.nameExpressionCol)
+            SQLFragment sql = SQLFragment.unsafe("SELECT ")
+                    .appendIdentifier(nameExpressionType.nameExpressionCol)
                     .unsafeAppend(" FROM ")
-                    .append(nameExpressionType.schemaName)
-                    .unsafeAppend(".")
-                    .append(nameExpressionType.queryName)
+                    .appendDottedIdentifiers(nameExpressionType.schemaName, nameExpressionType.queryName)
                     .unsafeAppend(" WHERE ")
-                    .append(nameExpressionType.nameExpressionCol)
+                    .appendIdentifier(nameExpressionType.nameExpressionCol)
                     .unsafeAppend(" IS NOT NULL");
             List<String> nameExpressionStrs = new SqlSelector(getExpSchema(), sql).getArrayList(String.class);
 
@@ -9899,7 +9982,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         TableInfo parentInputTableInfo = isSampleParent ? getTinfoMaterialInput() : getTinfoDataInput();
         String inputFieldName = isSampleParent ? "materialid" : "dataid";
 
-        SQLFragment totalSql = new SQLFragment("SELECT COUNT(cur.rowId) FROM ");
+        SQLFragment totalSql = SQLFragment.unsafe("SELECT COUNT(cur.rowId) FROM ");
         totalSql.append(dataTableInfo, "cur")
             .unsafeAppend("\nWHERE cpastype = ? ")
             .add(childCpasType);
@@ -9914,7 +9997,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         if (totalCount == 0)
             return false;
 
-        SQLFragment sql = new SQLFragment("SELECT COUNT(DISTINCT cur.rowId) FROM ");
+        SQLFragment sql = SQLFragment.unsafe("SELECT COUNT(DISTINCT cur.rowId) FROM ");
         sql.append(dataTableInfo, "cur")
             .unsafeAppend(" LEFT OUTER JOIN ")
             .append(protocolAppTableInfo, "pa")
@@ -9925,7 +10008,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             .unsafeAppend("JOIN ")
             .append(parentDataTableInfo, "p")
             .unsafeAppend(" ON p.rowId = ip.")
-            .append(inputFieldName)
+            .appendIdentifier(inputFieldName)
             .unsafeAppend("\nWHERE cur.cpastype = ? ")
             .add(childCpasType)
             .unsafeAppend(" AND p.cpastype = ? ")
@@ -10021,7 +10104,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             return 0;
 
         TableInfo objectTable = OntologyManager.getTinfoObject();
-        SQLFragment objectUpdate = new SQLFragment("UPDATE ").append(objectTable).unsafeAppend(" SET container = ").appendValue(targetContainer.getEntityId())
+        SQLFragment objectUpdate = SQLFragment.unsafe("UPDATE ").append(objectTable).unsafeAppend(" SET container = ").appendValue(targetContainer.getEntityId())
             .unsafeAppend(" WHERE objectid IN (SELECT objectid FROM ").append(tableInfo).unsafeAppend(" WHERE rowid ");
         objectTable.getSchema().getSqlDialect().appendInClauseSql(objectUpdate, rowIds);
         objectUpdate.unsafeAppend(")");
@@ -10042,7 +10125,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         if (dataIds == null || dataIds.isEmpty())
             return 0;
 
-        SQLFragment aliasMapUpdate = new SQLFragment("UPDATE ").append(aliasMapTable).unsafeAppend(" SET container = ").appendValue(targetContainer.getEntityId())
+        SQLFragment aliasMapUpdate = SQLFragment.unsafe("UPDATE ").append(aliasMapTable).unsafeAppend(" SET container = ").appendValue(targetContainer.getEntityId())
                 .unsafeAppend(" WHERE lsid IN (SELECT lsid FROM ").append(getTinfoData()).unsafeAppend(" WHERE rowid ");
         aliasMapTable.getSchema().getSqlDialect().appendInClauseSql(aliasMapUpdate, dataIds);
         aliasMapUpdate.unsafeAppend(")");
@@ -10215,7 +10298,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
         TableInfo runsTable = getTinfoExperimentRun();
         List<Long> runRowIds = runs.stream().map(ExpRun::getRowId).toList();
-        SQLFragment materialUpdate = new SQLFragment("UPDATE ").append(runsTable)
+        SQLFragment materialUpdate = SQLFragment.unsafe("UPDATE ").append(runsTable)
                 .unsafeAppend(" SET container = ").appendValue(targetContainer.getEntityId())
                 .unsafeAppend(", modified = ").appendValue(new Date())
                 .unsafeAppend(", modifiedby = ").appendValue(user.getUserId())
@@ -10410,7 +10493,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         UserSchema samplesUserSchema = QueryService.get().getUserSchema(user, container, SamplesSchema.SCHEMA_NAME);
         List<ExpSampleTypeImpl> sampleTypes = SampleTypeServiceImpl.get().getSampleTypes(container, true);
 
-        String unionAll = "";
+        SQLFragment.SqlSeparator unionAll = SQLFragment.sep("", "\n UNION ALL\n");
         SQLFragment query = new SQLFragment();
 
         for (ExpSampleTypeImpl type : sampleTypes)
@@ -10442,14 +10525,13 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                     if (intIds.isEmpty())
                         continue;
                 }
-                query.append(unionAll);
+                query.append(unionAll.next());
                 query.unsafeAppend("SELECT M.LSID, ")
                         .unsafeAppend("CAST (ST.").appendIdentifier(col.getSelectIdentifier()).unsafeAppend(" AS VARCHAR)")
-                        .unsafeAppend(" AS ").append(UNIQUE_ID_COL_NAME);
+                        .unsafeAppend(" AS ").appendIdentifier(UNIQUE_ID_COL_NAME);
                 query.unsafeAppend(" FROM ").append(provisioned, "ST");
                 query.unsafeAppend(" INNER JOIN ").append(getTinfoMaterial(), "M").unsafeAppend(" ON M.RowId = ST.RowId");
                 query.unsafeAppend(" WHERE ").appendIdentifier(col.getSelectIdentifier()).appendInClause(isIntegerField ? intIds : uniqueIds, dialect);
-                unionAll = "\n UNION ALL\n";
             }
         }
 
@@ -10523,20 +10605,32 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     @Override
     public @Nullable ExpSampleType getLookupSampleType(@NotNull DomainProperty dp, @NotNull Container container, @NotNull User user)
     {
-        Lookup lookup = dp.getLookup();
-        if (lookup == null)
+        if (!isLookupToSampleType(dp))
             return null;
+
+        Lookup lookup = dp.getLookup();
+        Container c = lookup.getContainer() != null ? lookup.getContainer() : container;
+        return SampleTypeService.get().getSampleType(c, lookup.getQueryName(), true);
+    }
+
+    @Override
+    public boolean isLookupToSamples(DomainProperty dp)
+    {
+        return isLookupToSampleType(dp) || isLookupToMaterials(dp);
+    }
+
+    private boolean isLookupToSampleType(@Nullable DomainProperty dp)
+    {
+        Lookup lookup = dp == null ? null : dp.getLookup();
+        if (lookup == null)
+            return false;
 
         // TODO: Use concept URI instead of the lookup target schema to determine if the column is a sample.
         if (!(SamplesSchema.SCHEMA_SAMPLES.equals(lookup.getSchemaKey()) || SchemaKey.fromParts(ExpSchema.SCHEMA_NAME, ExpSchema.TableType.Materials.name()).equals(lookup.getSchemaKey())))
-            return null;
+            return false;
 
         JdbcType type = dp.getPropertyType().getJdbcType();
-        if (!(type.isText() || type.isInteger()))
-            return null;
-
-        Container c = lookup.getContainer() != null ? lookup.getContainer() : container;
-        return SampleTypeService.get().getSampleType(c, lookup.getQueryName(), true);
+        return type.isText() || type.isInteger();
     }
 
     @Override
@@ -10648,7 +10742,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         if (containerIds == null || containerIds.isEmpty())
             selectSql = unionSql;
         else
-            selectSql = new SQLFragment("SELECT * FROM (").append(unionSql).unsafeAppend(") a "/*postgres 15 and older requires subquery alias*/).unsafeAppend(" WHERE Container ").appendInClause(cf.getIds(), CoreSchema.getInstance().getSchema().getSqlDialect());
+            selectSql = SQLFragment.unsafe("SELECT * FROM (").append(unionSql).unsafeAppend(") a "/*postgres 15 and older requires subquery alias*/).unsafeAppend(" WHERE Container ").appendInClause(cf.getIds(), CoreSchema.getInstance().getSchema().getSqlDialect());
         final int MAX_MISSING_COUNT = 1_000;
         final int MAX_ROWS = 100_000;
         int missingCount = 0;
@@ -10851,16 +10945,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             final User admin = TestContext.get().getUser();
             final Container c = JunitUtil.getTestContainer();
 
-            List<GWTPropertyDescriptor> props = new ArrayList<>();
-            props.add(new GWTPropertyDescriptor("name", "string"));
-            ExpSampleType st = SampleTypeService.get().createSampleType(c, admin, "LineageGuardSamples", null, props, Collections.emptyList(), -1, -1, -1, -1, null);
-
-            UserSchema schema = QueryService.get().getUserSchema(admin, c, SchemaKey.fromParts("Samples"));
-            QueryUpdateService svc = schema.getTable("LineageGuardSamples").getUpdateService();
-            BatchValidationException errors = new BatchValidationException();
-            svc.insertRows(admin, c, List.of(CaseInsensitiveHashMap.of("name", "sample")), errors, null, null);
-            if (errors.hasErrors())
-                throw errors;
+            ExpSampleType st = SampleTypeTestHelper.create(c, admin, "LineageGuardSamples");
+            SampleTypeTestHelper.insert(c, admin, st, List.of(CaseInsensitiveHashMap.of("name", "sample")));
 
             ExpMaterial sample = st.getSample(c, "sample");
             String lsid = sample.getLSID();
@@ -10904,14 +10990,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
 
             GWTPropertyDescriptor score = new GWTPropertyDescriptor("score", "int");
             score.setMvEnabled(true);
-            List<GWTPropertyDescriptor> props = new ArrayList<>();
-            props.add(new GWTPropertyDescriptor("name", "string"));
-            props.add(new GWTPropertyDescriptor("color", "string"));
-            props.add(new GWTPropertyDescriptor("count", "int"));
-            props.add(new GWTPropertyDescriptor("collected", "dateTime"));
-            props.add(new GWTPropertyDescriptor("shipped", "boolean"));
-            props.add(score);
-            ExpSampleType st = SampleTypeService.get().createSampleType(c, admin, "PropertyGuardSamples", null, props, Collections.emptyList(), -1, -1, -1, -1, null);
+            ExpSampleType st = SampleTypeTestHelper.create(c, admin, "PropertyGuardSamples",
+                    new GWTPropertyDescriptor("color", "string"),
+                    new GWTPropertyDescriptor("count", "int"),
+                    new GWTPropertyDescriptor("collected", "dateTime"),
+                    new GWTPropertyDescriptor("shipped", "boolean"),
+                    score);
             DomainProperty color = st.getDomain().getPropertyByName("color");
 
             // Author has Insert but not Update
@@ -11160,7 +11244,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         List<InnerResult> getParents(long seed)
         {
             var maps = getParts(new _ExpLineageOptions(tableName), String.valueOf(seed));
-            String parentsInner = maps.get("$PARENTS_INNER$").replace("$SELF$", "parents");
+            SQLFragment parentsInner = new SQLFragment();
+            parentsInner.setSqlUnsafe(maps.get("$PARENTS_INNER$").replace("$SELF$", "parents"));
             SQLFragment sql = new SQLFragment()
                     .unsafeAppend("WITH RECURSIVE").unsafeAppend(" parents AS (").append(parentsInner).unsafeAppend(")\n")
                     .unsafeAppend("SELECT * FROM parents WHERE self != fromObjectId");
@@ -11170,7 +11255,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         List<InnerResult> getChildren(long seed)
         {
             var maps = getParts(new _ExpLineageOptions(tableName), String.valueOf(seed));
-            String childrenInner = maps.get("$CHILDREN_INNER$").replace("$SELF$", "children");
+            SQLFragment childrenInner = new SQLFragment();
+            childrenInner.setSqlUnsafe(maps.get("$CHILDREN_INNER$").replace("$SELF$", "children"));
             SQLFragment sql = new SQLFragment()
                     .unsafeAppend("WITH RECURSIVE").unsafeAppend(" children AS (").append(childrenInner).unsafeAppend(")\n")
                     .unsafeAppend("SELECT * FROM children WHERE self != toObjectId");
@@ -11190,10 +11276,9 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             String name = "edges" + GUID.makeHash();
             tableName = tempSchema.getName() + "." + name;
             tt = TempTableTracker.track(name,this);
-            new SqlExecutor(getExpSchema()).execute("SELECT * INTO " + tableName + " FROM exp.edge WHERE 0=1");
+            new SqlExecutor(getExpSchema()).execute(SQLFragment.unsafe("SELECT * INTO ").appendIdentifier(tableName).unsafeAppend(" FROM exp.edge WHERE 0=1"));
             for (var e : edges)
-                new SqlExecutor(getExpSchema()).execute(new SQLFragment(
-                        "INSERT INTO " + tableName + " (fromObjectId, toObjectId, runid) VALUES (?,?,?)", e.from, e.to, RUN));
+                new SqlExecutor(getExpSchema()).execute(new SQLFragment().unsafeAppend("INSERT INTO ").appendIdentifier(tableName).unsafeAppend(" (fromObjectId, toObjectId, runid) VALUES (?,?,?)").addAll(e.from, e.to, RUN));
         }
 
         @After
@@ -11245,8 +11330,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             try
             {
-                new SqlExecutor(getExpSchema()).execute(new SQLFragment(
-                        "INSERT INTO " + tableName + " (fromObjectId, toObjectId, runid) VALUES (?,?,?)", AZ, QQ, RUN));
+                new SqlExecutor(getExpSchema()).execute(new SQLFragment().unsafeAppend("INSERT INTO ").appendIdentifier(tableName).unsafeAppend(" (fromObjectId, toObjectId, runid) VALUES (?,?,?)").addAll(AZ, QQ, RUN));
 
                 {
                     var results = getParents(A2);
@@ -11270,8 +11354,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
             }
             finally
             {
-                new SqlExecutor(getExpSchema()).execute(new SQLFragment(
-                        "DELETE FROM " + tableName + " WHERE fromObjectId=? AND toObjectId=?", AZ, QQ));
+                new SqlExecutor(getExpSchema()).execute(new SQLFragment().unsafeAppend("DELETE FROM ").appendIdentifier(tableName).unsafeAppend(" WHERE fromObjectId=? AND toObjectId=?").addAll(AZ, QQ));
             }
         }
     }

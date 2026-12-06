@@ -17,8 +17,6 @@ package org.labkey.api.data;
 
 import io.opentracing.Span;
 import io.opentracing.util.GlobalTracer;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpServletRequest;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
@@ -26,15 +24,11 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.data.dialect.SqlDialect;
-import org.labkey.api.security.User;
+import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.usageMetrics.CoreMetricArea;
 import org.labkey.api.usageMetrics.SimpleMetricsService;
-import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
 
-import java.io.IOException;
 import java.security.Principal;
 import java.util.Collection;
 import java.util.HashMap;
@@ -62,12 +56,21 @@ public final class RequestCancellation
     /** Tests set this to make the driver's cancel signal nothing, forcing the pg_cancel_backend fallback */
     static volatile boolean _skipDriverCancel = false;
 
+    /** Opts a server out of client cancels of abandoned read-only requests */
+    public static final String FEATUREFLAG_DISABLE_CANCEL_ABANDONED_REQUESTS = "disableCancelAbandonedRequests";
+    /** The client-side flag in LABKEY.experimental; the client sends request ids only while it's true */
+    public static final String CLIENT_FLAG_CANCEL_ABANDONED_REQUESTS = "cancelAbandonedRequests";
+    public static final String TAB_ID_HEADER = "X-LABKEY-TabId";
+    public static final String REQUEST_ID_HEADER = "X-LABKEY-RequestId";
+
     public enum Source
     {
         TIMEOUT("timeout", "timeout"),
         CLIENT_DISCONNECT("client_disconnect", "clientDisconnect"),
         SHUTDOWN("shutdown", "shutdown"),
-        PIPELINE("pipeline", null);
+        PIPELINE("pipeline", null),
+        WS_MESSAGE("ws_message", "wsMessage"),
+        WS_CLOSE("ws_close", "wsClose");
 
         private final String _logName;
         private final @Nullable String _metricName;
@@ -76,6 +79,30 @@ public final class RequestCancellation
         {
             _logName = logName;
             _metricName = metricName;
+        }
+
+        @Override
+        public String toString()
+        {
+            return _logName;
+        }
+    }
+
+    /** What a client's cancel did to one request */
+    public enum Outcome
+    {
+        CANCELLED("cancelled"),
+        ALREADY_FINISHED("already_finished"),
+        NOT_FOUND("not_found"),
+        NOT_READ_ONLY("not_read_only"),
+        EXPORT("export"),
+        WRONG_USER("wrong_user");
+
+        private final String _logName;
+
+        Outcome(String logName)
+        {
+            _logName = logName;
         }
 
         @Override
@@ -108,6 +135,17 @@ public final class RequestCancellation
 
     private RequestCancellation()
     {
+    }
+
+    public static boolean isCancelAbandonedRequestsEnabled()
+    {
+        return !OptionalFeatureService.get().isFeatureEnabled(FEATUREFLAG_DISABLE_CANCEL_ABANDONED_REQUESTS);
+    }
+
+    /** A client's cancel that stopped nothing; a cancelled request logs its line when it exits instead */
+    static void cancelIgnored(@NotNull Source source, @NotNull Outcome outcome, @NotNull String requestId, int userId)
+    {
+        LOG.debug("request-cancel-ignored source={} outcome={} requestId={} userId={}", source, outcome, requestId, userId);
     }
 
     /**
@@ -187,9 +225,9 @@ public final class RequestCancellation
         }
         catch (IllegalStateException ignored) {} // The request has already been recycled
 
-        LOG.info("request-cancel source={} thread={} elapsedMs={} cancelToExitMs={} statementCancelled={} spidsSignalled={} user={} url={}",
+        LOG.info("request-cancel source={} thread={} elapsedMs={} cancelToExitMs={} statementCancelled={} spidsSignalled={} requestId={} user={} url={}",
             cancelled._source, thread.getName(), cancelled._cancelledAt - tracker.startTime(), cancelToExitMs,
-            cancelled._statementCancelled, cancelled._spids, user, getUrl(tracker));
+            cancelled._statementCancelled, cancelled._spids, tracker.requestId(), user, getUrl(tracker));
 
         Span span = GlobalTracer.get().activeSpan();
         if (span != null)
@@ -322,78 +360,10 @@ public final class RequestCancellation
 
     public static class TestCase extends Assert
     {
-        /** Runs body on a new thread that carries this test's TestContext, rethrowing whatever it throws */
-        public static void runOnRequestThread(Runnable body) throws Exception
-        {
-            HttpServletRequest testRequest = TestContext.get().getRequest();
-            User user = TestContext.get().getUser();
-            AtomicReference<Throwable> failure = new AtomicReference<>();
-            Thread thread = new Thread(() -> {
-                try
-                {
-                    TestContext.setTestContext(testRequest, user);
-                    body.run();
-                }
-                catch (Throwable t)
-                {
-                    failure.set(t);
-                }
-            }, "RequestCancellation test request");
-
-            thread.start();
-            thread.join(60_000);
-            assertFalse("Request thread didn't exit", thread.isAlive());
-
-            switch (failure.get())
-            {
-                case null -> {}
-                case Error e -> throw e;
-                case Exception e -> throw e;
-                default -> throw new RuntimeException(failure.get());
-            }
-        }
-
-        /** Runs body inside a TransactionFilter request on the current thread, cancelled first if cancelledBy is set */
-        public static void doRequest(@NotNull MockHttpServletRequest request, @Nullable Source cancelledBy, @NotNull Runnable body)
-        {
-            try
-            {
-                new TransactionFilter().doFilter(request, new MockHttpServletResponse(), (_, _) -> {
-                    if (cancelledBy != null)
-                    {
-                        Thread thread = Thread.currentThread();
-                        assertTrue(requestCancelled(thread, TransactionFilter.getRequestSummary(thread), cancelledBy));
-                    }
-                    body.run();
-                });
-            }
-            catch (IOException | ServletException e)
-            {
-                throw new RuntimeException(e);
-            }
-        }
-
-        public static void doRequest(@Nullable Source cancelledBy, @NotNull Runnable body)
-        {
-            doRequest(new MockHttpServletRequest("GET", "/test"), cancelledBy, body);
-        }
-
-        /** Polls briefly, since a discarded session's backend exits only after the pool closes its connection */
-        static long countLiveBackends(DbScope scope, Set<Integer> spids) throws InterruptedException
-        {
-            SQLFragment live = new SQLFragment("SELECT COUNT(*) FROM pg_stat_activity WHERE pid ").appendInClause(spids, scope.getSqlDialect());
-            long start = System.currentTimeMillis();
-            long count;
-            while ((count = new SqlSelector(scope, live).getObject(Long.class)) > 0 && System.currentTimeMillis() - start < 5_000)
-                //noinspection BusyWait
-                Thread.sleep(100);
-            return count;
-        }
-
         @Test
         public void testCancelledOnce() throws Exception
         {
-            runOnRequestThread(() -> doRequest(null, () -> {
+            RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(null, () -> {
                 Thread thread = Thread.currentThread();
                 TransactionFilter.RequestTracker tracker = TransactionFilter.getRequestSummary(thread);
                 assertNull(getSource(thread));
@@ -409,7 +379,7 @@ public final class RequestCancellation
         @Test
         public void testStatementRecorded() throws Exception
         {
-            runOnRequestThread(() -> doRequest(Source.TIMEOUT, () -> {
+            RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(Source.TIMEOUT, () -> {
                 Cancelled cancelled = getCancelled(Thread.currentThread());
                 assertNotNull(cancelled);
 
@@ -423,7 +393,7 @@ public final class RequestCancellation
         @Test
         public void testStuckReportedAfterGracePeriod() throws Exception
         {
-            runOnRequestThread(() -> doRequest(null, () -> {
+            RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(null, () -> {
                 Thread thread = Thread.currentThread();
                 TransactionFilter.RequestTracker tracker = TransactionFilter.getRequestSummary(thread);
 
@@ -443,13 +413,13 @@ public final class RequestCancellation
         @Test
         public void testFinishedRequest() throws Exception
         {
-            runOnRequestThread(() -> {
+            RequestTestUtil.runOnRequestThread(() -> {
                 Thread thread = Thread.currentThread();
                 AtomicReference<TransactionFilter.RequestTracker> finished = new AtomicReference<>();
-                doRequest(null, () -> finished.set(TransactionFilter.getRequestSummary(thread)));
+                RequestTestUtil.doRequest(null, () -> finished.set(TransactionFilter.getRequestSummary(thread)));
 
                 requestCancelled(thread, finished.get(), Source.TIMEOUT);
-                doRequest(null, () -> assertNull("Cancel applied to the next request", getSource(thread)));
+                RequestTestUtil.doRequest(null, () -> assertNull("Cancel applied to the next request", getSource(thread)));
             });
         }
 
@@ -457,9 +427,9 @@ public final class RequestCancellation
         @Test
         public void testNestedRequest() throws Exception
         {
-            runOnRequestThread(() -> doRequest(Source.TIMEOUT, () -> {
+            RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(Source.TIMEOUT, () -> {
                 Thread thread = Thread.currentThread();
-                doRequest(null, () -> {});
+                RequestTestUtil.doRequest(null, () -> {});
                 assertEquals(Source.TIMEOUT, getSource(thread));
             }));
         }
@@ -475,7 +445,7 @@ public final class RequestCancellation
             Thread queryThread = new Thread(() -> {
                 try
                 {
-                    new SqlSelector(scope, "SELECT pg_sleep(30)").getObject(Object.class);
+                    new SqlSelector(scope, SQLFragment.unsafe("SELECT pg_sleep(30)")).getObject(Object.class);
                 }
                 catch (Throwable t)
                 {
@@ -490,16 +460,8 @@ public final class RequestCancellation
             long start = System.currentTimeMillis();
             queryThread.start();
 
-            Map<DbScope, Set<ConnectionWrapper>> connections = Map.of();
-            while (connections.isEmpty() && System.currentTimeMillis() - start < 10_000)
-            {
-                //noinspection BusyWait
-                Thread.sleep(100);
-                connections = ConnectionWrapper.getConnectionsByScopeForEffectiveThread(queryThread);
-            }
+            Map<DbScope, Set<ConnectionWrapper>> connections = RequestTestUtil.awaitStatementStarted(queryThread);
             assertFalse("Query thread never got a connection", connections.isEmpty());
-            // Let the statement reach the server
-            Thread.sleep(500);
 
             return new BlockedQuery(scope, queryThread, failure, connections.get(scope), start);
         }

@@ -22,6 +22,7 @@
 <%@ page import="org.labkey.api.data.ContainerManager" %>
 <%@ page import="org.labkey.api.security.permissions.AdminOperationsPermission" %>
 <%@ page import="org.labkey.api.settings.OptionalFeatureService" %>
+<%@ page import="org.labkey.api.util.HtmlString" %>
 <%@ page import="org.labkey.api.util.PageFlowUtil" %>
 <%@ page import="org.labkey.api.view.ActionURL" %>
 <%@ page import="org.labkey.api.view.HttpView" %>
@@ -66,14 +67,14 @@
     <% } %>
     <% if (model.getAllowTrackingScript())
        {
-           String script = AnalyticsService.getTrackingScript();
-           if (StringUtils.isNotEmpty(script))
+           HtmlString script = AnalyticsService.getTrackingScript();
+           if (!HtmlString.isEmpty(script))
            {
                if (null != getContainer() && getContainer().hasPermission(getUser(), AdminOperationsPermission.class))
                {
-                    %><!-- see <%= unsafe(new ActionURL("analytics", "begin", ContainerManager.getRoot()).getURIString())%> --><%
+                    %><!-- see <%=h(new ActionURL("analytics", "begin", ContainerManager.getRoot()).getURIString())%> --><%
                }
-               %><%=unsafe(script)%><%
+               %><%=script%><%
            }
        }
 %>
@@ -102,6 +103,9 @@
 <div class="lk-body-ct">
     <% me.include(me.getView("bodyTemplate"), out); %>
 </div>
+<% if (me.showAssistant()) { %>
+<div id="sdms-labkey-assistant"></div>
+<% } %>
 <% if (null != me.getView("footer")) { %>
 <footer class="footer-block">
     <div class="footer-content">
@@ -121,5 +125,10 @@ if (null != me.getViewContext().getContainer()) {
 <%  }
     model.endOfBodyScript(out); %>
 </script>
+<% if (me.showAssistant()) { %>
+<script type="text/javascript" nonce="<%=getScriptNonce()%>">
+    LABKEY.App.loadApp('labKeyAssistant', 'sdms-labkey-assistant', {});
+</script>
+<% } %>
 </body>
 </html>

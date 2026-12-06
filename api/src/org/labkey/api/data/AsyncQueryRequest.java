@@ -58,6 +58,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class AsyncQueryRequest<T>
@@ -67,6 +68,10 @@ public class AsyncQueryRequest<T>
     private static final String CLIENT_DISCONNECTED_TAG = "labkey.client_disconnected";
     private static final String ELAPSED_TAG = "labkey.async_query.ms";
     private static final long WORKER_EXIT_TIMEOUT_MS = 10_000;
+    private static volatile long _workerExitTimeoutMs = WORKER_EXIT_TIMEOUT_MS;
+
+    /** Cancelled workers whose requests stopped waiting for them, re-cancelled by the request timeout sweep until they finish */
+    private static final Set<AsyncQueryRequest<?>> _detached = ConcurrentHashMap.newKeySet();
 
     private static class CancelledException extends RuntimeException
     {
@@ -304,17 +309,19 @@ public class AsyncQueryRequest<T>
      */
     synchronized private void awaitWorkerAfterInterrupt(Thread worker)
     {
-        long deadline = System.currentTimeMillis() + WORKER_EXIT_TIMEOUT_MS;
+        long timeout = _workerExitTimeoutMs;
+        long deadline = System.currentTimeMillis() + timeout;
         while (!_finished)
         {
             long remaining = deadline - System.currentTimeMillis();
             if (remaining <= 0)
             {
-                _log.warn("Async query thread '{}' still running {} ms after its request was interrupted", worker.getName(), WORKER_EXIT_TIMEOUT_MS);
+                _log.warn("Async query thread '{}' still running {} ms after its request was interrupted", worker.getName(), timeout);
                 // The worker still holds this thread's connection. Detaching keeps the thread's next request off it; marking
                 // discards it even if this request's cleanup releases it while the worker is still using it.
                 ConnectionWrapper.getConnectionsByScopeForEffectiveThread(Thread.currentThread()).values().forEach(c -> c.forEach(ConnectionWrapper::markCancelled));
                 DbScope.detachConnectionHolders(Thread.currentThread());
+                _detached.add(this);
                 return;
             }
             try
@@ -328,6 +335,35 @@ public class AsyncQueryRequest<T>
         }
     }
 
+    /** Called by the request timeout sweep */
+    static void resendCancelsToDetachedWorkers()
+    {
+        _detached.removeIf(AsyncQueryRequest::resendCancel);
+    }
+
+    /** @return true once the worker has finished */
+    private boolean resendCancel()
+    {
+        Statement statement;
+        synchronized (this)
+        {
+            if (_finished)
+                return true;
+            statement = _statement;
+        }
+
+        try
+        {
+            if (statement != null && statement.getConnection() instanceof ConnectionWrapper connection)
+                connection.getScope().getSqlDialect().cancelQueriesViaOwningConnection(Set.of(connection));
+        }
+        catch (SQLException | RuntimeException e)
+        {
+            _log.debug("Failed to resend cancel to a detached async statement", e);
+        }
+        return false;
+    }
+
     synchronized public void setResult(T result)
     {
         if (_cancelled)
@@ -336,7 +372,7 @@ public class AsyncQueryRequest<T>
         _finished = true;
         notify();
     }
-    
+
     synchronized public void setException(Throwable exception)
     {
         _exception = exception;
@@ -395,8 +431,23 @@ public class AsyncQueryRequest<T>
             }
             catch (SQLException e)
             {
-                _log.error("Error cancelling statement", e);
+                if (isClosed(_statement))
+                    _log.debug("Statement already closed; nothing to cancel");
+                else
+                    _log.error("Error cancelling statement", e);
             }
+        }
+    }
+
+    private static boolean isClosed(Statement statement)
+    {
+        try
+        {
+            return statement.isClosed();
+        }
+        catch (SQLException e)
+        {
+            return false;
         }
     }
 
@@ -485,7 +536,7 @@ public class AsyncQueryRequest<T>
                     try
                     {
                         AsyncQueryRequest<Object> request = new AsyncQueryRequest<>(new MockHttpServletResponse(), "testInterruptReleasesConnection", Map.of());
-                        SqlSelector selector = new SqlSelector(scope, "SELECT pg_sleep(30)");
+                        SqlSelector selector = new SqlSelector(scope, SQLFragment.unsafe("SELECT pg_sleep(30)"));
                         selector.setAsyncRequest(request);
                         request.waitForResult(() -> selector.getObject(Object.class));
                     }
@@ -498,7 +549,7 @@ public class AsyncQueryRequest<T>
                     {
                         // Checked before finishedWithThread(), whose cleanup would hide a leak
                         holderReleased.set(!scope.isThreadConnectionActive());
-                        new SqlSelector(scope, "SELECT 1").getObject(Integer.class);
+                        new SqlSelector(scope, SQLFragment.unsafe("SELECT 1")).getObject(Integer.class);
                     }
                     catch (Throwable t)
                     {
@@ -510,16 +561,8 @@ public class AsyncQueryRequest<T>
                     }
                 }, "AsyncQueryRequest interrupt test " + i);
 
-                long start = System.currentTimeMillis();
                 requestThread.start();
-                while (ConnectionWrapper.getConnectionsByScopeForEffectiveThread(requestThread).isEmpty() && System.currentTimeMillis() - start < 10_000)
-                {
-                    //noinspection BusyWait
-                    Thread.sleep(50);
-                }
-                // Let the statement reach the server
-                Thread.sleep(300);
-                ConnectionWrapper.getConnectionsByScopeForEffectiveThread(requestThread).values().forEach(c -> c.forEach(w -> spids.add(w.getSPID())));
+                RequestTestUtil.awaitStatementStarted(requestThread).values().forEach(c -> c.forEach(w -> spids.add(w.getSPID())));
 
                 requestThread.interrupt();
                 requestThread.join(30_000);
@@ -529,7 +572,7 @@ public class AsyncQueryRequest<T>
                 assertTrue("Request thread's connection holder is still referenced", holderReleased.get());
                 assertNull("Next query on the request thread failed", nextQueryFailure.get());
                 assertFalse("Interrupted query had no connections", spids.isEmpty());
-                assertEquals("Cancelled session went back to the pool", 0, RequestCancellation.TestCase.countLiveBackends(scope, spids));
+                assertEquals("Cancelled session went back to the pool", 0, RequestTestUtil.countLiveBackends(scope, spids));
             }
         }
 
@@ -594,7 +637,7 @@ public class AsyncQueryRequest<T>
                 }
             }, "AsyncQueryRequest stuck worker test");
 
-            try
+            try (AutoCloseable _ = overrideWorkerExitTimeout())
             {
                 requestThread.start();
                 assertTrue("Worker never got a connection", holding.await(10, TimeUnit.SECONDS));
@@ -614,7 +657,84 @@ public class AsyncQueryRequest<T>
 
             assertTrue("Worker didn't finish", workerDone.await(10, TimeUnit.SECONDS));
             assertNull("Worker's connection release failed", workerFailure.get());
-            assertEquals("Stuck worker's session went back to the pool", 0, RequestCancellation.TestCase.countLiveBackends(scope, Set.of(workerSpid.get())));
+            assertEquals("Stuck worker's session went back to the pool", 0, RequestTestUtil.countLiveBackends(scope, Set.of(workerSpid.get())));
+        }
+
+        /** A query that reaches the database only after its request stopped waiting, where Statement.cancel() can't stop it, must still be cancelled */
+        @Test
+        public void testDetachedWorkerCancelled() throws Exception
+        {
+            DbScope scope = DbScope.getLabKeyScope();
+            CountDownLatch registered = new CountDownLatch(1);
+            CountDownLatch requestDone = new CountDownLatch(1);
+            CountDownLatch workerDone = new CountDownLatch(1);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            AtomicReference<Throwable> queryFailure = new AtomicReference<>();
+            AtomicLong queryMs = new AtomicLong();
+
+            Thread requestThread = new Thread(() -> {
+                AsyncQueryRequest<Object> request = new AsyncQueryRequest<>(new MockHttpServletResponse(), "testDetachedWorkerCancelled", Map.of());
+                try
+                {
+                    request.waitForResult(() -> {
+                        try (Connection conn = scope.getConnection(); Statement registeredStmt = conn.createStatement(); Statement stmt = conn.createStatement())
+                        {
+                            // Like a worker starved of CPU between registering its statement and sending it. Running the query on
+                            // another statement stands in for pgjdbc ignoring Statement.cancel() after the first, lost cancel.
+                            request.setStatement(registeredStmt);
+                            registered.countDown();
+                            requestDone.await();
+                            long start = System.currentTimeMillis();
+                            try
+                            {
+                                stmt.executeQuery("SELECT pg_sleep(30)");
+                            }
+                            catch (SQLException e)
+                            {
+                                queryFailure.set(e);
+                            }
+                            queryMs.set(System.currentTimeMillis() - start);
+                        }
+                        finally
+                        {
+                            workerDone.countDown();
+                        }
+                        return null;
+                    });
+                }
+                catch (Throwable t)
+                {
+                    failure.set(t);
+                }
+                finally
+                {
+                    requestDone.countDown();
+                    DbScope.finishedWithThread();
+                }
+            }, "AsyncQueryRequest detached worker test");
+
+            try (AutoCloseable _ = overrideWorkerExitTimeout();
+                 AutoCloseable _ = TransactionFilter.shortenSweepInterval())
+            {
+                requestThread.start();
+                assertTrue("Worker never registered its statement", registered.await(10, TimeUnit.SECONDS));
+                requestThread.interrupt();
+                requestThread.join(WORKER_EXIT_TIMEOUT_MS + 10_000);
+                assertFalse("Request thread didn't exit", requestThread.isAlive());
+                assertTrue("Expected an aborted request, got " + failure.get(), failure.get() instanceof AbortedRequestException);
+
+                // The sweep's interval, with slack
+                assertTrue("Worker didn't finish", workerDone.await(20, TimeUnit.SECONDS));
+                assertTrue("Query wasn't cancelled: " + queryFailure.get(), queryFailure.get() instanceof SQLException e && SqlDialect.isCancelException(e));
+                assertTrue("Cancel took too long: " + queryMs.get() + " ms", queryMs.get() < 15_000);
+            }
+        }
+
+        /** Shortens the wait for a stuck worker server-wide; close the result to restore it */
+        private static AutoCloseable overrideWorkerExitTimeout()
+        {
+            _workerExitTimeoutMs = 1_000;
+            return () -> _workerExitTimeoutMs = WORKER_EXIT_TIMEOUT_MS;
         }
     }
 }

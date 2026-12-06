@@ -15,6 +15,7 @@
  */
 package org.labkey.api.data;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import org.apache.commons.collections4.map.UnmodifiableMap;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -120,14 +121,14 @@ public abstract class AbstractPropertyStore implements PropertyStore
     void deleteProperties(Container c)
     {
         var setSelectName = _prop.getTableInfoProperties().getColumn("Set").getSelectIdentifier();   // Keyword in some dialects
-        SQLFragment deleteProps = new SQLFragment("DELETE FROM ").append(_prop.getTableInfoProperties().getSQLName())
+        SQLFragment deleteProps = SQLFragment.unsafe("DELETE FROM ").append(_prop.getTableInfoProperties().getSQLName())
                 .unsafeAppend(" WHERE ").appendIdentifier(setSelectName).unsafeAppend(" IN ")
                 .unsafeAppend("(SELECT ").appendIdentifier(setSelectName).unsafeAppend(" FROM ").append(_prop.getTableInfoPropertySets().getSQLName()).unsafeAppend(" WHERE ObjectId = ? AND ").add(c);
         appendWhereFilter(deleteProps);
         deleteProps.unsafeAppend(")");
         new SqlExecutor(_prop.getSchema()).execute(deleteProps);
 
-        SQLFragment deleteSets = new SQLFragment("DELETE FROM " + _prop.getTableInfoPropertySets() + " WHERE ObjectId = ? AND ");
+        SQLFragment deleteSets = SQLFragment.unsafe("DELETE FROM ").append(_prop.getTableInfoPropertySets().getSQLName()).unsafeAppend(" WHERE ObjectId = ? AND ");
         deleteSets.add(c);
         appendWhereFilter(deleteSets);
         new SqlExecutor(_prop.getSchema()).execute(deleteSets);
@@ -219,7 +220,7 @@ public abstract class AbstractPropertyStore implements PropertyStore
         ColumnInfo setColumn = _prop.getTableInfoProperties().getColumn("Set");
         var setSelectName = setColumn.getSelectIdentifier();   // Keyword in some dialects
 
-        SQLFragment sql = new SQLFragment("SELECT ").appendIdentifier(setSelectName).unsafeAppend(", Encryption FROM ").append(_prop.getTableInfoPropertySets())
+        SQLFragment sql = SQLFragment.unsafe("SELECT ").appendIdentifier(setSelectName).unsafeAppend(", Encryption FROM ").append(_prop.getTableInfoPropertySets())
                 .unsafeAppend(" WHERE UserId = ? AND ObjectId = ? AND Category = ?").addAll(user, container, category);
 
         PropertySet propertySet = new SqlSelector(_prop.getSchema(), sql).getObject(PropertySet.class);
@@ -251,10 +252,10 @@ public abstract class AbstractPropertyStore implements PropertyStore
         return m;
     }
 
-    @Override
+    @Override @MustBeClosed
     public final Stream<Container> streamMatchingContainers(User user, String category)
     {
-        SQLFragment sql = new SQLFragment("SELECT ObjectId FROM " + _prop.getTableInfoPropertySets() + " WHERE UserId = ? AND Category = ?", user, category);
+        SQLFragment sql = SQLFragment.unsafe("SELECT ObjectId FROM ").append(_prop.getTableInfoPropertySets().getSQLName()).unsafeAppend(" WHERE UserId = ? AND Category = ?", user, category);
 
         return new SqlSelector(_prop.getSchema(), sql).uncachedStream(String.class)
             .map(ContainerManager::getForId)

@@ -21,6 +21,7 @@ import org.apache.commons.beanutils.ConvertUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.math.NumberUtils;
+import com.google.errorprone.annotations.CompileTimeConstant;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
@@ -938,22 +939,15 @@ public abstract class CompareType
 
         public SQLFragment[] getParamSQLFragments(SqlDialect dialect)
         {
+            var sh = dialect.getStringHandler();
             Object[] params = getParamVals();
             SQLFragment[] fragments = new SQLFragment[params.length];
 
-            JdbcType type = null;
-            // Try to infer the type from the first non-null parameter
-            for (Object param : params)
-            {
-                if (param != null)
-                {
-                    type = JdbcType.valueOf(param.getClass());
-                    break;
-                }
-            }
-
             for (int i = 0; i < params.length; i++)
-                fragments[i] = new SQLFragment().setSqlUnsafe(escapeLabKeySqlValue(params[i], type));
+            {
+                fragments[i] = new SQLFragment();
+                fragments[i].setSqlUnsafe(sh.quoteStringLiteral(String.valueOf(params[i])));
+            }
 
             return fragments;
         }
@@ -1018,13 +1012,13 @@ public abstract class CompareType
             SQLFragment sql = dialect.array_is_empty(columnFragment);
             if (!_negated)
                 return sql;
-            return new SQLFragment(" NOT (").append(sql).unsafeAppend(")");
+            return SQLFragment.unsafe(" NOT (").append(sql).unsafeAppend(")");
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return "array_is_empty(" + getLabKeySQLColName(_fieldKey) + ")";
+            return LabKeySQLFragment.ofSourceText("array_is_empty(" + getLabKeySQLColName(_fieldKey) + ")");
         }
 
         @Override
@@ -1052,9 +1046,9 @@ public abstract class CompareType
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return "NOT array_is_empty(" + getLabKeySQLColName(_fieldKey) + ")";
+            return LabKeySQLFragment.ofSourceText("NOT array_is_empty(" + getLabKeySQLColName(_fieldKey) + ")");
         }
 
         @Override
@@ -1080,15 +1074,15 @@ public abstract class CompareType
         {
             Pair<SQLFragment, SQLFragment> valueFieldSql = getSqlFragments(columnMap, dialect);
             if (valueFieldSql == null)
-                return new SQLFragment("1=2");
+                return SQLFragment.unsafe("1=2");
 
             return dialect.array_all_in_array(valueFieldSql.first, valueFieldSql.second);
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return "array_contains_all(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")";
+            return LabKeySQLFragment.ofSourceText("array_contains_all(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")");
         }
 
         @Override
@@ -1117,18 +1111,18 @@ public abstract class CompareType
         {
             Pair<SQLFragment, SQLFragment> valueFieldSql = getSqlFragments(columnMap, dialect);
             if (valueFieldSql == null)
-                return new SQLFragment("1=2");
+                return SQLFragment.unsafe("1=2");
 
             SQLFragment sql = dialect.array_some_in_array(valueFieldSql.first, valueFieldSql.second);
             if (!_negated)
                 return sql;
-            return new SQLFragment(" NOT (").append(sql).unsafeAppend(")");
+            return SQLFragment.unsafe(" NOT (").append(sql).unsafeAppend(")");
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return "array_contains_any(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")";
+            return LabKeySQLFragment.ofSourceText("array_contains_any(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")");
         }
 
         @Override
@@ -1148,9 +1142,9 @@ public abstract class CompareType
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return "array_contains_none(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")";
+            return LabKeySQLFragment.ofSourceText("array_contains_none(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")");
         }
         @Override
         public String getFilterOpText()
@@ -1178,18 +1172,18 @@ public abstract class CompareType
         {
             Pair<SQLFragment, SQLFragment> valueFieldSql = getSqlFragments(columnMap, dialect);
             if (valueFieldSql == null)
-                return new SQLFragment("1=2");
+                return SQLFragment.unsafe("1=2");
 
             SQLFragment sql = dialect.array_same_array(valueFieldSql.first, valueFieldSql.second);
             if (!_negated)
                 return sql;
-            return new SQLFragment(" NOT (").append(sql).unsafeAppend(")");
+            return SQLFragment.unsafe(" NOT (").append(sql).unsafeAppend(")");
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return "array_is_same(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")";
+            return LabKeySQLFragment.ofSourceText("array_is_same(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")");
         }
 
         @Override
@@ -1209,9 +1203,9 @@ public abstract class CompareType
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return "NOT array_is_same(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")";
+            return LabKeySQLFragment.ofSourceText("NOT array_is_same(" + getLabKeySQLColName(_fieldKey) + ", " + getParamVals()[0] + ")");
         }
 
         @Override
@@ -1302,7 +1296,7 @@ public abstract class CompareType
         {
             final String param = Objects.toString(getParamVals()[0], null) ;
             if (_selectColumns == null || _selectColumns.isEmpty() || null == param)
-                return new SQLFragment("1=1");
+                return SQLFragment.unsafe("1=1");
 
             Integer paramNum = null;
             try
@@ -1316,7 +1310,7 @@ public abstract class CompareType
 
             boolean hasResult = false;
             SQLFragment sql = new SQLFragment();
-            String sep = "";
+            SQLFragment.SqlSeparator sep = SQLFragment.sep("", " OR ");
 
             for (ColumnInfo column : this.getQueryColumns(paramNum))
             {
@@ -1327,8 +1321,7 @@ public abstract class CompareType
                 if (paramNum != null && column.isKeyField() && column.getJdbcType().isNumeric())
                 {
                     hasResult = true;
-                    sql.append(sep);
-                    sep = " OR ";
+                    sql.append(sep.next());
                     sql.appendIdentifier(column.getAlias());
                     sql.unsafeAppend(" = ");
                     sql.appendValue(paramNum);
@@ -1360,18 +1353,17 @@ public abstract class CompareType
                 {
                     columnSql = new SQLFragment();
                     columnSql.appendIdentifier(mappedColumn.getAlias());
-                    columnSql.unsafeAppend(" ").append(dialect.getCaseInsensitiveLikeOperator()).unsafeAppend(" ");
-                    columnSql.append(dialect.concatenate(" '%'", "?", "'%' ")).add(LikeClause.escapeLikePattern(param));
-                    columnSql.append(LikeClause.sqlEscape());
+                    columnSql.unsafeAppend(" ").append(dialect.getCaseInsensitiveLikeOperatorAsSql()).unsafeAppend(" ");
+                    columnSql.append(dialect.concatenate(SQLFragment.unsafe(" '%'"), SQLFragment.unsafe("?"), SQLFragment.unsafe("'%' "))).add(LikeClause.escapeLikePattern(param));
+                    columnSql.unsafeAppend(LikeClause.SQL_ESCAPE);
                 }
 
                 hasResult = true;
-                sql.append(sep);
-                sep = " OR ";
+                sql.append(sep.next());
                 sql.append(columnSql);
             }
 
-            return hasResult ? sql : new SQLFragment("1=1");
+            return hasResult ? sql : SQLFragment.unsafe("1=1");
         }
     }
 
@@ -1382,17 +1374,18 @@ public abstract class CompareType
     private final String _displayValue;
     private final boolean _dataValueRequired;
     private final String _sql;
+    private final @Nullable SQLFragment _sqlFragment;
     private final String _scriptName;
 
     private String _valueSeparator;
 
-    protected CompareType(String displayValue, String[] urlKeys, boolean dataValueRequired, String sql, String scriptName, OperatorType.Enum xmlType)
+    protected CompareType(String displayValue, String[] urlKeys, boolean dataValueRequired, @CompileTimeConstant String sql, String scriptName, OperatorType.Enum xmlType)
     {
         this(displayValue, urlKeys[0], scriptName, dataValueRequired, sql, xmlType);
         _urlKeys.addAll(Arrays.asList(urlKeys));
     }
 
-    protected CompareType(String displayValue, String urlKey, String scriptName, boolean dataValueRequired, String sql, OperatorType.Enum xmlType)
+    protected CompareType(String displayValue, String urlKey, String scriptName, boolean dataValueRequired, @CompileTimeConstant String sql, OperatorType.Enum xmlType)
     {
         _displayValue = displayValue;
         _preferredURLKey = urlKey;
@@ -1402,6 +1395,7 @@ public abstract class CompareType
         _xmlType = xmlType;
         _urlKeys.add(urlKey);
         _sql = sql;
+        _sqlFragment = null == sql ? null : SQLFragment.unsafe(sql);
     }
 
     public static Collection<CompareType> values()
@@ -1551,6 +1545,11 @@ public abstract class CompareType
         return _sql;
     }
 
+    public @Nullable SQLFragment getSqlFragment()
+    {
+        return null == _sqlFragment ? null : new SQLFragment(_sqlFragment);
+    }
+
     public String getFilterValueText()
     {
         return _sql;
@@ -1644,7 +1643,9 @@ public abstract class CompareType
 
         SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
         {
-            return new SQLFragment().appendIdentifier(alias).append(_comparison.getSql());
+            SQLFragment ret = new SQLFragment().appendIdentifier(alias);
+            SQLFragment op = _comparison.getSqlFragment();
+            return null == op ? ret : ret.append(op);
         }
 
         protected String substituteLabKeySqlParams(String sql, Map<FieldKey, ? extends ColumnInfo> columnMap)
@@ -1679,13 +1680,13 @@ public abstract class CompareType
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             String comparisonSql = _comparison.getSql();
             if (comparisonSql == null)
                 throw new IllegalStateException("This compare type must override getLabKeySQLWhereClause.");
             String sql = getLabKeySQLColName(_fieldKey) + _comparison.getSql();
-            return substituteLabKeySqlParams(sql, columnMap);
+            return LabKeySQLFragment.ofSourceText(substituteLabKeySqlParams(sql, columnMap));
         }
 
         @Override
@@ -2072,7 +2073,7 @@ public abstract class CompareType
         private final String _filterTextOperator;
 
         // See Issue 51472
-        protected final String SS_CAST = "CAST(? AS DateTime)";
+        protected static final String SS_CAST = "CAST(? AS DateTime)";
 
         DateCompareClause(FieldKey fieldKey, CompareType t, String op, Object rawFilterValue, Calendar param0)
         {
@@ -2097,15 +2098,10 @@ public abstract class CompareType
             _paramVals = new Object[]{param0.getTime(), param1.getTime()};
         }
 
-        @Override
-        SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
+        // See Issue 51472
+        SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias, @CompileTimeConstant String op)
         {
-            // See Issue 51472
-            return dialect.isSqlServer() ?
-                new SQLFragment()
-                    .appendIdentifier(alias)
-                    .append(_comparison.getSql().replace("?", SS_CAST)) :
-                super.toWhereClause(dialect, alias);
+            return new SQLFragment().appendIdentifier(alias).unsafeAppend(op).unsafeAppend(dialect.isSqlServer() ? SS_CAST : "?");
         }
 
         @Override
@@ -2141,19 +2137,19 @@ public abstract class CompareType
         @Override
         SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
         {
-            String q = dialect.isSqlServer() ? SS_CAST : "?";
+            boolean ss = dialect.isSqlServer();
             return new SQLFragment()
-                .appendIdentifier(alias).unsafeAppend(" >= ").append(q)
+                .appendIdentifier(alias).unsafeAppend(" >= ").unsafeAppend(ss ? SS_CAST : "?")
                 .unsafeAppend(" AND ")
-                .appendIdentifier(alias).unsafeAppend(" < ").append(q);
+                .appendIdentifier(alias).unsafeAppend(" < ").unsafeAppend(ss ? SS_CAST : "?");
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             String selectName = getLabKeySQLColName(_fieldKey);
             String sql = selectName + " >= ? AND " + selectName + " < ?";
-            return substituteLabKeySqlParams(sql, columnMap);
+            return LabKeySQLFragment.ofSourceText(substituteLabKeySqlParams(sql, columnMap));
         }
 
         @Override
@@ -2184,19 +2180,19 @@ public abstract class CompareType
         @Override
         SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
         {
-            String q = dialect.isSqlServer() ? SS_CAST : "?";
+            boolean ss = dialect.isSqlServer();
             return new SQLFragment()
-                .appendIdentifier(alias).unsafeAppend(" < ").append(q)
+                .appendIdentifier(alias).unsafeAppend(" < ").unsafeAppend(ss ? SS_CAST : "?")
                 .unsafeAppend(" OR ")
-                .appendIdentifier(alias).unsafeAppend(" >= ").append(q);
+                .appendIdentifier(alias).unsafeAppend(" >= ").unsafeAppend(ss ? SS_CAST : "?");
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             String selectName = getLabKeySQLColName(_fieldKey);
             String sql = selectName + " < ? OR " + selectName + " >= ?";
-            return substituteLabKeySqlParams(sql, columnMap);
+            return LabKeySQLFragment.ofSourceText(substituteLabKeySqlParams(sql, columnMap));
         }
 
         @Override
@@ -2225,6 +2221,12 @@ public abstract class CompareType
         }
 
         @Override
+        SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
+        {
+            return toWhereClause(dialect, alias, " >= ");
+        }
+
+        @Override
         protected boolean meetsCriteria(ColumnRenderProperties col, Object value)
         {
             if (value == null)
@@ -2246,6 +2248,12 @@ public abstract class CompareType
         DateGteCompareClause(FieldKey fieldKey, Object rawFilterValue, Calendar startValue)
         {
             super(fieldKey, DATE_GTE, " >= ", rawFilterValue, startValue);
+        }
+
+        @Override
+        SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
+        {
+            return toWhereClause(dialect, alias, " >= ");
         }
 
         @Override
@@ -2273,6 +2281,12 @@ public abstract class CompareType
         }
 
         @Override
+        SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
+        {
+            return toWhereClause(dialect, alias, " < ");
+        }
+
+        @Override
         protected boolean meetsCriteria(ColumnRenderProperties col, Object value)
         {
             if (value == null)
@@ -2294,6 +2308,12 @@ public abstract class CompareType
         DateLteCompareClause(FieldKey fieldKey, Object rawFilterValue, Calendar startValue)
         {
             super(fieldKey, DATE_LTE, " <= ", rawFilterValue, addOneDay(startValue));
+        }
+
+        @Override
+        SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
+        {
+            return toWhereClause(dialect, alias, " < ");
         }
 
         @Override
@@ -2381,9 +2401,11 @@ public abstract class CompareType
             return CompareType.escapeLikePattern(value, defaultEscapeChar);
         }
 
+        static final String SQL_ESCAPE = " ESCAPE '" + defaultEscapeChar + "'";
+
         public static String sqlEscape()
         {
-            return " ESCAPE '" + defaultEscapeChar + "'";
+            return SQL_ESCAPE;
         }
 
         @Override
@@ -2426,15 +2448,15 @@ public abstract class CompareType
         {
             return new SQLFragment()
                 .appendIdentifier(alias).unsafeAppend(" ")
-                .append(dialect.getCaseInsensitiveLikeOperator()).unsafeAppend(" ")
-                .append(dialect.concatenate("?", "'%'")).append(sqlEscape());
+                .append(dialect.getCaseInsensitiveLikeOperatorAsSql()).unsafeAppend(" ")
+                .append(dialect.concatenate(SQLFragment.unsafe("?"), SQLFragment.unsafe("'%'"))).unsafeAppend(SQL_ESCAPE);
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             Object value = getParamVals()[0];
-            return "STARTSWITH(" + getLabKeySQLColName(_fieldKey) + ", '" + escapeLabKeySqlValue(value, getColumnType(columnMap, JdbcType.VARCHAR), true) + "')";
+            return LabKeySQLFragment.ofSourceText("STARTSWITH(" + getLabKeySQLColName(_fieldKey) + ", '" + escapeLabKeySqlValue(value, getColumnType(columnMap, JdbcType.VARCHAR), true) + "')");
         }
 
         @Override
@@ -2457,17 +2479,17 @@ public abstract class CompareType
         @Override
         SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
         {
-            return new SQLFragment("(")
+            return SQLFragment.unsafe("(")
                 .appendIdentifier(alias).unsafeAppend(" IS NULL OR ")
-                .appendIdentifier(alias).unsafeAppend(" NOT ").append(dialect.getCaseInsensitiveLikeOperator()).unsafeAppend(" ").append(dialect.concatenate("?", "'%'")).append(sqlEscape())
+                .appendIdentifier(alias).unsafeAppend(" NOT ").append(dialect.getCaseInsensitiveLikeOperatorAsSql()).unsafeAppend(" ").append(dialect.concatenate(SQLFragment.unsafe("?"), SQLFragment.unsafe("'%'"))).unsafeAppend(SQL_ESCAPE)
                 .unsafeAppend(")");
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             Object value = getParamVals()[0];
-            return "(" + getLabKeySQLColName(_fieldKey) + " IS NULL OR " + getLabKeySQLColName(_fieldKey) + " NOT LIKE '" + escapeLabKeySqlValue(value, getColumnType(columnMap, JdbcType.VARCHAR), true) + "%'" + sqlEscape() + ")";
+            return LabKeySQLFragment.ofSourceText("(" + getLabKeySQLColName(_fieldKey) + " IS NULL OR " + getLabKeySQLColName(_fieldKey) + " NOT LIKE '" + escapeLabKeySqlValue(value, getColumnType(columnMap, JdbcType.VARCHAR), true) + "%'" + sqlEscape() + ")");
         }
 
         @Override
@@ -2541,15 +2563,15 @@ public abstract class CompareType
         {
             return new SQLFragment()
                 .appendIdentifier(alias).unsafeAppend(" ")
-                .append(dialect.getCaseInsensitiveLikeOperator()).unsafeAppend(" ")
-                .append(dialect.concatenate("'%'", "?", "'%'")).append(sqlEscape());
+                .append(dialect.getCaseInsensitiveLikeOperatorAsSql()).unsafeAppend(" ")
+                .append(dialect.concatenate(SQLFragment.unsafe("'%'"), SQLFragment.unsafe("?"), SQLFragment.unsafe("'%'"))).unsafeAppend(SQL_ESCAPE);
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             String colName = getLabKeySQLColName(_fieldKey);
-            return "LOWER(" + colName + ") LIKE LOWER('%" + escapeLabKeySqlValue(getParamVals()[0], getColumnType(columnMap, JdbcType.VARCHAR), true) + "%')" + sqlEscape();
+            return LabKeySQLFragment.ofSourceText("LOWER(" + colName + ") LIKE LOWER('%" + escapeLabKeySqlValue(getParamVals()[0], getColumnType(columnMap, JdbcType.VARCHAR), true) + "%')" + sqlEscape());
         }
 
         @Override
@@ -2572,17 +2594,17 @@ public abstract class CompareType
         @Override
         SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
         {
-            return new SQLFragment("(")
+            return SQLFragment.unsafe("(")
                 .appendIdentifier(alias).unsafeAppend(" IS NULL OR ")
-                .appendIdentifier(alias).unsafeAppend(" NOT ").append(dialect.getCaseInsensitiveLikeOperator()).unsafeAppend(" ").append(dialect.concatenate("'%'", "?", "'%'")).append(sqlEscape())
+                .appendIdentifier(alias).unsafeAppend(" NOT ").append(dialect.getCaseInsensitiveLikeOperatorAsSql()).unsafeAppend(" ").append(dialect.concatenate(SQLFragment.unsafe("'%'"), SQLFragment.unsafe("?"), SQLFragment.unsafe("'%'"))).unsafeAppend(SQL_ESCAPE)
                 .unsafeAppend(")");
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             String colName = getLabKeySQLColName(_fieldKey);
-            return "(" + colName + " IS NULL OR LOWER(" + colName + ") NOT LIKE LOWER('%" + escapeLabKeySqlValue(getParamVals()[0], getColumnType(columnMap, JdbcType.VARCHAR), true) + "%')" + sqlEscape() + ")";
+            return LabKeySQLFragment.ofSourceText("(" + colName + " IS NULL OR LOWER(" + colName + ") NOT LIKE LOWER('%" + escapeLabKeySqlValue(getParamVals()[0], getColumnType(columnMap, JdbcType.VARCHAR), true) + "%')" + sqlEscape() + ")");
         }
 
         @Override
@@ -2605,12 +2627,10 @@ public abstract class CompareType
         @Override
         SQLFragment toWhereClause(SqlDialect dialect, DatabaseIdentifier alias)
         {
-            String neq = CompareType.NEQ.getSql();
-            String isNull = CompareType.ISBLANK.getSql();
-            return new SQLFragment("(")
-                .appendIdentifier(alias).append(neq)
+            return SQLFragment.unsafe("(")
+                .appendIdentifier(alias).unsafeAppend(" <> ?")
                 .unsafeAppend(" OR ")
-                .appendIdentifier(alias).append(isNull)
+                .appendIdentifier(alias).unsafeAppend(" IS NULL")
                 .unsafeAppend(")");
         }
     }
@@ -2639,7 +2659,7 @@ public abstract class CompareType
         {
             FieldKey mvFieldKey = new FieldKey(_fieldKey.getParent(), _fieldKey.getName() + MvColumn.MV_INDICATOR_SUFFIX);
             ColumnInfo mvColumn = columnMap.get(mvFieldKey);
-            SQLFragment sql = new SQLFragment().appendIdentifier(mvColumn.getAlias()).append(" IS " + (isNull ? "" : "NOT ") + "NULL");
+            SQLFragment sql = new SQLFragment().appendIdentifier(mvColumn.getAlias()).unsafeAppend(isNull ? " IS NULL" : " IS NOT NULL");
             return sql;
         }
     }
@@ -2661,10 +2681,10 @@ public abstract class CompareType
 
             if (id == null)
             {
-                return new SQLFragment("(1 = 2)");
+                return SQLFragment.unsafe("(1 = 2)");
             }
 
-            return getMemberOfSQL(dialect, alias.getSql(), new SQLFragment("?", convertParamValue(colInfo, id)));
+            return getMemberOfSQL(dialect, alias.getSql(), SQLFragment.unsafe("?", convertParamValue(colInfo, id)));
         }
 
         @Nullable
@@ -2685,9 +2705,9 @@ public abstract class CompareType
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return "ISMEMBEROF(" + getParamVals()[0] + ", " + getLabKeySQLColName(_fieldKey) + ")";
+            return LabKeySQLFragment.ofSourceText("ISMEMBEROF(" + getParamVals()[0] + ", " + getLabKeySQLColName(_fieldKey) + ")");
         }
 
         @Override

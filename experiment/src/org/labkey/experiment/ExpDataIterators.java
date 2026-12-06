@@ -58,6 +58,7 @@ import org.labkey.api.dataiterator.ErrorIterator;
 import org.labkey.api.dataiterator.ExistingRecordDataIterator;
 import org.labkey.api.dataiterator.LoggingDataIterator;
 import org.labkey.api.dataiterator.MapDataIterator;
+import org.labkey.api.dataiterator.MatchMakerDataIterator;
 import org.labkey.api.dataiterator.Pump;
 import org.labkey.api.dataiterator.SimpleTranslator;
 import org.labkey.api.dataiterator.StandardDataIteratorBuilder;
@@ -275,9 +276,9 @@ public class ExpDataIterators
     {
         private final Integer _aliquotedFromColIdx;
 
-        public ExpMaterialValidatorIterator(DataIterator data, DataIteratorContext context, Container c, User user)
+        public ExpMaterialValidatorIterator(DataIterator data, DataIteratorContext context, Container c, User user, Map<Integer, List<ColumnValidator>> validators)
         {
-            super(data, context, c, user);
+            super(data, context, c, user, validators);
             boolean isUpdateOnly = context.getInsertOption().updateOnly;
 
             Map<String, Integer> columnNameMap = DataIteratorUtil.createColumnNameMap(data);
@@ -327,9 +328,9 @@ public class ExpDataIterators
         }
 
         @Override
-        protected ValidatorIterator getValidatorIterator(DataIterator validateInput, DataIteratorContext context, Map<String, TranslateHelper> translateHelperMap, Container c, User user)
+        protected ValidatorIterator getValidatorIterator(DataIterator validateInput, DataIteratorContext context, MatchMakerDataIterator match, Container c, User user, Map<Integer, List<ColumnValidator>> validators)
         {
-            ExpMaterialValidatorIterator validate = new ExpMaterialValidatorIterator(LoggingDataIterator.wrap(validateInput), context, c, user);
+            ExpMaterialValidatorIterator validate = new ExpMaterialValidatorIterator(LoggingDataIterator.wrap(validateInput), context, c, user, validators);
             validate.setDebugName("ExpMaterialDataIteratorBuilder validate");
             return validate;
         }
@@ -2419,7 +2420,7 @@ public class ExpDataIterators
 
             // Since we support detailed audit logging, add the ExistingRecordDataIterator here just before TableInsertDataIterator.
             // This is a NOOP unless we are merging/updating and detailed logging is enabled
-            DataIteratorBuilder dib = ExistingRecordDataIterator.createBuilder(step1, _expTable, keyColumns, _expTable.getExistingRecordSharedKeyColumnNames(), true);
+            DataIteratorBuilder dib = ExistingRecordDataIterator.createBuilder(step1, _expTable, keyColumns, _expTable.getExistingRecordSharedKeyColumnNames(), true, false, false);
 
             if (isSample)
             {

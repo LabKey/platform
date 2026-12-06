@@ -85,7 +85,6 @@ public class StatementUtils
     private final Set<String> _dontUpdateColumnNames = new CaseInsensitiveHashSet();
     private boolean _updateBuiltInColumns = false;      // default to false, this should usually be handled by StandardDataIteratorBuilder
     private boolean _selectIds = false;
-    private boolean _selectObjectUri = false;
     private boolean _allowUpdateAutoIncrement = false;
     private boolean _preferPKOverObjectUriAsKey = false;
 
@@ -167,12 +166,6 @@ public class StatementUtils
     public StatementUtils selectIds(boolean b)
     {
         _selectIds = b;
-        return this;
-    }
-
-    public StatementUtils selectObjectUri(boolean b)
-    {
-        _selectObjectUri = b;
         return this;
     }
 
@@ -306,6 +299,14 @@ public class StatementUtils
                 return "text[]";
             return dialect.getSqlTypeName(jdbcType);
         }
+
+        public SQLFragment getSqlTypeNameAsSql(SqlDialect dialect)
+        {
+            var jdbcType = p.getType();
+            if (JdbcType.ARRAY == jdbcType && _columnInfo != null && _columnInfo.getPropertyType() == PropertyType.MULTI_CHOICE)
+                return SQLFragment.unsafe("text[]");
+            return dialect.getSqlTypeNameAsSql(jdbcType);
+        }
     }
 
     private final static String pgRowVarPrefix = "$1.";
@@ -385,7 +386,10 @@ public class StatementUtils
         }
         else if (useVariables)
         {
-            f.append(ph.variableName);
+            if (ph.variableName.startsWith(pgRowVarPrefix))
+                f.unsafeAppend(pgRowVarPrefix).appendIdentifier(makePgRowTypeName(ph.variableName));
+            else
+                f.appendIdentifier(ph.variableName);
         }
         else
         {
@@ -401,9 +405,9 @@ public class StatementUtils
         {
             f.unsafeAppend("CASE CAST(");
             appendParameterOrVariable(f, p);
-            f.unsafeAppend(" AS ").append(_dialect.getBooleanDataType()).unsafeAppend(")")
-                    .unsafeAppend(" WHEN ").append(_dialect.getBooleanTRUE()).unsafeAppend(" THEN 1.0 ")
-                    .unsafeAppend(" WHEN ").append(_dialect.getBooleanFALSE()).unsafeAppend(" THEN 0.0 ")
+            f.unsafeAppend(" AS ").append(_dialect.getBooleanDataTypeAsSql()).unsafeAppend(")")
+                    .unsafeAppend(" WHEN ").appendValue(true, _dialect).unsafeAppend(" THEN 1.0 ")
+                    .unsafeAppend(" WHEN ").appendValue(false, _dialect).unsafeAppend(" THEN 0.0 ")
                     .unsafeAppend(" ELSE NULL END");
             return f;
         }
@@ -413,7 +417,7 @@ public class StatementUtils
         }
     }
 
-    private void appendSQLFObjectProperty(SQLFragment sqlfObjectProperty, DomainProperty dp, String objectIdVar, String ifTHEN, String ifEND)
+    private void appendSQLFObjectProperty(SQLFragment sqlfObjectProperty, DomainProperty dp, String objectIdVar, SQLFragment ifTHEN, SQLFragment ifEND)
     {
         PropertyType propertyType = dp.getPropertyDescriptor().getPropertyType();
         ParameterHolder v = createParameter(dp.getName(), dp.getPropertyURI(), propertyType.getJdbcType());
@@ -430,9 +434,9 @@ public class StatementUtils
         sqlfObjectProperty.unsafeAppend(")");
         sqlfObjectProperty.append(ifTHEN);
         sqlfObjectProperty.unsafeAppend("INSERT INTO exp.ObjectProperty (objectid, propertyid, typetag, mvindicator, ");
-        sqlfObjectProperty.append(propertyType.getValueTypeColumn());
+        sqlfObjectProperty.appendIdentifier(propertyType.getValueTypeColumn());
         sqlfObjectProperty.unsafeAppend(") VALUES (");
-        sqlfObjectProperty.append(objectIdVar);
+        sqlfObjectProperty.appendIdentifier(objectIdVar);
         sqlfObjectProperty.unsafeAppend(",").appendValue(dp.getPropertyId());
         sqlfObjectProperty.unsafeAppend(",").appendStringLiteral(String.valueOf(propertyType.getStorageType()), _dialect);
         sqlfObjectProperty.unsafeAppend(",");
@@ -451,13 +455,12 @@ public class StatementUtils
     {
         var properties = null == domainProperties ? vocabularyProperties : domainProperties;
         sqlfDelete.unsafeAppend("DELETE FROM exp.ObjectProperty WHERE ObjectId = ");
-        sqlfDelete.append(objectIdVar);
+        sqlfDelete.appendIdentifier(objectIdVar);
         sqlfDelete.unsafeAppend(" AND PropertyId IN (");
-        String separator = "";
+        SQLFragment.SqlSeparator separator = SQLFragment.sep("", ", ");
         for (DomainProperty property : properties)
         {
-            sqlfDelete.append(separator);
-            separator = ", ";
+            sqlfDelete.append(separator.next());
             sqlfDelete.appendValue(property.getPropertyId());
         }
         sqlfDelete.unsafeAppend(")").appendEOS();
@@ -465,11 +468,11 @@ public class StatementUtils
 
     private void setObjectUriPreselect(SQLFragment sqlfPreselectObject, TableInfo table, LinkedHashMap<FieldKey, ColumnInfo> keys, String objectURIVar, String objectURIColumnName, ParameterHolder objecturiParameter)
     {
-        String setKeyword = _dialect.isPostgreSQL() ? "" : "SET ";
+        SQLFragment setKeyword = SQLFragment.unsafe(_dialect.isPostgreSQL() ? "" : "SET ");
         if (Operation.merge == _operation || Operation.update == _operation)
         {
             // this seems overkill actually, but I'm focused on optimizing insert right now (MAB)
-            sqlfPreselectObject.append(setKeyword).append(objectURIVar).unsafeAppend(" = COALESCE((");
+            sqlfPreselectObject.append(setKeyword).appendIdentifier(objectURIVar).unsafeAppend(" = COALESCE((");
             sqlfPreselectObject.unsafeAppend("SELECT ").appendIdentifier(table.getColumn(objectURIColumnName).getSelectIdentifier());
             sqlfPreselectObject.unsafeAppend(" FROM ").append(table.getSQLName());
             sqlfPreselectObject.append(getPkWhereClause(keys));
@@ -480,7 +483,7 @@ public class StatementUtils
         }
         else
         {
-            sqlfPreselectObject.append(setKeyword).append(objectURIVar).unsafeAppend(" = ");
+            sqlfPreselectObject.append(setKeyword).appendIdentifier(objectURIVar).unsafeAppend(" = ");
             appendParameterOrVariable(sqlfPreselectObject, objecturiParameter);
             sqlfPreselectObject.appendEOS();
         }
@@ -519,8 +522,8 @@ public class StatementUtils
         }
 
         useVariables = Operation.merge == _operation;
-        String ifTHEN = _dialect.isSqlServer() ? " BEGIN " : " THEN ";
-        String ifEND = _dialect.isSqlServer() ? " END " : " END IF ";
+        SQLFragment ifTHEN = SQLFragment.unsafe(_dialect.isSqlServer() ? " BEGIN " : " THEN ");
+        SQLFragment ifEND = SQLFragment.unsafe(_dialect.isSqlServer() ? " END " : " END IF ");
 
         if (null != c)
         {
@@ -568,8 +571,6 @@ public class StatementUtils
         }
 
         String objectIdVar = null;
-        String objectURIVar = null;
-        boolean objectUriPreselectSet = false;
         boolean isMaterializedDomain = null != domain && null != domainKind && StringUtils.isNotEmpty(domainKind.getStorageSchemaName());
         if (alwaysInsertExpObject || (null != domain && !isMaterializedDomain) || !_vocabularyProperties.isEmpty())
         {
@@ -581,9 +582,9 @@ public class StatementUtils
                     throw new IllegalStateException("Domains are only supported for sql server and postgres");
 
                 objectIdVar = _dialect.isPostgreSQL() ? "_$objectid$_" : "@_objectid_";
-                sqlfDeclare.unsafeAppend("DECLARE ").append(objectIdVar).unsafeAppend(" BIGINT").appendEOS();
-                objectURIVar = _dialect.isPostgreSQL() ? "_$objecturi$_" : "@_objecturi_";
-                sqlfDeclare.unsafeAppend("DECLARE ").append(objectURIVar).unsafeAppend(" ").append(_dialect.getSqlTypeName(JdbcType.VARCHAR)).unsafeAppend("(300)").appendEOS();
+                sqlfDeclare.unsafeAppend("DECLARE ").appendIdentifier(objectIdVar).unsafeAppend(" BIGINT").appendEOS();
+                String objectURIVar = _dialect.isPostgreSQL() ? "_$objecturi$_" : "@_objecturi_";
+                sqlfDeclare.unsafeAppend("DECLARE ").appendIdentifier(objectURIVar).unsafeAppend(" ").append(_dialect.getSqlTypeNameAsSql(JdbcType.VARCHAR)).unsafeAppend("(300)").appendEOS();
                 useVariables |= _dialect.isPostgreSQL();
 
                 ParameterHolder containerParameter = createParameter("container", JdbcType.GUID);
@@ -594,11 +595,10 @@ public class StatementUtils
                 if (hasObjectURIColumn || !_vocabularyProperties.isEmpty())
                 {
                     setObjectUriPreselect(sqlfPreselectObject, table, keys, objectURIVar, objectURIColumnName, objecturiParameter);
-                    objectUriPreselectSet = true;
                 }
 
                 SQLFragment sqlfWhereObjectURI = new SQLFragment();
-                sqlfWhereObjectURI.unsafeAppend("(ObjectURI = ").append(objectURIVar).unsafeAppend(")");
+                sqlfWhereObjectURI.unsafeAppend("(ObjectURI = ").appendIdentifier(objectURIVar).unsafeAppend(")");
 
                 // In the update case, it's still possible that there isn't a row in exp.Object - there might have been
                 // no properties in the domain when the row was originally inserted
@@ -609,13 +609,13 @@ public class StatementUtils
                 appendParameterOrVariable(sqlfInsertObject, objecturiParameter);
                 sqlfInsertObject.unsafeAppend(" AS ObjectURI, ");
                 Long ownerObjectId = updatable.getOwnerObjectId();
-                sqlfInsertObject.append( null == ownerObjectId ? "NULL" : String.valueOf(ownerObjectId) ).unsafeAppend(" AS OwnerObjectId");
+                sqlfInsertObject.appendValue(ownerObjectId).unsafeAppend(" AS OwnerObjectId");
                 sqlfInsertObject.unsafeAppend(" WHERE NOT EXISTS (SELECT ObjectURI FROM exp.Object WHERE Container = ");
                 appendParameterOrVariable(sqlfInsertObject, containerParameter);
                 sqlfInsertObject.unsafeAppend(" AND ").append(sqlfWhereObjectURI).unsafeAppend(")").appendEOS();
 
                 // re-grab the object's ObjectId, in case it was just inserted
-                sqlfSelectObject.append(_dialect.isPostgreSQL() ? "" : "SET ").append(objectIdVar).unsafeAppend(" = (");
+                sqlfSelectObject.unsafeAppend(_dialect.isPostgreSQL() ? "" : "SET ").appendIdentifier(objectIdVar).unsafeAppend(" = (");
                 sqlfSelectObject.unsafeAppend("SELECT ObjectId FROM exp.Object WHERE Container = ");
                 appendParameterOrVariable(sqlfSelectObject, containerParameter);
                 sqlfSelectObject.unsafeAppend(" AND ").append(sqlfWhereObjectURI).unsafeAppend(")").appendEOS();
@@ -637,19 +637,6 @@ public class StatementUtils
             }
         }
 
-        if (_selectObjectUri)
-        {
-            if (objectURIVar == null)
-            {
-                objectURIVar = _dialect.isPostgreSQL() ? "_$objecturi$_" : "@_objecturi_";
-                sqlfDeclare.unsafeAppend("DECLARE ").append(objectURIVar).unsafeAppend(" ").append(_dialect.getSqlTypeName(JdbcType.VARCHAR)).unsafeAppend("(300)").appendEOS();
-            }
-
-            if (!objectUriPreselectSet && (hasObjectURIColumn || !_vocabularyProperties.isEmpty()))
-            {
-                setObjectUriPreselect(sqlfPreselectObject, table, keys, objectURIVar, objectURIColumnName, objecturiParameter);
-            }
-        }
 
 
         //
@@ -742,7 +729,7 @@ public class StatementUtils
             SQLFragment valueSQL = new SQLFragment();
             if (column.getName().equalsIgnoreCase(objectIdColumnName))
             {
-                valueSQL.append(objectIdVar);
+                valueSQL.appendIdentifier(objectIdVar);
             }
             else if (column.getName().equalsIgnoreCase(updatable.getObjectURIColumnName()) && null != objecturiParameter)
             {
@@ -767,7 +754,6 @@ public class StatementUtils
         // INSERT
         //
 
-        String comma;
         String rowIdVar = null;
         SQLFragment sqlfInsertInto = new SQLFragment();
 
@@ -787,22 +773,20 @@ public class StatementUtils
             else
             {
                 sqlfInsertInto.unsafeAppend(" (");
-                comma = "";
+                SQLFragment.SqlSeparator colComma = SQLFragment.sep("", ", ");
                 for (ColumnInfo colInfo : cols)
                 {
-                    sqlfInsertInto.append(comma);
-                    comma = ", ";
+                    sqlfInsertInto.append(colComma.next());
                     sqlfInsertInto.appendIdentifier(colInfo.getSelectIdentifier());
                     _columnTracker.insertColumns.add(colInfo.getName());
                 }
                 sqlfInsertInto.unsafeAppend(")");
 
                 sqlfInsertInto.unsafeAppend("\nSELECT ");
-                comma = "";
+                SQLFragment.SqlSeparator valueComma = SQLFragment.sep("", ", ");
                 for (SQLFragment valueSQL : values)
                 {
-                    sqlfInsertInto.append(comma);
-                    comma = ", ";
+                    sqlfInsertInto.append(valueComma.next());
                     sqlfInsertInto.append(valueSQL);
                 }
             }
@@ -814,12 +798,7 @@ public class StatementUtils
                     rowIdVar = "_rowid_";
                 rowIdVar = _dialect.addReselect(sqlfInsertInto, autoIncrementColumn, rowIdVar);
                 if (useVariables)
-                    sqlfDeclare.unsafeAppend("DECLARE ").append(rowIdVar).unsafeAppend(" BIGINT").appendEOS();  // CONSIDER: Move this into addReselect()?
-            }
-
-            if (_selectObjectUri && hasObjectURIColumn)
-            {
-                _dialect.addReselect(sqlfInsertInto, table.getColumn(objectURIColumnName), objectURIVar);
+                    sqlfDeclare.unsafeAppend("DECLARE ").appendIdentifier(rowIdVar).unsafeAppend(" BIGINT").appendEOS();  // CONSIDER: Move this into addReselect()?
             }
         }
 
@@ -832,7 +811,7 @@ public class StatementUtils
         {
             // Create a standard UPDATE table SET col1 = val1, col2 = val2 statement
             sqlfUpdate.unsafeAppend("UPDATE ").append(table.getSQLName()).unsafeAppend("\nSET ");
-            comma = "";
+            SQLFragment.SqlSeparator comma = SQLFragment.sep("", ", ");
             int updateCount = 0;
             for (int i = 0; i < cols.size(); i++)
             {
@@ -846,8 +825,7 @@ public class StatementUtils
                 if (_dontUpdateColumnNames.contains(colName) || (remap.containsKey(colName) && _dontUpdateColumnNames.contains(remap.get(colName))))
                     continue;
 
-                sqlfUpdate.append(comma);
-                comma = ", ";
+                sqlfUpdate.append(comma.next());
                 sqlfUpdate.appendIdentifier(col.getSelectIdentifier());
                 sqlfUpdate.unsafeAppend(" = ");
                 sqlfUpdate.append(values.get(i));
@@ -883,7 +861,7 @@ public class StatementUtils
                 else
                 {
                     sqlfUpdate.unsafeAppend("IF ");
-                    sqlfUpdate.append(_dialect.isSqlServer() ? "@@ROWCOUNT=0" : "NOT FOUND");
+                    sqlfUpdate.unsafeAppend(_dialect.isSqlServer() ? "@@ROWCOUNT=0" : "NOT FOUND");
                     sqlfUpdate.append(ifTHEN).unsafeAppend("\n\t");
 
                     sqlfInsertInto.appendEOS();
@@ -897,29 +875,18 @@ public class StatementUtils
 
         SQLFragment sqlfSelectIds = null;
 
-        if ((_selectIds && (null != objectIdVar || null != rowIdVar)) || (_selectObjectUri && null != objectURIVar))
+        if (_selectIds && (null != objectIdVar || null != rowIdVar))
         {
-            sqlfSelectIds = new SQLFragment("SELECT ");
-            comma = "";
-            if (_selectIds)
+            sqlfSelectIds = SQLFragment.unsafe("SELECT ");
+            SQLFragment.SqlSeparator comma = SQLFragment.sep("", ",");
+            if (null != rowIdVar)
             {
-                if (null != rowIdVar)
-                {
-                    sqlfSelectIds.append(rowIdVar);
-                    _columnTracker.selectColumns.add(rowIdVar);
-                    comma = ",";
-                }
-                if (null != objectIdVar)
-                {
-                    sqlfSelectIds.append(comma).append(objectIdVar);
-                    _columnTracker.selectColumns.add(objectIdVar);
-                    comma = ",";
-                }
+                sqlfSelectIds.append(comma.next()).appendIdentifier(rowIdVar);
+                _columnTracker.selectColumns.add(rowIdVar);
             }
-
-            if (_selectObjectUri && null != objectURIVar)
+            if (null != objectIdVar)
             {
-                sqlfSelectIds.append(comma).append(objectURIVar);
+                sqlfSelectIds.append(comma.next()).appendIdentifier(objectIdVar);
                 _columnTracker.selectColumns.add(objectIdVar);
             }
         }
@@ -972,15 +939,14 @@ public class StatementUtils
                 SQLFragment select = new SQLFragment();
                 sqlfDeclare.unsafeAppend("DECLARE ");
                 select.unsafeAppend("SELECT ");
-                comma = "";
+                SQLFragment.SqlSeparator comma = SQLFragment.sep("", ", ");
                 for (Map.Entry<String, ParameterHolder> e : parameters.entrySet())
                 {
                     ParameterHolder ph = e.getValue();
-                    sqlfDeclare.append(comma);
+                    sqlfDeclare.append(comma.next());
                     String variable = sqlServerVariableDeclaration(sqlfDeclare, ph);
-                    select.append(comma).append(variable).unsafeAppend("=?");
+                    select.append(comma).appendIdentifier(variable).unsafeAppend("=?");
                     select.add(ph.p);
-                    comma = ", ";
                 }
                 sqlfDeclare.appendEOS();
                 sqlfDeclare.append(select);
@@ -997,29 +963,28 @@ public class StatementUtils
         {
             // wrap in a function with a single ROW() constructor argument
             SQLFragment fn = new SQLFragment();
-            String fnName = _dialect.getGlobalTempTablePrefix() + "fn_" + GUID.makeHash();
-            TempTableTracker.track(fnName, fn);
+            String fnBaseName = "fn_" + GUID.makeHash();
+            TempTableTracker.track(_dialect.getGlobalTempTablePrefix() + fnBaseName, fn);
 
-            String typeName = fnName + "type";
+            SQLFragment fnName = new SQLFragment().appendDottedIdentifiers(DbSchema.TEMP_SCHEMA_NAME, fnBaseName);
+            SQLFragment typeName = new SQLFragment().appendDottedIdentifiers(DbSchema.TEMP_SCHEMA_NAME, fnBaseName + "type");
             fn.unsafeAppend("CREATE TYPE ").append(typeName).unsafeAppend(" AS (");
             // TODO d.execute() doesn't handle temp schema
             SQLFragment call = new SQLFragment();
             call.append(fnName).unsafeAppend("(ROW(");
-            comma = "";
+            SQLFragment.SqlSeparator comma = SQLFragment.sep("", ",");
             for (Map.Entry<String, ParameterHolder> e : parameters.entrySet())
             {
                 ParameterHolder ph = e.getValue();
-                String type = ph.getSqlTypeName(_dialect);
-                fn.unsafeAppend("\n").append(comma);
-                fn.append(makePgRowTypeName(ph.variableName));
+                fn.unsafeAppend("\n").append(comma.next());
+                fn.appendIdentifier(makePgRowTypeName(ph.variableName));
                 fn.unsafeAppend(" ");
-                fn.append(type);
+                fn.append(ph.getSqlTypeNameAsSql(_dialect));
                 // For PG (29687) we need the length for CHAR type
                 if (_dialect.isPostgreSQL() && JdbcType.CHAR.equals(ph.p.getType()))
                     fn.unsafeAppend("(").appendValue(ph.getScale()).unsafeAppend(")");
                 call.append(comma).unsafeAppend("?");
                 call.add(ph.p);
-                comma = ",";
             }
             fn.unsafeAppend("\n)").appendEOS();
             fn.unsafeAppend("CREATE FUNCTION ").append(fnName).unsafeAppend("(").append(typeName).unsafeAppend(") ");
@@ -1028,7 +993,8 @@ public class StatementUtils
                 fn.unsafeAppend("SETOF RECORD");
             else
                 fn.unsafeAppend("void");
-            String quoteToken = "$x" + GUID.makeHash() + "$";
+            SQLFragment quoteToken = new SQLFragment();
+            quoteToken.setSqlUnsafe("$x" + GUID.makeHash() + "$");
             fn.unsafeAppend(" AS ").append(quoteToken).unsafeAppend("\n");
             call.unsafeAppend("))");
 
@@ -1036,27 +1002,17 @@ public class StatementUtils
             {
                 call.insert(0, "SELECT * FROM ");
                 call.unsafeAppend(" AS x(");
-                String sep = "";
+                SQLFragment.SqlSeparator sep = SQLFragment.sep("", ", ");
 
-                if (_selectIds)
+                if (null != rowIdVar)
                 {
-                    if (null != rowIdVar)
-                    {
-                        call.unsafeAppend("A BIGINT");
-                        sep = ", ";
-                    }
-                    if (null != objectIdVar)
-                    {
-                        call.append(sep);
-                        call.unsafeAppend("B BIGINT");
-                        sep = ", ";
-                    }
+                    call.append(sep.next());
+                    call.unsafeAppend("A BIGINT");
                 }
-
-                if (_selectObjectUri && null != objectURIVar)
+                if (null != objectIdVar)
                 {
-                    call.append(sep);
-                    call.unsafeAppend("C VARCHAR");
+                    call.append(sep.next());
+                    call.unsafeAppend("B BIGINT");
                 }
 
                 call.unsafeAppend(")").appendEOS();
@@ -1070,7 +1026,7 @@ public class StatementUtils
             fn.append(sqlfDeclare);
 
             fn.unsafeAppend("BEGIN\n");
-            fn.unsafeAppend("-- ").append(_operation.name()).unsafeAppend("\n");
+            fn.unsafeAppend("-- ").appendIdentifier(_operation.name()).unsafeAppend("\n");
             Stream.of(sqlfPreselectObject, sqlfInsertObject, sqlfSelectObject, sqlfDelete, sqlfUpdate, sqlfInsertInto, sqlfObjectProperty)
                 .filter(f -> null != f && !f.isEmpty())
                 .forEach(fn::append);
@@ -1087,7 +1043,7 @@ public class StatementUtils
             fn.unsafeAppend("END").appendEOS().unsafeAppend(" ").append(quoteToken).unsafeAppend(" LANGUAGE plpgsql").appendEOS();
             _log.debug(fn.toDebugString());
             _log.debug(call.toDebugString());
-            final SQLFragment drop = new SQLFragment("DROP TYPE IF EXISTS ").append(typeName).unsafeAppend(" CASCADE").appendEOS();
+            final SQLFragment drop = SQLFragment.unsafe("DROP TYPE IF EXISTS ").append(typeName).unsafeAppend(" CASCADE").appendEOS();
             _log.debug(drop.toDebugString());
             new SqlExecutor(table.getSchema()).execute(fn);
             ret = new ParameterMapStatement(table.getSchema().getScope(), conn, call, updatable.remapSchemaColumns());
@@ -1115,11 +1071,8 @@ public class StatementUtils
                 selectIndex++;
 
             if (null != objectIdVar)
-                ret.setObjectIdIndex(selectIndex++);
+                ret.setObjectIdIndex(selectIndex);
         }
-
-        if (_selectObjectUri && null != objectURIVar)
-            ret.setObjectUriIndex(selectIndex);
 
         return ret;
     }
@@ -1178,13 +1131,13 @@ public class StatementUtils
     {
         SQLFragment sqlfWherePK = new SQLFragment();
         sqlfWherePK.unsafeAppend("\nWHERE ");
-        String and = "";
+        SQLFragment.SqlSeparator and = SQLFragment.sep("", " AND ");
         for (Map.Entry<FieldKey, ColumnInfo> e : keys.entrySet())
         {
             ColumnInfo keyCol = e.getValue();
             ParameterHolder keyColPh = createParameter(keyCol);
 
-            sqlfWherePK.append(and);
+            sqlfWherePK.append(and.next());
             sqlfWherePK.unsafeAppend("(");
             sqlfWherePK.appendIdentifier(keyCol.getSelectIdentifier());
             sqlfWherePK.unsafeAppend(" = ");
@@ -1198,7 +1151,6 @@ public class StatementUtils
                 sqlfWherePK.unsafeAppend(" IS NULL");
             }
             sqlfWherePK.unsafeAppend(")");
-            and = " AND ";
         }
         return sqlfWherePK;
     }
@@ -1207,7 +1159,7 @@ public class StatementUtils
     {
         assert(_dialect.isSqlServer());
         String variable = ph.variableName;
-        sqlfDeclare.append(variable);
+        sqlfDeclare.appendIdentifier(variable);
         sqlfDeclare.unsafeAppend(" ");
         JdbcType jdbcType = ph.p.getType();
         assert null != jdbcType;
@@ -1218,17 +1170,17 @@ public class StatementUtils
         if (jdbcType.isText())
         {
             if ("NTEXT".equalsIgnoreCase(type) || "TEXT".equalsIgnoreCase(type) || ph.getScale()>4000)
-                type = "NVARCHAR(MAX)";
+                sqlfDeclare.unsafeAppend("NVARCHAR(MAX)");
             else
-                type = "NVARCHAR(4000)";
+                sqlfDeclare.unsafeAppend("NVARCHAR(4000)");
         }
-        // Add scale and precision for decimal values specifying scale
-        else if (jdbcType.isDecimal() && ph.getScale() > 0)
+        else
         {
-            type = type + "(" + ph.getPrecision() + "," + ph.getScale() + ")";
+            sqlfDeclare.append(ph.getSqlTypeNameAsSql(_dialect));
+            // Add scale and precision for decimal values specifying scale
+            if (jdbcType.isDecimal() && ph.getScale() > 0)
+                sqlfDeclare.unsafeAppend("(").appendValue(ph.getPrecision()).unsafeAppend(",").appendValue(ph.getScale()).unsafeAppend(")");
         }
-
-        sqlfDeclare.append(type);
         return variable;
     }
 
@@ -1243,9 +1195,9 @@ public class StatementUtils
             f.unsafeAppend("NULL");
             return;
         }
-        if (value instanceof Number)
+        if (value instanceof Number n)
         {
-            f.append(value.toString());
+            f.appendValue(n);
             return;
         }
         if (value instanceof NowTimestamp now)
@@ -1255,16 +1207,16 @@ public class StatementUtils
         }
         if (value instanceof java.sql.Date sqlDate)
         {
-            f.unsafeAppend("{d ").append(_dialect.getStringHandler().quoteStringLiteral(DateUtil.formatIsoDate(sqlDate))).unsafeAppend("}");
+            f.unsafeAppend("{d ").appendStringLiteral(DateUtil.formatIsoDate(sqlDate), _dialect).unsafeAppend("}");
             return;
         }
         else if (value instanceof java.util.Date date)
         {
-            f.unsafeAppend("{ts ").append(_dialect.getStringHandler().quoteStringLiteral(DateUtil.formatIsoDateShortTime(date))).unsafeAppend("}");
+            f.unsafeAppend("{ts ").appendStringLiteral(DateUtil.formatIsoDateShortTime(date), _dialect).unsafeAppend("}");
             return;
         }
         assert value instanceof String;
-        f.append(_dialect.getStringHandler().quoteStringLiteral(String.valueOf(value)));
+        f.appendStringLiteral(String.valueOf(value), _dialect);
     }
 
     @SuppressWarnings("JUnitMalformedDeclaration")
@@ -1406,11 +1358,11 @@ public class StatementUtils
 
             // null value
             var actual = runToLiteral.apply(null);
-            assertEquals(new SQLFragment("NULL"), actual);
+            assertEquals(SQLFragment.unsafe("NULL"), actual);
 
             // Number
             actual = runToLiteral.apply(1234567890);
-            assertEquals(new SQLFragment("1234567890"), actual);
+            assertEquals(SQLFragment.unsafe("1234567890"), actual);
 
             // NowTimestamp
             var now = new NowTimestamp(dateLong);
@@ -1423,7 +1375,8 @@ public class StatementUtils
             var expected = String.format(isPostgres ? "{d '%s'}" : "{d N'%s'}", dateFormat.format(sqlDate));
 
             actual = runToLiteral.apply(sqlDate);
-            assertEquals(new SQLFragment(expected), actual);
+            assertEquals(expected, actual.getRawSQL());
+            assertTrue(actual.getParams().isEmpty());
 
             // util.Date
             var utilDate = new java.util.Date(dateLong);
@@ -1431,7 +1384,8 @@ public class StatementUtils
             expected = String.format(isPostgres ? "{ts '%s'}" : "{ts N'%s'}", dateFormat.format(utilDate));
 
             actual = runToLiteral.apply(utilDate);
-            assertEquals(new SQLFragment(expected), actual);
+            assertEquals(expected, actual.getRawSQL());
+            assertTrue(actual.getParams().isEmpty());
         }
 
         @Test

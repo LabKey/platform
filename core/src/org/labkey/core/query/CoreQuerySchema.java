@@ -106,7 +106,7 @@ public class CoreQuerySchema extends UserSchema
     public static final String SCHEMA_DESCR = "Contains data about the system users and groups.";
     public static final String VIEW_CATEGORY_TABLE_NAME = "ViewCategory";
     public static final String SHORT_URL_TABLE_NAME = "ShortURL";
-    public static final String DOCUMENTS_TABLE_NAME = "Documents";
+    public static final String ATTACHMENTS_TABLE_NAME = "Attachments";
     public static final String REPORTS_TABLE_NAME = "Reports";
 
     public CoreQuerySchema(User user, Container c)
@@ -144,7 +144,7 @@ public class CoreQuerySchema extends UserSchema
             VIEW_CATEGORY_TABLE_NAME, MISSING_VALUE_INDICATOR_TABLE_NAME);
 
         if (getUser().isTroubleshooter())
-            names.add(DOCUMENTS_TABLE_NAME);
+            names.add(ATTACHMENTS_TABLE_NAME);
 
         if (getContainer().hasPermission(getUser(), AdminPermission.class))
             names.add(REPORTS_TABLE_NAME);
@@ -207,8 +207,8 @@ public class CoreQuerySchema extends UserSchema
             return getMVIndicatorTable(cf);
         if (SHORT_URL_TABLE_NAME.equalsIgnoreCase(name) && ShortUrlTableInfo.canDisplayTable(getUser(), getContainer()))
             return new ShortUrlTableInfo(this);
-        if (DOCUMENTS_TABLE_NAME.equalsIgnoreCase(name) && getUser().isTroubleshooter())
-            return new DocumentsTable(this, cf);
+        if (ATTACHMENTS_TABLE_NAME.equalsIgnoreCase(name) && getUser().isTroubleshooter())
+            return new AttachmentsTable(this, cf);
         if (REPORTS_TABLE_NAME.equalsIgnoreCase(name) && getContainer().hasPermission(getUser(), AdminPermission.class))
             return new ReportsTable(this, cf);
 
@@ -278,10 +278,10 @@ public class CoreQuerySchema extends UserSchema
         groups.setDefaultVisibleColumns(defCols);
 
         //filter for just groups
-        groups.addCondition(new SQLFragment("Type IN ('g','r')"));
+        groups.addCondition(SQLFragment.unsafe("Type IN ('g','r')"));
         
         //filter out inactive
-        groups.addCondition(new SQLFragment("Active = ?", true));
+        groups.addCondition(SQLFragment.unsafe("Active = ?", true));
 
         // always include root plus current container's project
         groups.addCondition(getRootPlusProjectCondition());
@@ -383,10 +383,10 @@ public class CoreQuerySchema extends UserSchema
         principals.getMutableColumnOrThrow("Container").setFk(new ContainerForeignKey(this));
 
         //filter out inactive
-        principals.addCondition(new SQLFragment("Active=?", true));
+        principals.addCondition(SQLFragment.unsafe("Active=?", true));
 
         //filter for container is null or container = current-container
-        principals.addCondition(new SQLFragment("Container IS NULL or Container=?", getContainer().getProject()));
+        principals.addCondition(SQLFragment.unsafe("Container IS NULL or Container=?", getContainer().getProject()));
 
         //only admins may see the principals
         if (!getContainer().hasPermission(getUser(), AdminPermission.class))
@@ -437,7 +437,7 @@ public class CoreQuerySchema extends UserSchema
         {
             CoreSchema coreSchema = CoreSchema.getInstance();
 
-            SQLFragment groupIdSql = new SQLFragment("GroupId IN (SELECT UserId FROM " + coreSchema.getTableInfoPrincipals() + " WHERE ");
+            SQLFragment groupIdSql = SQLFragment.unsafe("GroupId IN (SELECT UserId FROM ").append(coreSchema.getTableInfoPrincipals()).unsafeAppend(" WHERE ");
             groupIdSql.append(getRootPlusProjectCondition());
             groupIdSql.unsafeAppend(")");
 
@@ -456,7 +456,7 @@ public class CoreQuerySchema extends UserSchema
 
     private SQLFragment getRootPlusProjectCondition()
     {
-        SQLFragment sql = new SQLFragment("Container IS NULL");
+        SQLFragment sql = SQLFragment.unsafe("Container IS NULL");
         Container project = getContainer().getProject();
 
         // Include this condition outside the root
@@ -697,7 +697,7 @@ public class CoreQuerySchema extends UserSchema
     {
         TableInfo dataStatesTable = getDataStatesTable(cf);
         FilteredTable<?> table = new FilteredTable<>(dataStatesTable, this);
-        SQLFragment sql = new SQLFragment("(stateType IS NULL)");
+        SQLFragment sql = SQLFragment.unsafe("(stateType IS NULL)");
         table.setName(QCSTATE_TABLE_NAME);
 
         table.addCondition(sql);
@@ -710,7 +710,7 @@ public class CoreQuerySchema extends UserSchema
 
     protected void addNullSetFilter(FilteredTable<?> table)
     {
-        table.addCondition(new SQLFragment("1=2"), FieldKey.fromParts("UserId"));
+        table.addCondition(SQLFragment.unsafe("1=2"), FieldKey.fromParts("UserId"));
     }
 
     public boolean getMustCheckPermissions()

@@ -184,11 +184,13 @@ public abstract class ContainerFilter
         {
             // NOTE: we really should know the tableAlias here, but we don't, so caller has to guarantee that the columninfo is unambiguous
             SQLFragment value = columnInfo.getValueSql(ExprColumn.STR_TABLE_ALIAS);
-            sql = new SQLFragment(value.getSQL().replace(ExprColumn.STR_TABLE_ALIAS+".", ""), value.getParams());
+            sql = new SQLFragment();
+            sql.setSqlUnsafe(value.getSQL().replace(ExprColumn.STR_TABLE_ALIAS+".", ""));
+            sql.addAll(value.getParams());
         }
         else
         {
-            sql = new SQLFragment(containerColumnFieldKey.toString());
+            sql = new SQLFragment().append(containerColumnFieldKey);
         }
         return getSQLFragment(schema, sql);
     }
@@ -231,7 +233,7 @@ public abstract class ContainerFilter
         {
             if (allowNulls)
             {
-                return new SQLFragment("1 = 1");
+                return SQLFragment.unsafe("1 = 1");
             }
             else
             {
@@ -243,7 +245,7 @@ public abstract class ContainerFilter
 
         if (ids.isEmpty())
         {
-            return new SQLFragment("1 = 0");
+            return SQLFragment.unsafe("1 = 0");
         }
 
         // Issue 39891: Biologics: slow page loads for sample/assay and assay/results
@@ -263,7 +265,7 @@ public abstract class ContainerFilter
         {
             if (containers.isEmpty())
             {
-                return new SQLFragment("1 = 0");
+                return SQLFragment.unsafe("1 = 0");
             }
             else
             {
@@ -273,11 +275,11 @@ public abstract class ContainerFilter
         }
 
         SQLFragment list = new SQLFragment();
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ", ");
         boolean verbose = AppProps.getInstance().isDevMode() && ids.size() <= 3;
         for (GUID containerId : ids)
         {
-            list.append(comma);
+            list.append(comma.next());
             list.unsafeAppend("(");
             if (verbose)
             {
@@ -292,7 +294,6 @@ public abstract class ContainerFilter
                 list.appendValue(containerId);
             }
             list.unsafeAppend(")");
-            comma = ", ";
         }
 
         SQLFragment select = new SQLFragment();
@@ -303,7 +304,7 @@ public abstract class ContainerFilter
             select.append(CoreSchema.getInstance().getTableInfoContainers(), "c");
             // Need to add cast to make Postgres happy
             select.unsafeAppend(" INNER JOIN (SELECT CAST(Id AS ");
-            select.append(schema.getSqlDialect().getGuidType());
+            select.append(schema.getSqlDialect().getGuidTypeAsSql());
             select.unsafeAppend(") AS Id FROM (VALUES ");
             select.append(list);
             select.unsafeAppend(") as _containerids_ (Id) ");
@@ -330,7 +331,7 @@ public abstract class ContainerFilter
             SQLFragment result = new SQLFragment(containerColumnSQL);
             String shortName = null != this.getType() ? this.getType().name() : this.getClass().getSimpleName();
             String cteKey = this.getClass().getName()+":"+ container.getId();
-            String token = result.addCommonTableExpression(schema.getSqlDialect(), cteKey, "cte" + shortName + System.identityHashCode(this), select);
+            SQLFragment token = result.addCommonTableExpressionRef(schema.getSqlDialect(), cteKey, "cte" + shortName + System.identityHashCode(this), select);
             result.unsafeAppend(" IN (SELECT EntityId");
             result.unsafeAppend(" FROM ").append(token);
             result.unsafeAppend(")");
@@ -544,7 +545,7 @@ public abstract class ContainerFilter
 
         public final SQLFragment getSQLFragment(DbSchema schema, FieldKey containerColumnFieldKey, Class<? extends Permission> permission, @NotNull Set<Role> contextualRoles)
         {
-            return getSQLFragment(schema, new SQLFragment(containerColumnFieldKey.toString()), permission, contextualRoles, true);
+            return getSQLFragment(schema, new SQLFragment().append(containerColumnFieldKey), permission, contextualRoles, true);
         }
 
         public SQLFragment getSQLFragment(DbSchema schema, SQLFragment containerColumnSQL, Class<? extends Permission> permission, @NotNull Set<Role> contextualRoles, boolean allowNulls)
@@ -755,7 +756,7 @@ public abstract class ContainerFilter
         public SQLFragment getSQLFragment(DbSchema schema, SQLFragment containerColumnSQL, Class<? extends Permission> permission, @NotNull Set<Role> contextualRoles, boolean allowNulls)
         {
             if (_user.hasRootAdminPermission() && _container.isRoot())
-                return new SQLFragment("1 = 1");
+                return SQLFragment.unsafe("1 = 1");
             return super.getSQLFragment(schema, containerColumnSQL, permission, contextualRoles, allowNulls);
         }
 
@@ -1263,19 +1264,19 @@ public abstract class ContainerFilter
         @Override
         public SQLFragment getSQLFragment(DbSchema schema, FieldKey containerColumnFieldKey, Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
-            return new SQLFragment("1=1");
+            return SQLFragment.unsafe("1=1");
         }
 
         @Override
         public SQLFragment getSQLFragment(DbSchema schema, SQLFragment containerColumnSQL)
         {
-            return new SQLFragment("1=1");
+            return SQLFragment.unsafe("1=1");
         }
 
         @Override
         public SQLFragment getSQLFragment(DbSchema schema, SQLFragment containerColumnSQL, boolean allowNulls)
         {
-            return new SQLFragment("1=1");
+            return SQLFragment.unsafe("1=1");
         }
 
         @Override
@@ -1326,7 +1327,7 @@ public abstract class ContainerFilter
         }
 
         @Override
-        public String getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
+        public LabKeySQLFragment getLabKeySQLWhereClause(Map<FieldKey, ? extends ColumnInfo> columnMap)
         {
             throw new UnsupportedOperationException();
         }

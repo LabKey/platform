@@ -21,9 +21,6 @@ import jakarta.servlet.http.HttpSession;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jmock.Expectations;
-import org.jmock.Mockery;
-import org.jmock.lib.legacy.ClassImposteriser;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -112,6 +109,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.labkey.api.data.CompareType.STARTS_WITH;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class TsvAssayProvider extends AbstractTsvAssayProvider
 {
@@ -731,7 +731,7 @@ public class TsvAssayProvider extends AbstractTsvAssayProvider
 
         if (!toRemove.isEmpty())
         {
-            var sql = new SQLFragment("DELETE FROM ").append(table)
+            var sql = SQLFragment.unsafe("DELETE FROM ").append(table)
                     .unsafeAppend(" WHERE RowId ").appendInClause(toRemove, table.getSqlDialect());
             new SqlExecutor(table.getSchema()).execute(sql);
         }
@@ -742,7 +742,7 @@ public class TsvAssayProvider extends AbstractTsvAssayProvider
             for (var criterion : toAdd)
                 criteriaToInsert.add(Arrays.asList(criterion.propertyId(), criterion.referencePropertyId(), criterion.domainId(), criterion.operation(), criterion.value()));
 
-            String sql = "INSERT INTO " + table + " (propertyId, referencePropertyId, domainId, operation, value) VALUES (?, ?, ?, ?, ?)";
+            SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(table).unsafeAppend(" (propertyId, referencePropertyId, domainId, operation, value) VALUES (?, ?, ?, ?, ?)");
 
             try
             {
@@ -762,39 +762,31 @@ public class TsvAssayProvider extends AbstractTsvAssayProvider
 
     public static class TestCase extends Assert
     {
-        private Mockery _context;
-
         private final Container _container = ContainerManager.createMockContainer();
-        private HttpServletRequest _request;
         private HttpSession _session;
         private ExpProtocol _protocol;
-        private ExpRun _run;
-        private ExpData _data;
         private AssayRunUploadForm<?> _uploadContext;
 
         @Before
         public void setUp()
         {
-            _context = new Mockery();
-            _context.setImposteriser(ClassImposteriser.INSTANCE);
-            _request = _context.mock(HttpServletRequest.class);
-            _session = _context.mock(HttpSession.class);
-            _protocol = _context.mock(ExpProtocol.class);
-            _run = _context.mock(ExpRun.class);
-            _data = _context.mock(ExpData.class);
-            _uploadContext = _context.mock(AssayRunUploadForm.class);
+            HttpServletRequest request = mock(HttpServletRequest.class);
+            _session = mock(HttpSession.class);
+            when(request.getSession(true)).thenReturn(_session);
+            _protocol = mock(ExpProtocol.class);
+            _uploadContext = mock(AssayRunUploadForm.class);
+            when(_uploadContext.getRequest()).thenReturn(request);
+            when(_uploadContext.getContainer()).thenReturn(_container);
+            when(_uploadContext.getProtocol()).thenReturn(_protocol);
+        }
 
-            _context.checking(new Expectations(){{
-                allowing(_uploadContext).getRequest();
-                will(returnValue(_request));
-                allowing(_uploadContext).getContainer();
-                will(returnValue(_container));
-                allowing(_uploadContext).getProtocol();
-                will(returnValue(_protocol));
-                allowing(_protocol);
-                allowing(_request).getSession(true);
-                will(returnValue(_session));
-            }});
+        private void mockReRun(File inputFile)
+        {
+            ExpData data = mock(ExpData.class);
+            when(data.getFile()).thenReturn(inputFile);
+            ExpRun run = mock(ExpRun.class);
+            doReturn(Collections.singletonList(data)).when(run).getInputDatas(ExpDataRunInput.DEFAULT_ROLE, ExpProtocol.ApplicationType.ExperimentRunOutput);
+            when(_uploadContext.getReRun()).thenReturn(run);
         }
 
         @Test
@@ -802,16 +794,8 @@ public class TsvAssayProvider extends AbstractTsvAssayProvider
         {
             // Pretend that the user is rerunning an existing run, and should be offered the option of uploading new
             // data or reusing the existing file
-            _context.checking(new Expectations(){{
-                allowing(_session).getAttribute(PipelineDataCollector.class.getName());
-                will(returnValue(new HashMap<>()));
-                allowing(_uploadContext).getReRun();
-                will(returnValue(_run));
-                allowing(_run).getInputDatas(ExpDataRunInput.DEFAULT_ROLE, ExpProtocol.ApplicationType.ExperimentRunOutput);
-                will(returnValue(Collections.singletonList(_data)));
-                allowing(_data).getFile();
-                will(returnValue(PipelineService.get().getPipelineRootSetting(_uploadContext.getContainer()).resolvePath("mockFile")));
-            }});
+            when(_session.getAttribute(PipelineDataCollector.class.getName())).thenReturn(new HashMap<>());
+            mockReRun(PipelineService.get().getPipelineRootSetting(_container).resolvePath("mockFile"));
 
             TsvAssayProvider provider = new TsvAssayProvider();
             List<AssayDataCollector> dataCollectors = provider.getDataCollectors(null, _uploadContext);
@@ -825,17 +809,9 @@ public class TsvAssayProvider extends AbstractTsvAssayProvider
         {
             // Pretend that the user is rerunning an existing run, and should be offered the option of uploading new
             // data or reusing the existing file
-            _context.checking(new Expectations(){{
-                allowing(_session).getAttribute(PipelineDataCollector.class.getName());
-                will(returnValue(new HashMap<>()));
-                allowing(_uploadContext).getReRun();
-                will(returnValue(_run));
-                allowing(_run).getInputDatas(ExpDataRunInput.DEFAULT_ROLE, ExpProtocol.ApplicationType.ExperimentRunOutput);
-                will(returnValue(Collections.singletonList(_data)));
-                allowing(_data).getFile();
-                // Use a file that's not under the pipeline root for the folder
-                will(returnValue(new File("mockParent/mockFile")));
-            }});
+            when(_session.getAttribute(PipelineDataCollector.class.getName())).thenReturn(new HashMap<>());
+            // Use a file that's not under the pipeline root for the folder
+            mockReRun(new File("mockParent/mockFile"));
 
             TsvAssayProvider provider = new TsvAssayProvider();
             List<AssayDataCollector> dataCollectors = provider.getDataCollectors(null, _uploadContext);
@@ -849,12 +825,7 @@ public class TsvAssayProvider extends AbstractTsvAssayProvider
         public void testDataCollectorList()
         {
             // Simulate a regular upload wizard
-            _context.checking(new Expectations(){{
-                allowing(_session).getAttribute(PipelineDataCollector.class.getName());
-                will(returnValue(new HashMap<>()));
-                allowing(_uploadContext).getReRun();
-                will(returnValue(null));
-            }});
+            when(_session.getAttribute(PipelineDataCollector.class.getName())).thenReturn(new HashMap<>());
 
             TsvAssayProvider provider = new TsvAssayProvider();
             List<AssayDataCollector> dataCollectors = provider.getDataCollectors(null, _uploadContext);
@@ -867,15 +838,9 @@ public class TsvAssayProvider extends AbstractTsvAssayProvider
         public void testPipelineDataCollectorList()
         {
             // Pretend the user selected a file from the pipeline directory and shouldn't be given other upload options
-            _context.checking(new Expectations()
-            {{
-                allowing(_session).getAttribute(PipelineDataCollector.class.getName());
-                Map<Pair<Container, Long>, Collection<?>> map = new HashMap<>();
-                map.put(new Pair<>(_container, _protocol.getRowId()), Collections.singletonList(Collections.singletonMap(AssayDataCollector.PRIMARY_FILE, new File("mockFile"))));
-                will(returnValue(map));
-                allowing(_uploadContext).getReRun();
-                will(returnValue(null));
-            }});
+            Map<Pair<Container, Long>, Collection<?>> map = new HashMap<>();
+            map.put(new Pair<>(_container, _protocol.getRowId()), Collections.singletonList(Collections.singletonMap(AssayDataCollector.PRIMARY_FILE, new File("mockFile"))));
+            when(_session.getAttribute(PipelineDataCollector.class.getName())).thenReturn(map);
 
             TsvAssayProvider provider = new TsvAssayProvider();
             List<AssayDataCollector> dataCollectors = provider.getDataCollectors(null, _uploadContext);
@@ -887,12 +852,7 @@ public class TsvAssayProvider extends AbstractTsvAssayProvider
         public void testReshowDataCollectorList()
         {
             // Simulate an error reshow, where the user should be able to reuse the existing file or upload a replacement
-            _context.checking(new Expectations(){{
-                allowing(_session).getAttribute(PipelineDataCollector.class.getName());
-                will(returnValue(new HashMap<>()));
-                allowing(_uploadContext).getReRun();
-                will(returnValue(null));
-            }});
+            when(_session.getAttribute(PipelineDataCollector.class.getName())).thenReturn(new HashMap<>());
 
             TsvAssayProvider provider = new TsvAssayProvider();
             List<AssayDataCollector> dataCollectors = provider.getDataCollectors(Collections.singletonMap(AssayDataCollector.PRIMARY_FILE, org.labkey.vfs.FileSystemLike.wrapFile(new File("/mockFile"))), _uploadContext);

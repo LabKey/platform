@@ -163,7 +163,7 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
 
             // CONSIDER: Should we also look at the batch and run properties for the targetStudy?
             targetStudy = json.optString("targetStudy", null);
-            reRunId = json.has("reRunId") ? json.optLong("reRunId") : null;
+            reRunId = json.isNull("reRunId") ? null : parseReRunId(json.get("reRunId"));
             if (json.has("reImportOption"))
                 reImportOption = json.getEnum(AssayRunUploadContext.ReImportOption.class, "reImportOption");
             runFilePath = json.optString("runFilePath", null);
@@ -187,7 +187,7 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
             runProperties = new CaseInsensitiveHashMap<>(form.getProperties());
             batchProperties = new CaseInsensitiveHashMap<>(form.getBatchProperties());
             targetStudy = form.getTargetStudy();
-            reRunId = form.getReRunId();
+            reRunId = form.getReRunId() == null ? null : parseReRunId(form.getReRunId());
             reImportOption = form.getReImportOption();
             runFilePath = form.getRunFilePath();
             moduleName = form.getModule();
@@ -283,6 +283,9 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
                 .setJobNotificationProvider(jobNotificationProvider)
                 .setAllowCrossRunFileInputs(allowCrossRunFileInputs)
                 .setAllowLookupByAlternateKey(allowLookupByAlternateKey);
+
+        DefaultAssayRunCreator.resolveBatch(getContainer(), getUser(), protocol, batchId);
+        DefaultAssayRunCreator.resolveReplacedRun(getContainer(), getUser(), protocol, provider, reRunId);
 
         boolean importInBackground = DefaultAssayRunCreator.isBackgroundImport(provider, protocol, forceAsync);
 
@@ -429,6 +432,25 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
         var fileProperties = fileWriter.writePostedFiles(getContainer(), filePropertyMap, auditComment);
         for (var entry : fileProperties.entrySet())
             properties.put(entry.getKey(), entry.getValue().toNioPathForRead().toString());
+    }
+
+    /** 0 means a normal import; any other value must be a positive run id. */
+    private static @Nullable Long parseReRunId(Object value)
+    {
+        long id;
+        try
+        {
+            id = Long.parseLong(String.valueOf(value).trim());
+        }
+        catch (NumberFormatException e)
+        {
+            throw new ApiUsageException("Invalid reRunId: " + value);
+        }
+        if (id == 0)
+            return null;
+        if (id < 0)
+            throw new ApiUsageException("Invalid reRunId: " + value);
+        return id;
     }
 
     private CaseInsensitiveHashMap<MultipartFile> bindFilePropertyValues(

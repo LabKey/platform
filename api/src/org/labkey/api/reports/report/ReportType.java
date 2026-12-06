@@ -41,11 +41,11 @@ public class ReportType implements AttachmentParentType
     }
 
     @Override
-    public @NotNull SQLFragment getSelectEntityIdAndDescriptionSql()
+    public @NotNull SQLFragment getSelectEntityIdContainerAndDescriptionSql()
     {
         TableInfo table = CoreSchema.getInstance().getTableInfoReport();
-        return new SQLFragment("SELECT EntityId, ")
-            .append(table.getSqlDialect().concatenate("ReportKey", "':'", "CAST(RowId AS VARCHAR)"))
+        return SQLFragment.unsafe("SELECT EntityId, ContainerId AS Container, ")
+            .append(table.getSqlDialect().concatenate(SQLFragment.unsafe("ReportKey"), SQLFragment.unsafe("':'"), SQLFragment.unsafe("CAST(RowId AS VARCHAR)")))
             .unsafeAppend(" AS Description FROM ")
             .append(table, "reports");
     }

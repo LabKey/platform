@@ -48,6 +48,7 @@ import org.labkey.api.data.NameGenerator;
 import org.labkey.api.data.NameGeneratorState;
 import org.labkey.api.data.RemapCache;
 import org.labkey.api.data.RuntimeSQLException;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
@@ -96,6 +97,7 @@ import org.labkey.api.query.InvalidKeyException;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.query.QueryUpdateServiceException;
+import org.labkey.api.query.RuntimeValidationException;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.reader.ColumnDescriptor;
@@ -461,7 +463,7 @@ public class SampleTypeUpdateServiceDI extends DefaultQueryUpdateService
         // Issue 46639: "SampleId" column header not recognized when loading samples from pipeline trigger
         try
         {
-            if (rows instanceof DataLoader dataLoader) // junit test uses ListofMapsDataIterator
+            if (rows instanceof DataLoader dataLoader) // Non-file sources (in-memory rows, query results) skip this header handling
             {
                 if (!context.isCrossTypeImport() && dataLoader.getColumnInfoMap().isEmpty())
                     dataLoader.setKnownColumns(getQueryTable().getColumns());
@@ -526,7 +528,7 @@ public class SampleTypeUpdateServiceDI extends DefaultQueryUpdateService
         }
 
         DbScope scope = getSchema().getDbSchema().getScope();
-        List<Map<String, Object>> results = scope.executeWithRetry(transaction ->
+        List<Map<String, Object>> results = scope.executeWithRetry(_ ->
                 super._insertRowsUsingDIB(user, container, rows, getDataIteratorContext(errors, insertOption, configParameters), extraScriptContext));
 
         if (results != null && !results.isEmpty() && !errors.hasErrors())
@@ -790,6 +792,9 @@ public class SampleTypeUpdateServiceDI extends DefaultQueryUpdateService
     {
         List<Long> id = new LinkedList<>();
         Long rowId = getMaterialRowId(oldRowMap);
+        String crossFolderError = crossFolderError(container, oldRowMap);
+        if (crossFolderError != null)
+            throw new RuntimeValidationException(crossFolderError);
         id.add(rowId);
         ExperimentServiceImpl.get().deleteMaterialByRowIds(user, container, id, true, _sampleType, false, false);
         return oldRowMap;
@@ -809,17 +814,28 @@ public class SampleTypeUpdateServiceDI extends DefaultQueryUpdateService
         else
         {
             List<Long> ids = new LinkedList<>();
+            BatchValidationException errors = new BatchValidationException();
 
             // Issue 40621
             // adding input fields is expensive, skip input fields for delete since deleted samples are not surfaced on Timeline UI
-            for (Map<String, Object> map : getMaterialMaps(keys))
+            List<Map<String, Object>> materialMaps = getMaterialMaps(keys);
+            for (int i = 0; i < materialMaps.size(); i++)
             {
+                Map<String, Object> map = materialMaps.get(i);
                 if (map == null)
                     throw new QueryUpdateServiceException("No Sample Type Material found for RowID or LSID");
 
                 Long rowId = getMaterialRowId(map);
                 if (rowId == null)
                     throw new QueryUpdateServiceException("RowID is required to delete a Sample Type Material");
+
+                String crossFolderError = crossFolderError(container, map);
+                if (crossFolderError != null)
+                {
+                    ValidationException vex = new ValidationException(crossFolderError);
+                    errors.addRowError(vex.fillIn(getQueryTable().getPublicSchemaName(), getQueryTable().getName(), keys.get(i), i));
+                    continue;
+                }
 
                 Long sampleStateId = MapUtils.getLong(map, SampleState.name());
                 if (!SampleStatusService.get().isOperationPermitted(getContainer(), sampleStateId, SampleTypeService.SampleOperations.Delete))
@@ -831,6 +847,9 @@ public class SampleTypeUpdateServiceDI extends DefaultQueryUpdateService
                 ids.add(rowId);
                 result.add(map);
             }
+            if (errors.hasErrors())
+                throw errors;
+
             // TODO check if this handle attachments???
             ExperimentServiceImpl.get().deleteMaterialByRowIds(user, container, ids, true, _sampleType, false, false);
         }
@@ -871,6 +890,27 @@ public class SampleTypeUpdateServiceDI extends DefaultQueryUpdateService
     private @Nullable Long getMaterialRowId(Map<String, Object> row)
     {
         return MapUtils.getLong(row, RowId.name());
+    }
+
+    /**
+     * GH Issue 1809: rows resolve across containers, so the row's own folder must be checked before deleting it.
+     * Returns the error, or null when the row may be deleted from this folder. A folder that cannot be resolved is an
+     * error rather than a pass: this is the check the delete relies on.
+     */
+    private @Nullable String crossFolderError(Container container, Map<String, Object> row)
+    {
+        Object folder = row.get(Folder.name());
+        Container rowContainer = switch (folder)
+        {
+            case null -> null;
+            case Container c -> c;
+            default -> ContainerManager.getForId(folder.toString());
+        };
+        if (rowContainer == null)
+            return "Unable to determine the folder of the sample being deleted.";
+        if (!container.allowRowMutationForContainer(rowContainer))
+            return "Samples being deleted are from a different folder: " + rowContainer.getPath() + ".";
+        return null;
     }
 
     private @Nullable Filter getMaterialFilter(Map<String, Object> keys, boolean useSampleType)
@@ -1349,7 +1389,7 @@ public class SampleTypeUpdateServiceDI extends DefaultQueryUpdateService
 
     static @Nullable Timestamp captureChangedSince()
     {
-        return new SqlSelector(DbScope.getLabKeyScope(), "SELECT CURRENT_TIMESTAMP").getObject(Timestamp.class);
+        return new SqlSelector(DbScope.getLabKeyScope(), SQLFragment.unsafe("SELECT CURRENT_TIMESTAMP")).getObject(Timestamp.class);
     }
 
     void audit(QueryService.AuditAction auditAction)

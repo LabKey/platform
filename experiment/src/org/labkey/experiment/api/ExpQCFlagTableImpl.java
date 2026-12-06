@@ -22,6 +22,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.Test;
 import org.labkey.api.assay.AssayFlagHandler;
 import org.labkey.api.assay.AssayProvider;
 import org.labkey.api.audit.AuditLogService;
@@ -31,17 +32,27 @@ import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerFilter;
 import org.labkey.api.data.MutableColumnInfo;
 import org.labkey.api.data.SQLFragment;
+import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.data.TableSelector;
+import org.labkey.api.dataiterator.DataIteratorBuilder;
+import org.labkey.api.dataiterator.DataIteratorContext;
 import org.labkey.api.exp.api.ExpProtocol;
 import org.labkey.api.exp.api.ExpRun;
 import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.exp.query.ExpQCFlagTable;
+import org.labkey.api.exp.query.ExpSchema;
+import org.labkey.api.pipeline.PipeRoot;
+import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.qc.DataState;
 import org.labkey.api.qc.DataStateManager;
+import org.labkey.api.query.BatchValidationException;
 import org.labkey.api.query.DefaultQueryUpdateService;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.InvalidKeyException;
 import org.labkey.api.query.LookupForeignKey;
+import org.labkey.api.query.QueryService;
 import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.query.QueryUpdateServiceException;
 import org.labkey.api.query.RowIdForeignKey;
@@ -50,11 +61,24 @@ import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserPrincipal;
+import org.labkey.api.security.permissions.AbstractContainerScopingTest;
+import org.labkey.api.security.permissions.DeletePermission;
+import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.Permission;
+import org.labkey.api.security.permissions.UpdatePermission;
+import org.labkey.api.security.roles.EditorRole;
+import org.labkey.api.view.NotFoundException;
+import org.labkey.api.view.UnauthorizedException;
+import org.labkey.api.view.ViewBackgroundInfo;
 import org.labkey.experiment.ExperimentAuditProvider;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+
+import static java.util.Collections.emptyMap;
 
 public class ExpQCFlagTableImpl extends ExpTableImpl<ExpQCFlagTable.Column> implements ExpQCFlagTable
 {
@@ -173,7 +197,7 @@ public class ExpQCFlagTableImpl extends ExpTableImpl<ExpQCFlagTable.Column> impl
             handler.fixupQCFlagTable(this, _provider, _assayProtocol);
         }
 
-        SQLFragment protocolSQL = new SQLFragment("RunId IN (SELECT er.RowId FROM ");
+        SQLFragment protocolSQL = SQLFragment.unsafe("RunId IN (SELECT er.RowId FROM ");
         protocolSQL.append(ExperimentService.get().getTinfoExperimentRun(), "er");
         protocolSQL.unsafeAppend(" WHERE ProtocolLSID = ?)");
         protocolSQL.add(_assayProtocol.getLSID());
@@ -185,10 +209,10 @@ public class ExpQCFlagTableImpl extends ExpTableImpl<ExpQCFlagTable.Column> impl
     {
         FieldKey containerFieldKey = FieldKey.fromParts("Container");
         clearConditions(containerFieldKey);
-        SQLFragment sql = new SQLFragment("RunId IN (SELECT er.RowId FROM ");
+        SQLFragment sql = SQLFragment.unsafe("RunId IN (SELECT er.RowId FROM ");
         sql.append(ExperimentService.get().getTinfoExperimentRun(), "er");
         sql.unsafeAppend(" WHERE ");
-        sql.append(filter.getSQLFragment(getSchema(), new SQLFragment("er.Container")));
+        sql.append(filter.getSQLFragment(getSchema(), SQLFragment.unsafe("er.Container")));
         sql.unsafeAppend(")");
 
         addCondition(sql, containerFieldKey);
@@ -220,6 +244,7 @@ public class ExpQCFlagTableImpl extends ExpTableImpl<ExpQCFlagTable.Column> impl
         @Override
         protected Map<String, Object> _insert(User user, Container c, Map<String, Object> row) throws SQLException, ValidationException
         {
+            checkRunPermission(user, row, InsertPermission.class);
             Map<String, Object> newRow = super._insert(user, c, row);
             addAuditEvent(user, INSERT, row);
             return newRow;
@@ -228,6 +253,9 @@ public class ExpQCFlagTableImpl extends ExpTableImpl<ExpQCFlagTable.Column> impl
         @Override
         protected Map<String, Object> _update(User user, Container c, Map<String, Object> row, Map<String, Object> oldRow, Object[] keys) throws SQLException, ValidationException
         {
+            checkRunPermission(user, oldRow, UpdatePermission.class);
+            if (getRunId(row) != null)
+                checkRunPermission(user, row, UpdatePermission.class);
             Map<String, Object> newRow = super._update(user, c, row, oldRow, keys);
             addAuditEvent(user, UPDATE, row);
             return newRow;
@@ -236,9 +264,43 @@ public class ExpQCFlagTableImpl extends ExpTableImpl<ExpQCFlagTable.Column> impl
         @Override
         protected Map<String, Object> deleteRow(User user, Container container, Map<String, Object> oldRowMap) throws QueryUpdateServiceException, SQLException, InvalidKeyException
         {
+            if (oldRowMap == null)
+                return null;
+            checkRunPermission(user, oldRowMap, DeletePermission.class);
             Map<String, Object> newRow = super.deleteRow(user, container, oldRowMap);
             addAuditEvent(user, DELETE, oldRowMap);
             return newRow;
+        }
+
+        // GH Issue 1808
+        @Override
+        public int loadRows(User user, Container container, DataIteratorBuilder rows, @Nullable ArrayList<Map<String, Object>> outputRows, DataIteratorContext context, @Nullable Map<String, Object> extraScriptContext)
+        {
+            context.getErrors().addRowError(new ValidationException("Bulk loading QC flags is not supported."));
+            return 0;
+        }
+
+        // GH Issue 1808
+        @Override
+        protected int truncateRows(User user, Container container)
+        {
+            throw new UnsupportedOperationException("Truncation of this table is not supported.");
+        }
+
+        // GH Issue 1808: flag rows are resolved by RowId alone, so verify the flag's run is in this assay design and the user has permission in the run's container
+        private void checkRunPermission(User user, Map<String, Object> row, Class<? extends Permission> perm)
+        {
+            Long runId = getRunId(row);
+            ExpRun run = runId != null ? ExperimentService.get().getExpRun(runId) : null;
+            if (run == null || (_assayProtocol != null && !_assayProtocol.getLSID().equals(run.getProtocol().getLSID())))
+                throw new NotFoundException("Run not found for QC flag: " + runId);
+            if (!run.getContainer().hasPermission(user, perm))
+                throw new UnauthorizedException("You do not have permission to modify QC flags for run: " + runId);
+        }
+
+        private @Nullable Long getRunId(Map<String, Object> row)
+        {
+            return row.containsKey("RunId") ? MapUtils.getLong(row, "RunId") : (row.containsKey("Run") ? MapUtils.getLong(row, "Run") : null);
         }
 
         private void addAuditEvent(@Nullable User user, int action, Map<String, Object> row)
@@ -248,7 +310,7 @@ public class ExpQCFlagTableImpl extends ExpTableImpl<ExpQCFlagTable.Column> impl
             {
                 try
                 {
-                    Long runId = row.containsKey("RunId") ? MapUtils.getLong(row,"RunId") : (row.containsKey("Run") ? MapUtils.getLong(row,"Run") : null);
+                    Long runId = getRunId(row);
                     Long qcId = MapUtils.getLong(row,"IntKey1");
                     String comment = (String)row.get("Comment");
 
@@ -288,6 +350,92 @@ public class ExpQCFlagTableImpl extends ExpTableImpl<ExpQCFlagTable.Column> impl
                     LOG.warn("Unable to log audit event for QC flag changes: {}", e.getMessage());
                 }
             }
+        }
+    }
+
+    public static class TestCase extends AbstractContainerScopingTest
+    {
+        // GH Issue 1808
+        @Test
+        public void testQCFlagWritesScopedToRunContainer() throws Exception
+        {
+            User admin = getAdmin();
+            // restricted so the editor's role is saved on folder A's own policy instead of the shared parent's
+            Container folderA = createRestrictedContainer("A");
+            Container folderB = createRestrictedContainer("B");
+            User editorA = createUserInRole(folderA, EditorRole.class);
+
+            ExpProtocol protocolA = createProtocol(folderA, "QCFlagTestA", admin);
+            ExpProtocol protocolB = createProtocol(folderB, "QCFlagTestB", admin);
+            ExpRun runB = createRun(folderB, protocolB, admin);
+            long flagA = insertFlag(createRun(folderA, protocolA, admin), admin);
+            long flagB = insertFlag(runB, admin);
+
+            QueryUpdateService designQus = getUpdateService(editorA, folderA, protocolA);
+            QueryUpdateService expQus = getUpdateService(editorA, folderA, null);
+            List<Map<String, Object>> updateB = List.of(new CaseInsensitiveHashMap<>(Map.of("RowId", flagB, "Comment", "changed")));
+            List<Map<String, Object>> keyB = List.of(new CaseInsensitiveHashMap<>(Map.of("RowId", flagB)));
+            List<Map<String, Object>> insertB = List.of(new CaseInsensitiveHashMap<>(Map.of("Run", runB.getRowId(), "FlagType", "GH1808", "Enabled", true)));
+
+            // B's run isn't in folder A's assay design
+            assertThrows(NotFoundException.class, () -> designQus.updateRows(editorA, folderA, updateB, null, new BatchValidationException(), null, null));
+            assertThrows(NotFoundException.class, () -> designQus.deleteRows(editorA, folderA, keyB, null, null));
+
+            // exp.QCFlags has no design filter, so the editor's lack of permission in folder B is what stops these
+            assertThrows(UnauthorizedException.class, () -> expQus.updateRows(editorA, folderA, updateB, null, new BatchValidationException(), null, null));
+            assertThrows(UnauthorizedException.class, () -> expQus.deleteRows(editorA, folderA, keyB, null, null));
+            assertThrows(UnauthorizedException.class, () -> expQus.insertRows(editorA, folderA, insertB, new BatchValidationException(), null, null));
+            assertEquals("Folder B's QC flag should be unchanged", "original", getComment(flagB));
+            assertEquals("No QC flag should be added to folder B's run", 1, new TableSelector(ExperimentService.get().getTinfoAssayQCFlag(),
+                    new SimpleFilter(FieldKey.fromParts("RunId"), runB.getRowId()), null).getRowCount());
+
+            // positive control: the editor can update a QC flag in their own folder
+            designQus.updateRows(editorA, folderA, List.of(new CaseInsensitiveHashMap<>(Map.of("RowId", flagA, "Comment", "changed"))), null, new BatchValidationException(), null, null);
+            assertEquals("Folder A's QC flag should be updated", "changed", getComment(flagA));
+        }
+
+        private QueryUpdateService getUpdateService(User user, Container c, @Nullable ExpProtocol protocol)
+        {
+            UserSchema schema = QueryService.get().getUserSchema(user, c, ExpSchema.SCHEMA_NAME);
+            if (protocol == null)
+                return schema.getTable(ExpSchema.TableType.QCFlags.name()).getUpdateService();
+
+            ExpQCFlagTableImpl table = ExperimentServiceImpl.get().createQCFlagsTable(ExpSchema.TableType.QCFlags.name(), schema, null);
+            table.populate();
+            table.setAssayProtocol(null, protocol);
+            return table.getUpdateService();
+        }
+
+        private ExpProtocol createProtocol(Container c, String name, User user) throws Exception
+        {
+            ExpProtocol protocol = ExperimentService.get().createExpProtocol(c, ExpProtocol.ApplicationType.ProtocolApplication, name);
+            return ExperimentService.get().insertSimpleProtocol(protocol, user);
+        }
+
+        private ExpRun createRun(Container c, ExpProtocol protocol, User user) throws Exception
+        {
+            ExpRun run = ExperimentService.get().createExperimentRun(c, protocol.getName() + " run");
+            run.setProtocol(protocol);
+            PipeRoot pipeRoot = PipelineService.get().findPipelineRoot(c);
+            assertNotNull(pipeRoot);
+            run.setFilePathRoot(pipeRoot.getRootFileLike());
+            return ExperimentService.get().saveSimpleExperimentRun(run, emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap(), new ViewBackgroundInfo(c, user, null), null, false);
+        }
+
+        private long insertFlag(ExpRun run, User user)
+        {
+            Map<String, Object> row = new HashMap<>();
+            row.put("RunId", run.getRowId());
+            row.put("FlagType", "GH1808");
+            row.put("Enabled", true);
+            row.put("Comment", "original");
+            return ((Number) Table.insert(user, ExperimentService.get().getTinfoAssayQCFlag(), row).get("RowId")).longValue();
+        }
+
+        private @Nullable String getComment(long flagRowId)
+        {
+            return new TableSelector(ExperimentService.get().getTinfoAssayQCFlag().getColumn("Comment"),
+                    new SimpleFilter(FieldKey.fromParts("RowId"), flagRowId), null).getObject(String.class);
         }
     }
 }
