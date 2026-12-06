@@ -21,20 +21,21 @@ import com.google.code.kaptcha.util.Config;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.Date;
 import java.util.Enumeration;
+import java.util.Objects;
 import java.util.Properties;
 
 import jakarta.servlet.Servlet;
 import jakarta.servlet.ServletConfig;
 import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Before;
@@ -61,7 +62,8 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
 
     public static final String SESSION_KEY_VALUE = "KAPTCHA_SESSION_KEY";
 
-    private final String sessionKeyDateValue = "KaptchaDateKey";
+    private static final String SESSION_KEY_QUERY_STRING = "KaptchaQueryStringKey";
+    private static final String SESSION_KEY_IMAGE = "KaptchaImageKey";
 
     /*
      * (non-Javadoc)
@@ -88,10 +90,40 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
         this.kaptchaProducer = config.getProducerImpl();
     }
 
-    /** */
     @Override
     public void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws IOException
+    {
+        setHeaders(resp);
+
+        HttpSession session = req.getSession();
+        String queryString = req.getQueryString();
+        byte[] image = (byte[]) session.getAttribute(SESSION_KEY_IMAGE);
+
+        // Re-fetches of the same URL (browser re-requests, HEAD-then-GET) must not change the answer
+        if (session.getAttribute(SESSION_KEY_VALUE) == null || image == null || !Objects.equals(queryString, session.getAttribute(SESSION_KEY_QUERY_STRING)))
+        {
+            String capText = this.kaptchaProducer.createText();
+            BufferedImage bi = this.kaptchaProducer.createImage(capText);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            ImageIO.write(bi, "jpg", bytes);
+            image = bytes.toByteArray();
+
+            session.setAttribute(SESSION_KEY_VALUE, capText);
+            session.setAttribute(SESSION_KEY_QUERY_STRING, queryString);
+            session.setAttribute(SESSION_KEY_IMAGE, image);
+        }
+
+        resp.getOutputStream().write(image);
+    }
+
+    @Override
+    protected void doHead(HttpServletRequest req, HttpServletResponse resp)
+    {
+        setHeaders(resp);
+    }
+
+    private static void setHeaders(@NotNull HttpServletResponse resp)
     {
         // Set to expire far in the past.
         resp.setDateHeader("Expires", 0);
@@ -104,30 +136,19 @@ public class LabKeyKaptchaServlet extends HttpServlet implements Servlet
 
         // return a jpeg
         resp.setContentType("image/jpeg");
-
-        // create the text for the image
-        String capText = this.kaptchaProducer.createText();
-
-        // store the text in the session
-        req.getSession().setAttribute(this.SESSION_KEY_VALUE, capText);
-
-        // store the date in the session so that it can be compared
-        // against to make sure someone hasn't taken too long to enter
-        // their kaptcha
-        req.getSession().setAttribute(this.sessionKeyDateValue, new Date());
-
-        // create the image with the text
-        BufferedImage bi = this.kaptchaProducer.createImage(capText);
-
-        ServletOutputStream out = resp.getOutputStream();
-
-        // write the data out
-        ImageIO.write(bi, "jpg", out);
     }
 
+    /** Returns the expected captcha text and removes it, so each image can be checked only once. */
     public static @Nullable String consumeExpectedText(@Nullable HttpSession session)
     {
-        return session == null ? null : (String) session.getAttribute(SESSION_KEY_VALUE);
+        if (session == null)
+            return null;
+
+        String text = (String) session.getAttribute(SESSION_KEY_VALUE);
+        session.removeAttribute(SESSION_KEY_VALUE);
+        session.removeAttribute(SESSION_KEY_QUERY_STRING);
+        session.removeAttribute(SESSION_KEY_IMAGE);
+        return text;
     }
 
     public static class TestCase extends Assert
