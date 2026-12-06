@@ -19,6 +19,7 @@ import org.jetbrains.annotations.Nullable;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.dataiterator.ExistingRecordDataIterator;
 import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
@@ -30,6 +31,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 
 /** Test trigger that records which row hook saw each row, e.g. "beforeUpdate 3 old x" */
@@ -83,6 +85,7 @@ public class RecordingTrigger implements Trigger
     public void beforeInsert(TableInfo table, Container c, User user, @Nullable QueryUpdateService.InsertOption insertOption, @Nullable Map<String, Object> newRow, ValidationException errors, Map<String, Object> extraContext)
     {
         assertNotNull(newRow);
+        assertNoExistingRecordColumn(newRow);
         _events.add("beforeInsert " + newRow.get(_idColumn));
         if (_insertManagedColumn != null)
             newRow.put(_insertManagedColumn, COMPUTED);
@@ -94,6 +97,7 @@ public class RecordingTrigger implements Trigger
         assertNotNull(newRow);
         assertNotNull(oldRow);
         Map<String, Object> old = new CaseInsensitiveHashMap<>(oldRow);
+        assertNoExistingRecordColumn(newRow);
         _events.add("beforeUpdate " + newRow.get(_idColumn) + " old " + _oldColumns.stream().map(col -> String.valueOf(old.get(col))).collect(Collectors.joining(" ")));
     }
 
@@ -101,6 +105,7 @@ public class RecordingTrigger implements Trigger
     public void afterInsert(TableInfo table, Container c, User user, @Nullable Map<String, Object> newRow, ValidationException errors, Map<String, Object> extraContext)
     {
         assertNotNull(newRow);
+        assertNoExistingRecordColumn(newRow);
         _events.add("afterInsert " + newRow.get(_idColumn));
     }
 
@@ -109,6 +114,13 @@ public class RecordingTrigger implements Trigger
     {
         assertNotNull(newRow);
         assertNotNull(oldRow);
+        assertNoExistingRecordColumn(newRow);
         _events.add("afterUpdate " + newRow.get(_idColumn));
+    }
+
+    /** A trigger may hand its row to a nested insert, which rejects the internal existing record column */
+    private static void assertNoExistingRecordColumn(Map<String, Object> row)
+    {
+        assertFalse("Trigger row exposes the existing record column", row.containsKey(ExistingRecordDataIterator.EXISTING_RECORD_COLUMN_NAME));
     }
 }

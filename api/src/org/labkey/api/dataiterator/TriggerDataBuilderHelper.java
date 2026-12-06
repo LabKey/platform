@@ -56,6 +56,16 @@ public class TriggerDataBuilderHelper
     final Map<Integer, Map<String, Object>> _routedExistingRecords = new HashMap<>();
     boolean _routeMerge = false;
 
+    /** The row triggers see; the existing record column is internal, and a trigger that passes the row to a nested insert trips its assert */
+    private static Map<String, Object> triggerRow(Map<String, Object> row)
+    {
+        if (!row.containsKey(ExistingRecordDataIterator.EXISTING_RECORD_COLUMN_NAME))
+            return row;
+        Map<String, Object> copy = new CaseInsensitiveHashMap<>(row);
+        copy.remove(ExistingRecordDataIterator.EXISTING_RECORD_COLUMN_NAME);
+        return copy;
+    }
+
     public TriggerDataBuilderHelper(TableInfo target, Container c, User user, Map<String, Object> extraContext, boolean useImportAliases)
     {
         _target = target;
@@ -309,7 +319,7 @@ public class TriggerDataBuilderHelper
             while (getInput().next())
             {
                 int rowNumber = asInteger(getInput().get(0));
-                _currentRow = getInput().getMap();
+                _currentRow = triggerRow(getInput().getMap());
                 Map<String, Object> existingRecord = getExistingRecord();
                 try
                 {
@@ -422,7 +432,7 @@ public class TriggerDataBuilderHelper
                 if (hasNext)
                 {
                     int rowNumber = asInteger(getInput().get(0));
-                    Map<String,Object> newRow = getInput().getMap();
+                    Map<String,Object> newRow = triggerRow(getInput().getMap());
                     Map<String, Object> existingRecord = _routedExistingRecords.remove(rowNumber);
                     if (existingRecord == null)
                         existingRecord = getExistingRecord();
