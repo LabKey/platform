@@ -217,11 +217,11 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
          * @param tolerateFailure true once the table is serving reads, where a missing index costs speed but nothing else,
          *                        so the failure is logged and the remaining indexes are still attempted
          */
-        private void createIndexes(List<String> indexes, boolean tolerateFailure)
+        private void createIndexes(List<SQLFragment> indexes, boolean tolerateFailure)
         {
-            for (String index : indexes)
+            for (SQLFragment index : indexes)
             {
-                String sql = Strings.CS.replace(index, "${NAME}", _tableName);
+                SQLFragment sql = resolveTableName(this, index);
                 try
                 {
                     new SqlExecutor(_mqh._scope).execute(sql);
@@ -230,7 +230,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                 {
                     if (!tolerateFailure)
                         throw x;
-                    LOG.error("Failed to create index on materialized table {}. The table is serving queries without it. DDL: {}", _tableName, sql, x);
+                    LOG.error("Failed to create index on materialized table {}. The table is serving queries without it. DDL: {}", _tableName, sql.getSQL(), x);
                 }
             }
         }
@@ -437,8 +437,8 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     private final boolean _unlogged;
     protected final SQLFragment _uptodateQuery;
     protected final Supplier<String> _supplier;
-    private final List<String> _indexes = new ArrayList<>();
-    private final List<String> _deferredIndexes = new ArrayList<>();
+    private final List<SQLFragment> _indexes = new ArrayList<>();
+    private final List<SQLFragment> _deferredIndexes = new ArrayList<>();
     protected final long _maxTimeToCache;
     private final Map<String, Materialized> _map = Collections.synchronizedMap(new LinkedHashMap<>()
     {
@@ -460,7 +460,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
 
     private boolean _closed = false;
 
-    protected MaterializedQueryHelper(String prefix, DbScope scope, SQLFragment select, @Nullable SQLFragment uptodate, Supplier<String> supplier, @Nullable Collection<String> indexes, @Nullable Collection<String> deferredIndexes, long maxTimeToCache,
+    protected MaterializedQueryHelper(String prefix, DbScope scope, SQLFragment select, @Nullable SQLFragment uptodate, Supplier<String> supplier, @Nullable Collection<SQLFragment> indexes, @Nullable Collection<SQLFragment> deferredIndexes, long maxTimeToCache,
                                     boolean isSelectIntoSql, boolean unlogged, @Nullable TraceLabel traceLabel)
     {
         _prefix = Objects.toString(prefix,"mat");
@@ -826,14 +826,14 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
      */
 
     @Deprecated // use Builder
-    public static MaterializedQueryHelper create(String prefix, DbScope scope, SQLFragment select, @Nullable SQLFragment uptodate, Collection<String> indexes, long maxTimeToCache)
+    public static MaterializedQueryHelper create(String prefix, DbScope scope, SQLFragment select, @Nullable SQLFragment uptodate, Collection<SQLFragment> indexes, long maxTimeToCache)
     {
         return new MaterializedQueryHelper(prefix, scope, select, uptodate, null, indexes, null, maxTimeToCache, false, false, null);
     }
 
 
     @Deprecated // use Builder
-    public static MaterializedQueryHelper create(String prefix, DbScope scope, SQLFragment select, Supplier<String> uptodate, Collection<String> indexes, long maxTimeToCache)
+    public static MaterializedQueryHelper create(String prefix, DbScope scope, SQLFragment select, Supplier<String> uptodate, Collection<SQLFragment> indexes, long maxTimeToCache)
     {
         return new MaterializedQueryHelper(prefix, scope, select, null, uptodate, indexes, null, maxTimeToCache, false, false, null);
     }
@@ -849,8 +849,8 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         protected long _max = CacheManager.UNLIMITED;
         protected SQLFragment _uptodate = null;
         protected Supplier<String> _supplier = null;
-        protected Collection<String> _indexes = new ArrayList<>();
-        protected Collection<String> _deferredIndexes = new ArrayList<>();
+        protected Collection<SQLFragment> _indexes = new ArrayList<>();
+        protected Collection<SQLFragment> _deferredIndexes = new ArrayList<>();
         protected TraceLabel _traceLabel = null;
 
         public Builder(String prefix, DbScope scope, SQLFragment select)
@@ -896,14 +896,14 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         }
 
         /** Index built before the table is published, for anything a reader or the incremental maintenance SQL cannot go without. */
-        public Builder addIndex(String index)
+        public Builder addIndex(SQLFragment index)
         {
             _indexes.add(index);
             return this;
         }
 
         /** Index built after the table is published to readers; a failure is logged and the table serves without it. */
-        public Builder addDeferredIndex(String index)
+        public Builder addDeferredIndex(SQLFragment index)
         {
             _deferredIndexes.add(index);
             return this;

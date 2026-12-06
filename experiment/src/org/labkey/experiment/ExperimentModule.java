@@ -139,6 +139,7 @@ import org.labkey.experiment.api.GraphAlgorithms;
 import org.labkey.experiment.api.ImportAbortResourceTestCase;
 import org.labkey.experiment.api.LineageTest;
 import org.labkey.experiment.api.LogDataType;
+import org.labkey.experiment.api.MaterializedSampleIndexTestCase;
 import org.labkey.experiment.api.Protocol;
 import org.labkey.experiment.api.SampleIndexDocumentTestCase;
 import org.labkey.experiment.api.SampleProvidedAmountAuditTestCase;
@@ -1134,6 +1135,7 @@ public class ExperimentModule extends SpringModule
             DomainPropertyImpl.TestCase.class,
             ExpDataTableImpl.TestCase.class,
             ExpMaterialTableImpl.IncrementalUpdateTestCase.class,
+            MaterializedSampleIndexTestCase.class,
             ExpQCFlagTableImpl.TestCase.class,
             ExperimentServiceImpl.AuditDomainUriTest.class,
             ExperimentServiceImpl.LineageQueryTestCase.class,
