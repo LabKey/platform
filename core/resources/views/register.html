@@ -25,6 +25,8 @@
 </form>
 
 <script type="text/javascript" nonce="<%=scriptNonce%>">
+    // Set while parsing, not on ready, so the page load event waits for the image (and its stored answer)
+    document.getElementById('kaptcha-img').src = LABKEY.contextPath + '/kaptcha.jpg?ts=' + Date.now();
     LABKEY.Utils.onReady(function() {
         if (LABKEY.ActionURL.getParameter('returnUrl')) {
             document.getElementById('signInLink').href += '?returnUrl=' + encodeURIComponent(LABKEY.ActionURL.getParameter('returnUrl'));

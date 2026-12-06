@@ -13,7 +13,6 @@
             e.preventDefault();
             reloadKaptcha();
         });
-        reloadKaptcha();
     }
 
     // The server issues new text only for a query string it has not just served.
