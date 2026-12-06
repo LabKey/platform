@@ -3139,6 +3139,74 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             assertCacheMatchesFreshDerivation(table, st.getLSID());
         }
 
+        /** Pins the exact indexes built on the materialized table, including mirrored domain indices. */
+        @Test
+        public void testMaterializedIndexes() throws Exception
+        {
+            Assume.assumeTrue("Domain indices are only mirrored on PostgreSQL", ExperimentService.get().getSchema().getSqlDialect().isPostgreSQL());
+
+            final String plainProp = "plainProp";
+            final String quotedProp = "Mixed Case Prop";
+            ExpSampleType st = SampleTypeTestHelper.create(_c, _user, "IncrUpdIndexDdl",
+                List.of(SampleTypeTestHelper.nameProperty(), new GWTPropertyDescriptor(plainProp, "string"), new GWTPropertyDescriptor(quotedProp, "string")),
+                List.of(
+                    new GWTIndex(List.of(quotedProp), true),
+                    new GWTIndex(List.of(plainProp), false),
+                    new GWTIndex(List.of(plainProp, quotedProp), false)));
+
+            SampleTypeTestHelper.insert(_c, _user, st, List.of(
+                CaseInsensitiveHashMap.of("name", "S1", plainProp, "same", quotedProp, "a"),
+                CaseInsensitiveHashMap.of("name", "S2", plainProp, "same", quotedProp, "b")));
+
+            DbScope scope = ExperimentServiceImpl.getExpSchema().getScope();
+            String plain = quoteIdent(scope, storageColumn(st, plainProp));
+            String quotedColumn = storageColumn(st, quotedProp);
+            String quoted = quoteIdent(scope, quotedColumn);
+            assertNotEquals("Fixture must produce a storage column that needs quoting", quotedColumn, quoted);
+
+            // Loads synchronously; a load holds its lock until the deferred indexes are built, so they exist on return.
+            SQLFragment from = getSamplesTable(st).getOrCreateMQH().getFromSql(null);
+
+            Map<String, Object> rel = new SqlSelector(scope, SQLFragment.unsafe(
+                "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = CAST(? AS regclass)", from.getSQL())).getMap();
+            assertNotNull("Materialized table not found: " + from.getSQL(), rel);
+            String tableName = (String) rel.get("relname");
+            String qualified = quoteIdent(scope, (String) rel.get("nspname")) + "." + quoteIdent(scope, tableName);
+
+            Set<String> expected = Set.of(
+                "CREATE UNIQUE INDEX # ON " + qualified + " USING btree (rowid)",
+                "CREATE INDEX # ON " + qualified + " USING btree (container)",
+                "CREATE INDEX # ON " + qualified + " USING btree (rootmaterialrowid)",
+                "CREATE UNIQUE INDEX # ON " + qualified + " USING btree (lsid)",
+                "CREATE INDEX # ON " + qualified + " USING btree (" + quoted + ")",
+                "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ")",
+                "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ", " + quoted + ")");
+
+            // Postgres names the indexes, so compare the definitions alone.
+            Set<String> actual = new HashSet<>();
+            new SqlSelector(scope, SQLFragment.unsafe("SELECT quote_ident(indexname) AS indexname, indexdef FROM pg_indexes WHERE schemaname = ? AND tablename = ?", rel.get("nspname"), tableName))
+                .forEachMap(row -> actual.add(((String) row.get("indexdef")).replace(" INDEX " + row.get("indexname") + " ON ", " INDEX # ON ")));
+
+            assertEquals("Index definitions on " + qualified, expected, actual);
+        }
+
+        /** The provisioned column backing a property, as the database names it. */
+        private static String storageColumn(ExpSampleType st, String propertyName)
+        {
+            DomainProperty dp = st.getDomain().getPropertyByName(propertyName);
+            assertNotNull(propertyName, dp);
+            TableInfo provisioned = StorageProvisioner.get().getSchemaTableInfo(st.getDomain());
+            ColumnInfo column = provisioned.getColumn(dp.getPropertyDescriptor().getStorageColumnName());
+            assertNotNull("Provisioned column for " + propertyName, column);
+            return column.getSelectIdentifier().getId();
+        }
+
+        /** PostgreSQL's own quoting, which is what pg_indexes.indexdef uses. */
+        private static String quoteIdent(DbScope scope, String identifier)
+        {
+            return new SqlSelector(scope, SQLFragment.unsafe("SELECT quote_ident(?)", identifier)).getObject(String.class);
+        }
+
         private ExpSampleType createSampleType(String name) throws Exception
         {
             return createSampleType(name, Collections.emptyList());

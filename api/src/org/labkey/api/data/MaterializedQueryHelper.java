@@ -416,6 +416,15 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     /** An index on the materialized table; columns are identifiers. */
     public record Index(boolean unique, List<SQLFragment> columns)
     {
+        public Index
+        {
+            if (columns.isEmpty())
+                throw new IllegalArgumentException("An index needs at least one column");
+            if (columns.stream().anyMatch(column -> !column.getParams().isEmpty()))
+                throw new IllegalArgumentException("Index columns can't carry parameters, since DDL can't bind them");
+            columns = List.copyOf(columns);
+        }
+
         public static Index on(String... columns)
         {
             return new Index(false, identifiers(columns));
@@ -488,7 +497,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
             _indexes.addAll(indexes);
         if (null != deferredIndexes)
             _deferredIndexes.addAll(deferredIndexes);
-        _unlogged = unlogged;
+        _unlogged = unlogged && scope.getSqlDialect().isPostgreSQL();
         assert MemTracker.get().put(this);
     }
 
@@ -652,8 +661,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         }
     }
 
-    /* used by Flow directly for some reason */
-
+    /** For helpers built without a source query, which supply it per call (Flow's background junction). */
     public SQLFragment getFromSql(@NotNull SQLFragment selectQuery, String tableAlias)
     {
         Materialized materialized = getMaterializedAndLoad(selectQuery);
@@ -810,7 +818,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         materialized.addMaxTimeToCache(_maxTimeToCache);
         materialized.addUpToDateQuery(_uptodateQuery);
         materialized.addInvalidator(_supplier);
-        if (_unlogged && _scope.getSqlDialect().isPostgreSQL())
+        if (_unlogged)
             materialized.addInvalidator(UnloggedTableGeneration::current);
         materialized.reset();
     }
