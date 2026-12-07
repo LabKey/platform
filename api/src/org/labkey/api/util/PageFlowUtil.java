@@ -2366,6 +2366,7 @@ public class PageFlowUtil
             _illegalElements.add("iframe");
             _illegalElements.add("embed");
             _illegalElements.add("plaintext");
+            _illegalElements.add("base");
         }
 
         private final Collection<String> _errors;
@@ -2407,7 +2408,12 @@ public class PageFlowUtil
                     _reported.add(a);
                     _errors.add("Illegal attribute '" + attributes.getQName(i) + "' on element <" + qName + ">.");
                 }
-                if ("href".equals(a) || "src".equals(a))
+                if ("meta".equals(e) && "http-equiv".equals(a) && "refresh".equals(value.trim()) && !_reported.contains(a))
+                {
+                    _reported.add(a);
+                    _errors.add("Illegal attribute '" + attributes.getQName(i) + "' on element <" + qName + ">.");
+                }
+                if (isUrlAttribute(e, a))
                 {
                     if (value.contains("script") && value.indexOf("script") < value.indexOf(":") && !_reported.contains("href"))
                     {
@@ -2425,6 +2431,13 @@ public class PageFlowUtil
                     }
                 }
             }
+        }
+
+        // SVG animation can set an href, so its values are URLs too
+        private static boolean isUrlAttribute(String element, String attribute)
+        {
+            return "href".equals(attribute) || "src".equals(attribute) || attribute.endsWith(":href") ||
+                (("animate".equals(element) || "set".equals(element)) && ("to".equals(attribute) || "from".equals(attribute) || "values".equals(attribute)));
         }
 
         @Override
@@ -2783,6 +2796,13 @@ public class PageFlowUtil
 
             // Extra closed tags - not considered an error
             assertHtmlParsing("</b><script>alert('script');</script>", 0, 1);
+
+            assertHtmlParsing("<svg><a xlink:href=\"javascript:alert(1)\"><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<svg><a><animate attributeName=\"href\" values=\"javascript:alert(1)\"/><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<svg><a><set attributeName=\"href\" to=\"javascript:alert(1)\"/><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<meta http-equiv=\"refresh\" content=\"0;url=https://example.com\"/>", 0, 1);
+            assertHtmlParsing("<base href=\"https://example.com/\"/>", 0, 1);
+            assertHtmlParsing("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"/><p>Transcript: from Word</p>", 0, 0);
         }
 
         private void assertHtmlParsing(String html, int expectedErrors, int expectedScriptWarnings)

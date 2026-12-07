@@ -1048,6 +1048,7 @@ public class AttachmentServiceImpl implements AttachmentService
                 if (!file.exists())
                     throw new NotFoundException("Could not find file " + alias);
 
+                writer.setContentType(PageFlowUtil.getContentTypeFor(name));
                 if (asAttachment)
                     writer.setContentDisposition(ContentDisposition.attachment().filename(alias, StandardCharsets.UTF_8).build());
                 s = new FileInputStream(file);
@@ -1811,7 +1812,7 @@ public class AttachmentServiceImpl implements AttachmentService
         private static final String _testDirName = "/_jUnitAttachment";
 
         @Test
-        public void testDirectories() throws IOException
+        public void testDirectories() throws Exception
         {
             User user = TestContext.get().getUser();
             assertNotNull("Should have access to a user", user);
@@ -1851,6 +1852,15 @@ public class AttachmentServiceImpl implements AttachmentService
             assertNotNull(svc.getAttachment(attachParent, newName));
             // put things back as we found them...
             svc.renameAttachment(attachParent, newName, oldName, user);
+
+            // A directory file has no stored type, so the PDF sandbox exemption relies on its name
+            String pdfType = MimeMap.MimeType.PDF.getContentType();
+            svc.addAttachments(attachParent, List.of(new ByteArrayAttachmentFile("doc.pdf", "%PDF-1.4".getBytes(), pdfType)), user);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            svc.download(response, attachParent, "doc.pdf", true);
+            assertEquals(pdfType, response.getContentType());
+            assertFalse(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains("sandbox"));
+            svc.deleteAttachment(attachParent, "doc.pdf", user);
 
 
             assertTrue(FileUtil.appendName(attachDir, UPLOAD_LOG).exists());

@@ -415,6 +415,7 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
@@ -1716,6 +1717,9 @@ public class AdminController extends SpringActionController
     @RequiresPermission(AdminPermission.class)
     public class ViewValidationResultsAction extends SimpleViewAction<ViewValidationResultsForm>
     {
+        // Reports written before GH Issue 1972 start with this fixed block, which validateHtml rejects
+        private static final Pattern LEGACY_REPORT_STYLE = Pattern.compile("\\A<style type=\"text/css\">\\s*ul \\{list-style-type: none; padding-left: 5px;}\\s*</style>");
+
         @Override
         public ModelAndView getView(ViewValidationResultsForm form, BindException errors) throws Exception
         {
@@ -1738,7 +1742,7 @@ public class AdminController extends SpringActionController
             // The results file is written to the pipeline root, where users with write access can replace it
             String html = PageFlowUtil.getFileContentsAsString(htmlFile);
             List<String> script = new ArrayList<>();
-            PageFlowUtil.validateHtml(html, new ArrayList<>(), script);
+            PageFlowUtil.validateHtml(LEGACY_REPORT_STYLE.matcher(html).replaceFirst(""), new ArrayList<>(), script);
             if (!script.isEmpty())
                 throw new NotFoundException("Results file is not a site validation report");
             return new HtmlView(HtmlString.unsafe(html));

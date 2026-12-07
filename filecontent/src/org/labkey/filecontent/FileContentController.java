@@ -1433,7 +1433,7 @@ public class FileContentController extends SpringActionController
            if (null == renderAs)
                return FileContentController.RenderStyle.PAGE;
 
-           // GH Issue 1972: these rendered user files inside a LabKey page; existing links now get the file's default style
+           // GH Issue 1972: legacy FRAME/INLINE/INCLUDE values fall back to the file's default style
            if (Strings.CI.equalsAny(renderAs, "FRAME", "INLINE", "INCLUDE"))
                return FileContentController.RenderStyle.DEFAULT;
 

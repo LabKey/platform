@@ -98,7 +98,7 @@ Ext4.define('File.panel.Preview',
                         var id = 'iframePreview' + (++Ext4.Component.AUTO_ID);
                         var body = response.responseText;
                         body = Ext4.util.Format.stripScripts(body);
-                        // GH Issue 1972: an empty sandbox gives the user's HTML an opaque origin with no script
+                        // GH Issue 1972: without allow-scripts nothing runs; allow-same-origin keeps the session cookie on relative resources
                         me.previewMarkup = {
                             tag: 'iframe',
                             id: id,
@@ -106,7 +106,7 @@ Ext4.define('File.panel.Preview',
                             width: 600,
                             height: 400,
                             frameborder: 'no',
-                            sandbox: ''
+                            sandbox: 'allow-same-origin'
                         };
                         me.continueShow();
                         var frame = Ext4.getDom(id);
