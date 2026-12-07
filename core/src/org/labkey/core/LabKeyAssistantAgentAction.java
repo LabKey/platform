@@ -298,7 +298,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
             MutableSecurityPolicy policy = new MutableSecurityPolicy(folder);
             policy.addRoleAssignment(_user, ReaderRole.class);
             SecurityPolicyManager.savePolicyForTests(policy, _user);
-            User other = new User("docassistant-other@example.com", Integer.MAX_VALUE - 2);
+            User other = new User("labkey-assistant-other@example.com", Integer.MAX_VALUE - 2);
             assertFalse(folder.hasPermission(other, ReadPermission.class));
 
             String message = getContainerChangeMessage(folder.getId(), _junit, other);
