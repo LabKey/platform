@@ -33,9 +33,25 @@ public class WorkflowLimitException extends ValidationException
      */
     public WorkflowLimitException(@NotNull WorkflowLimit limit, @NotNull String subject, long count)
     {
-        super(formatMessage(limit, subject, count), limit.getErrorField());
+        this(limit, count, formatMessage(limit, subject, count));
+    }
+
+    private WorkflowLimitException(@NotNull WorkflowLimit limit, long count, @NotNull String message)
+    {
+        super(message, limit.getErrorField());
         _limit = limit;
         _count = count;
+    }
+
+    /**
+     * A template already past a limit (saved before limits existed) can't be used to create a job or be copied.
+     * @param subject what is over the limit, e.g. "Job template 'T1'" or "Task 'Extraction' in job template 'T1'"
+     * @param count what the template holds now
+     */
+    public static @NotNull WorkflowLimitException forTemplate(@NotNull WorkflowLimit limit, @NotNull String subject, long count)
+    {
+        return new WorkflowLimitException(limit, count, String.format("%s has %,d %s, more than the limit of %,d. Reduce the template before creating a job from it or copying it.",
+                subject, count, limit.getNounPlural(), limit.getMax()));
     }
 
     public static @NotNull String formatMessage(@NotNull WorkflowLimit limit, @NotNull String subject, long count)
