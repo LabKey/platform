@@ -25,6 +25,7 @@ import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.services.ServiceRegistry;
 
+import java.util.Collection;
 import java.util.Map;
 
 import static org.labkey.api.dataiterator.DetailedAuditLogDataIterator.AuditConfigs.AuditUserComment;
@@ -105,6 +106,13 @@ public interface WorkflowService extends QueryWorkflowHandler
     boolean actionWillAddSources(Long actionId);
 
     boolean isTaskAssayType(Long taskId, Long assayId);
+
+    /**
+     * Kanban 2260: rejects linking a run to a task that doesn't list its assay design, or that already holds the most
+     * runs allowed. Inside a transaction it also locks the task's job, so concurrent imports are counted one at a time.
+     * @param excludedRunIds runs the save replaces or moves, which mustn't count against the task
+     */
+    void checkTaskAcceptsAssayRun(long taskId, long protocolId, @NotNull Collection<Long> excludedRunIds) throws ValidationException;
 
     DataIteratorBuilder getSampleCreationDataIteratorBuilder(DataIteratorBuilder data, Container container, User user);
 

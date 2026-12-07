@@ -207,9 +207,8 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
         if (workflowTaskId != null)
         {
             WorkflowService workService = WorkflowService.get();
-
-            if (workService != null && protocol != null && !workService.isTaskAssayType(workflowTaskId, protocol.getRowId()))
-                throw new ValidationException("Invalid job task id " + workflowTaskId + ". Either the task does not exist or does not reference this assay type.");
+            if (workService != null && protocol != null)
+                workService.checkTaskAcceptsAssayRun(workflowTaskId, protocol.getRowId(), reRunId == null ? List.of() : List.of(reRunId));
         }
 
         if (reImportOption == null)

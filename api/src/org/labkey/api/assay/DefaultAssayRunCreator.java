@@ -92,6 +92,7 @@ import org.labkey.api.view.HttpView;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.ViewBackgroundInfo;
+import org.labkey.api.workflow.WorkflowService;
 import org.labkey.api.writer.ContainerUser;
 import org.labkey.vfs.FileLike;
 import org.labkey.vfs.FileSystemLike;
@@ -494,6 +495,19 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
             }
             if (preparedBeforeRun != null)
                 preparedBeforeRun.recordFileAuditEvents(transaction);
+
+            // Kanban 2260: assay import scenarios (sync, background, and upload wizard) all save here so check the task assay run limits
+            WorkflowService workflowService = WorkflowService.get();
+            if (run.getWorkflowTaskId() != null && workflowService != null)
+            {
+                List<Long> excludedRunIds = new ArrayList<>();
+                if (context.getReRunId() != null)
+                    excludedRunIds.add(context.getReRunId());
+                if (run.getRowId() > 0)
+                    excludedRunIds.add(run.getRowId());
+                workflowService.checkTaskAcceptsAssayRun(run.getWorkflowTaskId(), context.getProtocol().getRowId(), excludedRunIds);
+            }
+
             boolean saveBatchProps = forceSaveBatchProps;
 
             // Add any material/data inputs related to the specimen IDs, etc in the incoming data.

@@ -100,6 +100,7 @@ import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.StringExpression;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.UnauthorizedException;
+import org.labkey.api.workflow.WorkflowService;
 import org.labkey.api.writer.HtmlWriter;
 import org.labkey.experiment.controllers.exp.ExperimentController;
 import org.labkey.experiment.controllers.exp.ExperimentMembershipDisplayColumnFactory;
@@ -1044,6 +1045,10 @@ public class ExpRunTableImpl extends ExpTableImpl<ExpRunTable.Column> implements
                         Long oldWorkflowTaskID = null;
                         if (run.getWorkflowTaskId() != null)
                             oldWorkflowTaskID = run.getWorkflowTaskId();
+
+                        WorkflowService workflowService = WorkflowService.get();
+                        if (newWorkflowTaskId != null && !newWorkflowTaskId.equals(oldWorkflowTaskID) && workflowService != null)
+                            workflowService.checkTaskAcceptsAssayRun(newWorkflowTaskId, run.getProtocol().getRowId(), List.of(run.getRowId()));
 
                         appendPropertyIfChanged(auditComment, Column.WorkflowTask.toString(), oldWorkflowTaskID, newWorkflowTaskId);
                         run.setWorkflowTaskId(newWorkflowTaskId);
