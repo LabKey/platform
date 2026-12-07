@@ -719,13 +719,15 @@ public class ExceptionUtil
                 (ex instanceof IllegalStateException && "Page needs a session and none is available".equalsIgnoreCase(ex.getMessage()));
     }
 
-    /** The server stopped this request's query itself, on timeout or shutdown */
+    /** The server stopped this request itself, cancelling its query or interrupting a wait such as a lock acquire */
     private static boolean isServerCancelledQuery(Throwable ex)
     {
         for (Throwable t = ex; t != null; t = getCause(t))
         {
             if (t instanceof SQLException sqlEx && SqlDialect.isCancelException(sqlEx))
                 return RequestCancellation.getSource(Thread.currentThread()) != null || ContextListener.isShuttingDown();
+            if (t instanceof InterruptedException)
+                return RequestCancellation.getSource(Thread.currentThread()) != null;
         }
         return false;
     }
@@ -913,9 +915,9 @@ public class ExceptionUtil
         String responseStatusMessage = null;    // set to use non default status message
 
         // A request timeout or malformed upload looks like a client abort, but the client is still waiting for a response
-        if (isClientAbortException(ex) && !isRequestTimeout(ex) && !isInvalidParameterException(ex))
+        if ((isClientAbortException(ex) || isServerCancelledQuery(ex)) && !isRequestTimeout(ex) && !isInvalidParameterException(ex))
         {
-            // The client dropped the connection. We don't care about this case,
+            // The client dropped the connection or abandoned the request. We don't care about this case,
             // and don't need to send an error back to the browser either.
             return null;
         }
@@ -1717,9 +1719,10 @@ public class ExceptionUtil
         {
             User me = TestContext.get().getUser();
 
-            // A statement cancelled by something other than the server is still an error
+            // A statement cancelled or a wait interrupted by something other than the server is still an error
             RequestCancellation.TestCase.runOnRequestThread(() -> RequestCancellation.TestCase.doRequest(null, () -> {
                 assertFalse(isIgnorable(cancelledQuery()));
+                assertFalse(isIgnorable(interruptedLock()));
                 ExceptionResponse answer = handleIt(me, cancelledQuery());
                 assertEquals(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, answer.response.status);
                 assertTrue(answer.response.headers.containsKey("Logger.error"));
@@ -1732,8 +1735,9 @@ public class ExceptionUtil
                 assertTrue(isRequestTimeout(cancelledQuery()));
                 assertTrue(isRequestTimeout(new AbortedRequestException("test")));
                 assertTrue(isRequestTimeout(new RuntimeException(new AbortedRequestException("test"))));
+                assertTrue(isRequestTimeout(interruptedLock()));
 
-                for (Exception ex : List.of(cancelledQuery(), new AbortedRequestException("test")))
+                for (Exception ex : List.of(cancelledQuery(), interruptedLock(), new AbortedRequestException("test")))
                 {
                     ExceptionResponse answer = handleIt(me, ex);
                     assertEquals(HttpServletResponse.SC_SERVICE_UNAVAILABLE, answer.response.status);
@@ -1747,15 +1751,28 @@ public class ExceptionUtil
             }));
 
             // Nobody's waiting on a disconnected client
-            RequestCancellation.TestCase.runOnRequestThread(() -> RequestCancellation.TestCase.doRequest(RequestCancellation.Source.CLIENT_DISCONNECT, () -> {
-                assertTrue(isIgnorable(cancelledQuery()));
-                assertFalse(isRequestTimeout(cancelledQuery()));
-                assertFalse(isRequestTimeout(new AbortedRequestException("test")));
+            for (RequestCancellation.Source source : List.of(RequestCancellation.Source.CLIENT_DISCONNECT, RequestCancellation.Source.WS_CLOSE))
+            {
+                RequestCancellation.TestCase.runOnRequestThread(() -> RequestCancellation.TestCase.doRequest(source, () -> {
+                    assertTrue(isIgnorable(cancelledQuery()));
+                    assertTrue(isIgnorable(interruptedLock()));
+                    assertFalse(isRequestTimeout(cancelledQuery()));
+                    assertFalse(isRequestTimeout(interruptedLock()));
+                    assertFalse(isRequestTimeout(new AbortedRequestException("test")));
 
-                ExceptionResponse answer = handleIt(me, new AbortedRequestException("test"));
-                assertEquals(0, answer.response.status);
-                assertFalse(answer.response.headers.containsKey("Logger.error"));
-            }));
+                    for (Exception ex : List.of(cancelledQuery(), interruptedLock(), new AbortedRequestException("test")))
+                    {
+                        ExceptionResponse answer = handleIt(me, ex);
+                        assertEquals(0, answer.response.status);
+                        assertFalse(answer.response.headers.containsKey("Logger.error"));
+                    }
+                }));
+            }
+        }
+
+        private static DeadlockPreventingException interruptedLock()
+        {
+            return new DeadlockPreventingException("Failed to acquire lock", new InterruptedException());
         }
 
         private record ApiError(int status, String body) {}
