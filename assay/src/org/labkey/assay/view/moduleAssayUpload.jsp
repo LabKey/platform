@@ -26,17 +26,10 @@
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.JspView" %>
 <%@ page import="org.labkey.api.view.NotFoundException" %>
-<%@ page import="org.labkey.api.view.template.ClientDependencies" %>
 <%@ page import="org.labkey.assay.AssayController" %>
+<%@ page import="org.labkey.assay.ModuleAssayProvider" %>
 <%@ page import="java.util.Map" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
-<%!
-    @Override
-    public void addClientDependencies(ClientDependencies dependencies)
-    {
-        dependencies.add("Ext3");
-    }
-%>
 <%!
     protected ExpExperiment lookupBatch(int batchId)
     {
@@ -83,8 +76,8 @@ LABKEY.page.batch.loaded = true;
 </script>
 <p>
 <%
-    if (me.getView("nested") == null)
+    if (me.getView(ModuleAssayProvider.NESTED_VIEW_NAME) == null)
         throw new IllegalStateException("expected nested view");
-    me.include(me.getView("nested"), out);
+    me.include(me.getView(ModuleAssayProvider.NESTED_VIEW_NAME), out);
 %>
 </p>

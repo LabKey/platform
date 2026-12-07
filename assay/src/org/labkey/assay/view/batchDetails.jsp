@@ -45,7 +45,7 @@ LABKEY.page.batch.loaded = true;
 </script>
 <p>
 <%
-    if (me.getView("nested") == null)
+    if (me.getView(ModuleAssayProvider.NESTED_VIEW_NAME) == null)
         throw new IllegalStateException("expected nested view");
-    me.include(me.getView("nested"), out);
+    me.include(me.getView(ModuleAssayProvider.NESTED_VIEW_NAME), out);
 %>
