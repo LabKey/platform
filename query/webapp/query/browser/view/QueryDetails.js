@@ -785,8 +785,7 @@ Ext4.define('LABKEY.query.browser.view.QueryDetails', {
         if (queryDetails.isUserDefined) {
             if (!queryDetails.isInherited) {
                 if (queryDetails.canEdit) {
-                    children.push(this.formatQueryLink('sourceQuery', params, 'edit source'));
-                    children.push(this.formatQueryLink('propertiesQuery', params, 'edit properties'));
+                    children.push(this.formatQueryLink('sourceQuery', params, 'edit query'));
                 }
                 else {
                     children.push(this.formatQueryLink('viewQuerySource', params, 'view source'));

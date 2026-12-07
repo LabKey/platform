@@ -3216,26 +3216,6 @@ public class QueryController extends SpringActionController
         fromView.save(getUser(), getViewContext().getRequest());
     }
 
-    @RequiresPermission(ReadPermission.class)
-    @Action(ActionType.Configure.class)
-    /**
-     * Query properties now live in the query editor. This stays so the Schema Browser's "edit properties" link and
-     * any bookmarks keep working, and simply hands off.
-     */
-    public static class PropertiesQueryAction extends SimpleRedirectAction<SourceForm>
-    {
-        @Override
-        public ActionURL getRedirectURL(SourceForm form)
-        {
-            if (StringUtils.isEmpty(form.getSchemaName()) || StringUtils.isEmpty(form.getQueryName()))
-                throw new NotFoundException("schemaName and queryName are required.");
-
-            return new ActionURL(SourceQueryAction.class, getContainer())
-                    .addParameter("schemaName", form.getSchemaName())
-                    .addParameter(QueryParam.queryName.toString(), form.getQueryName());
-        }
-    }
-
     @ActionNames("truncateTable")
     @RequiresPermission(AdminPermission.class)
     public static class TruncateTableAction extends MutatingApiAction<QueryForm>
@@ -8789,7 +8769,6 @@ public class QueryController extends SpringActionController
                     new ExcelWebQueryDefinitionAction(),
                 controller.new SaveQueryViewsAction(),
                 controller.new RenameQueryViewAction(),
-                new PropertiesQueryAction(),
                 controller.new SelectRowsAction(),
                 new GetDataAction(),
                 controller.new ExecuteSqlAction(),
