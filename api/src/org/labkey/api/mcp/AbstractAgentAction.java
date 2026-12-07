@@ -1207,6 +1207,26 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
         }
 
         @Test
+        public void buildTagPutsBodyOnItsOwnLines()
+        {
+            assertEquals("<t>\nbody\n</t>\n", buildTag("t", "body"));
+            assertEquals("<t>\nbody\n</t>\n", buildTag("t", "body\n\n"));
+            assertEquals("<t>\n  indented\n</t>\n", buildTag("t", "  indented"));
+            assertEquals("<t path=\"a.md\">\nbody\n</t>\n", buildTag("t", "body", Map.of("path", "a.md")));
+        }
+
+        @Test
+        public void promptFormatExplanationDescribesEveryReservedTag()
+        {
+            AbstractAgentAction<PromptForm> agent = agent(true);
+            String explanation = agent.getPromptFormatExplanation();
+            for (String tag : agent.getReservedTagNames())
+                assertTrue(tag, explanation.contains("`<" + tag));
+
+            assertEquals("", agent(false).getPromptFormatExplanation());
+        }
+
+        @Test
         public void userPromptIsWrappedAfterHints()
         {
             assertEquals(buildTag(RESOURCE_HINTS_TAG, HINTS_EMPTY_MESSAGE) + buildTag(USER_PROMPT_TAG, "How do I create a list?"),
