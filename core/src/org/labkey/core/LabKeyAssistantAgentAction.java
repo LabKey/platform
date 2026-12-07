@@ -54,11 +54,10 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
     private static final Logger LOG = LogHelper.getLogger(LabKeyAssistantAgentAction.class, "Labkey Assistant interactions");
     private static final String UNEXPECTED_ERROR_MESSAGE = "Request failed. Please try again.";
     private static final String PROMPT_RESOURCE = "org/labkey/core/prompts/LabKeyAssistant.md";
-    private static final String CONTAINER_MESSAGE_OPENING_TAG = "<container_message>";
-    private static final String CONTAINER_MESSAGE_CLOSING_TAG = "</container_message>";
+    private static final String CONTAINER_MESSAGE_TAG = "container_message";
     private static final String CONTAINER_MESSAGE_EXPLANATION = """
             - `%s`: The folder the user is in. It's sent with the first message and whenever the user moves to another folder. After a move, treat questions as being about the new folder, and don't rely on what you learned about the old one.
-            """.formatted(CONTAINER_MESSAGE_OPENING_TAG);
+            """.formatted(openingTag(CONTAINER_MESSAGE_TAG));
     private static final String ASSISTANT_PROMPT_FORMAT_EXPLANATION = PROMPT_FORMAT_EXPLANATION +
             PROMPT_RESOURCES_EXPLANATION +
             CONTAINER_MESSAGE_EXPLANATION +
@@ -205,7 +204,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
     protected Set<String> getReservedTagNames()
     {
         Set<String> names = new HashSet<>(super.getReservedTagNames());
-        names.add(tagName(CONTAINER_MESSAGE_OPENING_TAG));
+        names.add(CONTAINER_MESSAGE_TAG);
         return names;
     }
 
@@ -229,7 +228,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         if (previousContainerId != null && previousContainerId.equals(current.getId()))
             return null;
 
-        StringBuilder messageBuilder = new StringBuilder(CONTAINER_MESSAGE_OPENING_TAG).append("\n");
+        StringBuilder messageBuilder = new StringBuilder();
         String currentFolder = "the folder \"" + current.getPath() + "\"";
 
         if (previousContainerId == null)
@@ -250,9 +249,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
             messageBuilder.append(" to ").append(currentFolder).append(" since their last message.");
         }
 
-        messageBuilder.append("\n").append(CONTAINER_MESSAGE_CLOSING_TAG);
-
-        return messageBuilder.toString();
+        return buildTag(CONTAINER_MESSAGE_TAG, messageBuilder.toString());
     }
 
     public static class TestCase extends Assert
@@ -280,7 +277,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         @Test
         public void testFirstMessageNamesCurrentFolder()
         {
-            assertEquals(CONTAINER_MESSAGE_OPENING_TAG + "\nThe user is in the folder \"" + _junit.getPath() + "\".\n" + CONTAINER_MESSAGE_CLOSING_TAG,
+            assertEquals(buildTag(CONTAINER_MESSAGE_TAG, "The user is in the folder \"" + _junit.getPath() + "\"."),
                     getContainerChangeMessage(null, _junit, _user));
         }
 
@@ -290,9 +287,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
             Container folder = ContainerManager.createContainer(_junit, FOLDER_NAME, _user);
             String message = getContainerChangeMessage(_junit.getId(), folder, _user);
             assertNotNull(message);
-            assertTrue(message, message.contains("from the folder \"" + _junit.getPath() + "\" to the folder \"" + folder.getPath() + "\""));
-            assertTrue(message, message.startsWith(CONTAINER_MESSAGE_OPENING_TAG + "\n"));
-            assertTrue(message, message.endsWith("\n" + CONTAINER_MESSAGE_CLOSING_TAG));
+            assertEquals("Unexpected message", buildTag(CONTAINER_MESSAGE_TAG, "The user moved from the folder \"" + _junit.getPath() + "\" to the folder \"" + folder.getPath() + "\" since their last message."), message);
         }
 
         @Test
