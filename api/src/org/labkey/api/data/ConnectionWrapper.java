@@ -56,9 +56,7 @@ import java.sql.Statement;
 import java.sql.Struct;
 import java.text.DateFormat;
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -178,19 +176,21 @@ public class ConnectionWrapper implements java.sql.Connection
     {
         // Issue 51483: DB query can be left running after shutting down server
         ContextListener.addShutdownListener(ShutdownListener.of("DB connection closer", null, () -> {
-            Date cutoffDate = getShutdownCutoff();
-
-            // Otherwise a thread whose query is cancelled here moves on to its next query on a new connection
+            // Otherwise a thread whose query is canceled here moves on to its next query on a new connection
             DbScope.banNewConnectionsForShutdown();
 
+            // GH Issue 1976: age is no guide, since a build a request starts just before shutdown is seconds old here and can run for minutes
+            Thread shutdownThread = Thread.currentThread();
+            Predicate<ConnectionWrapper> notShutdownWork = c -> c._allocatingThread != shutdownThread && DbScope.getEffectiveThread(c._allocatingThread) != shutdownThread;
+
             // Closing doesn't stop a busy backend, which notices its client is gone only once it sends results
-            RequestCancellation.cancelQueries(getConnectionsByScope(c -> c._allocationTime.before(cutoffDate)), RequestCancellation.Source.SHUTDOWN, true);
+            RequestCancellation.cancelQueries(getConnectionsByScope(notShutdownWork), RequestCancellation.Source.SHUTDOWN, true);
 
             // Build up the list and release the lock on _openConnections
             List<ConnectionWrapper> toClose = new ArrayList<>();
             for (ConnectionWrapper openConnection : _openConnections)
             {
-                if (openConnection._allocationTime.before(cutoffDate))
+                if (notShutdownWork.test(openConnection))
                 {
                     toClose.add(openConnection);
                 }
@@ -210,14 +210,6 @@ public class ConnectionWrapper implements java.sql.Connection
                 }
             }
         }));
-    }
-
-    // Only kill connections that have been open for more than two seconds to avoid interrupting work related to the shutdown
-    private static Date getShutdownCutoff()
-    {
-        Calendar cutoffCal = Calendar.getInstance();
-        cutoffCal.add(Calendar.SECOND, -2);
-        return new Date(cutoffCal.getTimeInMillis());
     }
 
     private static boolean initializeExplicitLogger()
