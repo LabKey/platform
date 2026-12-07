@@ -177,7 +177,7 @@ public class AttachmentServiceImpl implements AttachmentService
         // Default to rendering inline when possible, but let caller force download as an attachment
         boolean asAttachment = !canInline || !inlineIfPossible;
 
-        response.reset();
+        ResponseHelper.resetContent(response);
         writeDocument(new ResponseWriter(response), parent, filename, alias, asAttachment);
 
         User user = null;
