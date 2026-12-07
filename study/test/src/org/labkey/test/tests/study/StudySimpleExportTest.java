@@ -1332,7 +1332,7 @@ public class StudySimpleExportTest extends StudyBaseTest
         createQuery(getCurrentContainerPath(), name, "core").clickSaveAndFinish();
         if (inherit || hidden)
         {
-            SourceQueryPage sourceQueryPage = editQueryProperties("core", name);
+            SourceQueryPage sourceQueryPage = editQuerySourceAndProperties("core", name);
             if (inherit)
                 sourceQueryPage.setInheritable(true);
             if (hidden)
@@ -1343,7 +1343,7 @@ public class StudySimpleExportTest extends StudyBaseTest
 
     private void verifyQuery(String name, boolean inherit, boolean hidden)
     {
-        SourceQueryPage sourceQueryPage = editQueryProperties("core", name);
+        SourceQueryPage sourceQueryPage = editQuerySourceAndProperties("core", name);
         assertEquals("Wrong 'inheritable' value", inherit, sourceQueryPage.isInheritable());
         assertEquals("Wrong 'hidden' value", hidden, sourceQueryPage.isHidden());
     }
