@@ -154,7 +154,7 @@ public abstract class DataClassFolderWriter extends AbstractExpFolderWriter
                         Sort sort = new Sort(FieldKey.fromParts("RowId"));
                         writeTsv(tinfo, columns, filter, sort, dir, DATA_CLASS_PREFIX + dataClass.getName());
 
-                        writeAttachments(ctx.getContainer(), tinfo, filter, sort, dir);
+                        writeAttachments(ctx.getContainer(), tinfo, filter, sort, dir, ctx.getLogger());
                     }
                 }
             }

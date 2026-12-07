@@ -15,6 +15,7 @@
  */
 package org.labkey.experiment.samples;
 
+import org.apache.logging.log4j.Logger;
 import org.labkey.api.admin.BaseFolderWriter;
 import org.labkey.api.admin.FolderExportContext;
 import org.labkey.api.admin.LoggerGetter;
@@ -61,6 +62,7 @@ import org.labkey.api.writer.VirtualFile;
 import org.labkey.experiment.api.AliasInsertHelper;
 import org.labkey.experiment.api.ExpDataClassAttachmentParent;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -242,7 +244,7 @@ public abstract class AbstractExpFolderWriter extends BaseFolderWriter implement
         return col.getPHI().isExportLevelAllowed(_exportPhiLevel);
     }
 
-    protected void writeAttachments(Container c, TableInfo tinfo, SimpleFilter filter, Sort sort, VirtualFile dir) throws SQLException, IOException
+    protected void writeAttachments(Container c, TableInfo tinfo, SimpleFilter filter, Sort sort, VirtualFile dir, Logger log) throws SQLException, IOException
     {
         List<ColumnInfo> attachmentCols = new ArrayList<>();
         for (DomainProperty prop : tinfo.getDomain().getProperties())
@@ -287,11 +289,16 @@ public abstract class AbstractExpFolderWriter extends BaseFolderWriter implement
 
                         String columnName = col.getName();
                         VirtualFile columnDir = tableDir.getDir(columnName);
-                        FileNameUniquifier uniquifier = uniquifiers.get(columnName);
+                        // Take the slot even if the file is missing; import still counts this row
+                        String archiveName = uniquifiers.get(columnName).uniquify(filename);
 
-                        try (InputStream is = AttachmentService.get().getInputStream(attachmentParent, filename); OutputStream os = columnDir.getOutputStream(uniquifier.uniquify(filename)))
+                        try (InputStream is = AttachmentService.get().getInputStream(attachmentParent, filename); OutputStream os = columnDir.getOutputStream(archiveName))
                         {
                             FileUtil.copyData(is, os);
+                        }
+                        catch (FileNotFoundException e)
+                        {
+                            log.warn("Skipping missing attachment '{}' in column '{}' of {} for {}", filename, columnName, tinfo.getName(), lsid);
                         }
                     }
                 }
