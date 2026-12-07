@@ -274,8 +274,14 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         @Test
         public void testNoMessageWithoutMove()
         {
-            assertNull("No earlier prompt", getContainerChangeMessage(null, _junit, _user));
             assertNull("Same folder", getContainerChangeMessage(_junit.getId(), _junit, _user));
+        }
+
+        @Test
+        public void testFirstMessageNamesCurrentFolder()
+        {
+            assertEquals(CONTAINER_MESSAGE_OPENING_TAG + "\nThe user is in the folder \"" + _junit.getPath() + "\".\n" + CONTAINER_MESSAGE_CLOSING_TAG,
+                    getContainerChangeMessage(null, _junit, _user));
         }
 
         @Test
@@ -285,7 +291,8 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
             String message = getContainerChangeMessage(_junit.getId(), folder, _user);
             assertNotNull(message);
             assertTrue(message, message.contains("from the folder \"" + _junit.getPath() + "\" to the folder \"" + folder.getPath() + "\""));
-            assertTrue(message, message.endsWith("]\n\n"));
+            assertTrue(message, message.startsWith(CONTAINER_MESSAGE_OPENING_TAG + "\n"));
+            assertTrue(message, message.endsWith("\n" + CONTAINER_MESSAGE_CLOSING_TAG));
         }
 
         @Test
@@ -311,6 +318,13 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
             String message = getContainerChangeMessage(new GUID().toString(), _junit, _user);
             assertNotNull(message);
             assertTrue(message, message.contains("from a folder they can no longer access"));
+        }
+
+        @Test
+        public void testReservedTagNamesIncludeContainerMessage()
+        {
+            assertEquals(Set.of("user_prompt", "labkey_resource", "resource_hints", "container_message"),
+                    new LabKeyAssistantAgentAction().getReservedTagNames());
         }
     }
 }
