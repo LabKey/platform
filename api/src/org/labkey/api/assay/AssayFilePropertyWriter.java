@@ -27,6 +27,7 @@ import org.labkey.api.exp.api.ExpData;
 import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.security.User;
 import org.labkey.api.util.FileUtil;
+import org.labkey.api.util.PageFlowUtil;
 import org.labkey.vfs.FileLike;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -81,7 +82,7 @@ public class AssayFilePropertyWriter<ContextType extends AssayRunUploadContext<?
     }
 
     /** Writes the posted files to the upload directory; {@link #recordPostedFiles} adds their exp.data rows and audit events. */
-    public CaseInsensitiveHashMap<FileLike> writePostedFiles(Container container, Map<String, MultipartFile> filePropertyMap, String auditComment) throws ExperimentException
+    public CaseInsensitiveHashMap<FileLike> writePostedFiles(Container container, User user, Map<String, MultipartFile> filePropertyMap, String auditComment) throws ExperimentException
     {
         FileLike targetDirectory = AssayFileWriter.ensureUploadDirectory(container);
         CaseInsensitiveHashMap<FileLike> properties = new CaseInsensitiveHashMap<>();
@@ -96,6 +97,9 @@ public class AssayFilePropertyWriter<ContextType extends AssayRunUploadContext<?
                 FileLike fileLike = FileUtil.findUniqueFileName(legalName, targetDirectory);
                 File file = toFileForWrite(fileLike);
                 multipartFile.transferTo(file);
+                List<String> script = PageFlowUtil.findScriptInUploadedFile(user, fileLike);
+                if (!script.isEmpty())
+                    throw new ExperimentException(PageFlowUtil.uploadedScriptMessage(originalName, script));
 
                 _uploadedFiles.add(fileLike);
                 _unrecordedFiles.add(new PostedFile(entry.getKey(), originalName, file, auditComment));

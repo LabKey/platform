@@ -94,12 +94,15 @@ import org.labkey.api.test.TestWhen;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.PageFlowUtil;
+import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.URIUtil;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.writer.VirtualFile;
 import org.labkey.vfs.FileLike;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.File;
@@ -1244,6 +1247,9 @@ public abstract class AbstractQueryUpdateService implements QueryUpdateService
                 event.setComment(String.format(auditMessageFormat, saf.getFilename(), name, container.getPath()));
                 event.setProvidedFileName(saf.getFilename());
             }
+            List<String> script = PageFlowUtil.findScriptInUploadedFile(user, file);
+            if (!script.isEmpty())
+                throw new ValidationException(PageFlowUtil.uploadedScriptMessage(file.getName(), script));
             event.setFile(file.getName());
             event.setFieldName(name);
             event.setDirectory(file.getParent().toURI().getPath());
@@ -1452,6 +1458,29 @@ public abstract class AbstractQueryUpdateService implements QueryUpdateService
             Map<String, ListDefinition> m = s.getLists(c);
             if (m.containsKey("R"))
                 m.get("R").delete(user);
+        }
+
+        @Test
+        public void testSaveFileRefusesScript() throws Exception
+        {
+            Container c = JunitUtil.getTestContainer();
+            String dirName = "saveFileScriptTest" + GUID.makeHash();
+            FileLike dir = AssayFileWriter.getUploadDirectoryPath(c, dirName);
+            byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
+            try
+            {
+                saveFile(User.guest, c, "file", new MockMultipartFile("file", "xss.svg", "image/svg+xml", svg), dirName);
+                fail("Script in an uploaded SVG must be refused");
+            }
+            catch (ValidationException e)
+            {
+                assertTrue(e.getMessage(), e.getMessage().contains("script"));
+                assertFalse("The refused file must be deleted", dir.resolveChild("xss.svg").exists());
+            }
+            finally
+            {
+                FileUtil.deleteDir(dir);
+            }
         }
 
         void validateDefaultData(List<Map<String,Object>> rows)

@@ -2472,6 +2472,33 @@ public class PageFlowUtil
         return script;
     }
 
+    /**
+     * GH Issue 1972: checks an HTML or SVG file just saved from a user's upload, deleting it if it holds script.
+     * Returns the script found; empty for other types and for trusted browser developers.
+     */
+    public static @NotNull List<String> findScriptInUploadedFile(@NotNull User user, @NotNull FileLike file) throws IOException
+    {
+        String contentType = getContentTypeFor(file.getName());
+        if (user.isTrustedBrowserDev() || !isScriptCheckedType(contentType))
+            return List.of();
+
+        byte[] content;
+        try (InputStream in = file.openInputStream())
+        {
+            content = in.readAllBytes();
+        }
+        List<String> script = findScriptInFile(contentType, content);
+        if (!script.isEmpty())
+            file.delete();
+        return script;
+    }
+
+    /** The error to report when {@link #findScriptInUploadedFile} finds script */
+    public static String uploadedScriptMessage(String fileName, List<String> script)
+    {
+        return "User is not allowed to save script in html or svg files: " + fileName + ". " + String.join(" ", script);
+    }
+
     private static String baseContentType(@Nullable String contentType)
     {
         return StringUtils.substringBefore(StringUtils.trimToEmpty(contentType), ";").trim().toLowerCase();
@@ -3298,6 +3325,46 @@ public class PageFlowUtil
             assertFalse(isScriptCheckedType(null));
             assertEquals(SVG_TYPE, getContentTypeFor("drawing.SVG"));
             assertEquals(SVG_TYPE, getContentTypeFor("drawing.svgz"));
+        }
+
+        private static FileLike writeFile(FileLike dir, String name, String content) throws IOException
+        {
+            FileLike file = dir.resolveChild(name);
+            try (OutputStream out = file.openOutputStream())
+            {
+                out.write(content.getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
+            }
+            return file;
+        }
+
+        @Test
+        public void testFindScriptInUploadedFile() throws IOException
+        {
+            FileLike dir = FileUtil.createTempDirectoryFileLike("uploadScript");
+            try
+            {
+                for (FileLike refused : List.of(
+                        writeFile(dir, "xss.svg", SVG_OPEN + "<script>alert(1)</script></svg>"),
+                        writeFile(dir, "page.HTML", "<html><body><script>alert(1)</script></body></html>")))
+                {
+                    assertFalse(refused.getName(), findScriptInUploadedFile(User.guest, refused).isEmpty());
+                    assertFalse(refused.getName() + " must be deleted", refused.exists());
+                }
+
+                // Only HTML and SVG are scanned
+                for (FileLike kept : List.of(
+                        writeFile(dir, "ok.svg", SVG_OPEN + "<rect width=\"1\" height=\"1\"/></svg>"),
+                        writeFile(dir, "notes.txt", "<script>alert(1)</script>"),
+                        writeFile(dir, "data.xml", "<script>alert(1)</script>")))
+                {
+                    assertEquals(kept.getName(), List.of(), findScriptInUploadedFile(User.guest, kept));
+                    assertTrue(kept.getName(), kept.exists());
+                }
+            }
+            finally
+            {
+                FileUtil.deleteDir(dir);
+            }
         }
 
         @Test

@@ -257,6 +257,9 @@ public class AssayFileWriter<ContextType extends AssayRunUploadContext<? extends
                             FileLike dir = getFileTargetDir(context);
                             FileLike file = FileUtil.findUniqueFileName(fileName, dir);
                             multipartFile.transferTo(toFileForWrite(file));
+                            List<String> script = PageFlowUtil.findScriptInUploadedFile(context.getUser(), file);
+                            if (!script.isEmpty())
+                                throw new ExperimentException(PageFlowUtil.uploadedScriptMessage(fileName, script));
                             if (!dir.toURI().getPath().contains(TEMP_DIR_NAME))
                             {
                                 FileSystemAuditProvider.FileSystemAuditEvent event = new FileSystemAuditProvider.FileSystemAuditEvent(context.getContainer(), allowMultiple ? "File field provided for assay import" : "Primary file provided for assay import");

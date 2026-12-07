@@ -588,6 +588,16 @@ public abstract class AbstractQueryImportAction<FORM> extends FormApiAction<FORM
 
                         uploadedFile.transferTo(uploaded.toNioPathForWrite());
 
+                        if (dataFileDir != null)
+                        {
+                            List<String> script = PageFlowUtil.findScriptInUploadedFile(getUser(), uploaded);
+                            if (!script.isEmpty())
+                            {
+                                errors.reject(ERROR_GENERIC, PageFlowUtil.uploadedScriptMessage(uploadedFile.getOriginalFilename(), script));
+                                throw errors;
+                            }
+                        }
+
                         dataFiles.add(uploaded);
                     }
 

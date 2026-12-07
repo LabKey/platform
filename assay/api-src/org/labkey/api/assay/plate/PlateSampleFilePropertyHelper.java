@@ -171,12 +171,15 @@ public class PlateSampleFilePropertyHelper extends PlateSamplePropertyHelper
                 InputStream is = metadata.getInputStream())
             {
                 IOUtils.copy(is, fos);
-                FileSystemAuditProvider.FileSystemAuditEvent event = new FileSystemAuditProvider.FileSystemAuditEvent(_container, "Adding sample metadata file " + metadata.getOriginalFilename() + ".");
-                event.setProvidedFileName(metadata.getOriginalFilename());
-                event.setFile(_metadataFile.getName());
-                event.setDirectory(_metadataFile.getParent().toNioPathForRead().toFile().getPath());
-                AuditLogService.get().addEvent(null, event);
             }
+            List<String> script = PageFlowUtil.findScriptInUploadedFile((User) request.getUserPrincipal(), _metadataFile);
+            if (!script.isEmpty())
+                throw new ExperimentException(PageFlowUtil.uploadedScriptMessage(metadata.getOriginalFilename(), script));
+            FileSystemAuditProvider.FileSystemAuditEvent event = new FileSystemAuditProvider.FileSystemAuditEvent(_container, "Adding sample metadata file " + metadata.getOriginalFilename() + ".");
+            event.setProvidedFileName(metadata.getOriginalFilename());
+            event.setFile(_metadataFile.getName());
+            event.setDirectory(_metadataFile.getParent().toNioPathForRead().toFile().getPath());
+            AuditLogService.get().addEvent(null, event);
         }
         catch (IOException e)
         {

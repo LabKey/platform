@@ -42,6 +42,7 @@ import java.io.PrintWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -267,8 +268,6 @@ public abstract class AbstractFileUploadAction<FORM extends AbstractFileUploadAc
 
                 output.flush();
                 input.close();
-                return targetFile;
-
             }
             catch (IOException ioe)
             {
@@ -276,6 +275,14 @@ public abstract class AbstractFileUploadAction<FORM extends AbstractFileUploadAc
                 error(writer, ioe.getMessage(), HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
                 return null;
             }
+
+            List<String> script = PageFlowUtil.findScriptInUploadedFile(getUser(), targetFile);
+            if (!script.isEmpty())
+            {
+                error(writer, PageFlowUtil.uploadedScriptMessage(filename, script), HttpServletResponse.SC_BAD_REQUEST);
+                return null;
+            }
+            return targetFile;
         }
         catch (UploadException e)
         {

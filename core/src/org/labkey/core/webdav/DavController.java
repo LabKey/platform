@@ -3143,8 +3143,9 @@ public class DavController extends SpringActionController
                         _ByteArrayOutputStream bos = new _ByteArrayOutputStream(4 * 1025);
                         FileUtil.copyData(getFileStream(resource.getName()).openInputStream(), bos);
                         byte[] buf = bos.toByteArray();
-                        if (!PageFlowUtil.findScriptInFile(resource.getContentType(), buf).isEmpty())
-                            throw new DavException(WebdavStatus.SC_FORBIDDEN, "User is not allowed to save script in html or svg files.");
+                        List<String> script = PageFlowUtil.findScriptInFile(resource.getContentType(), buf);
+                        if (!script.isEmpty())
+                            throw new DavException(WebdavStatus.SC_FORBIDDEN, PageFlowUtil.uploadedScriptMessage(resource.getName(), script));
                         resource.copyFrom(getUser(), new FileStream.ByteArrayFileStream(buf));
                     }
                     else

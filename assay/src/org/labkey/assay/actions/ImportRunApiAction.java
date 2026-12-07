@@ -426,7 +426,7 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
         if (filePropertyMap.isEmpty())
             return;
 
-        var fileProperties = fileWriter.writePostedFiles(getContainer(), filePropertyMap, auditComment);
+        var fileProperties = fileWriter.writePostedFiles(getContainer(), getUser(), filePropertyMap, auditComment);
         for (var entry : fileProperties.entrySet())
             properties.put(entry.getKey(), entry.getValue().toNioPathForRead().toString());
     }
