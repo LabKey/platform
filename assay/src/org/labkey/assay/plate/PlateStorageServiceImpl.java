@@ -67,8 +67,7 @@ public class PlateStorageServiceImpl implements PlateStorageService
         // readable plate in a sibling or child folder indistinguishable from an unreadable one
         ContainerFilter cf = ContainerFilter.Type.AllFolders.create(container, user);
 
-        // A projection query rather than PlateCache.getPlate per id: that loader runs populatePlate, which
-        // materializes every well, well group and custom field only for these few scalars to be read off it.
+        // PlateCache.getPlate materializes every well, well group and custom field; avoid it for these few scalars.
         SQLFragment sql = new SQLFragment()
                 .SELECT().unsafeAppend("p.RowId, p.PlateId, p.Name, p.Barcode, p.Container, p.Template, p.Archived,").NL()
                 .unsafeAppend("       p.PlateSet AS PlateSetId, ps.Name AS PlateSetName, ps.Type AS PlateSetType,").NL()
