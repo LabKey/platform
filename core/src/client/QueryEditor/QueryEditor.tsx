@@ -62,16 +62,20 @@ export const QueryEditorApp: FC = () => {
 
     // Save & Finish lands on the query's results, as the ExtJS editor did. The saved name is passed in because a
     // rename changes it out from under the URL this page was opened with.
+    // Prefer the execute URL the server supplied: a query's results page is not always executeQuery.view -- a
+    // sample type's is its own grid, which is what the ExtJS editor navigated to. A rename invalidates it.
     const onFinish = useCallback(
-        (savedName: string) => {
+        (savedName: string, executeUrl?: string) => {
             redirect(
-                ActionURL.buildURL('query', 'executeQuery.view', undefined, {
-                    schemaName,
-                    'query.queryName': savedName,
-                })
+                executeUrl && savedName === queryName
+                    ? executeUrl
+                    : ActionURL.buildURL('query', 'executeQuery.view', undefined, {
+                          schemaName,
+                          'query.queryName': savedName,
+                      })
             );
         },
-        [schemaName]
+        [queryName, schemaName]
     );
 
     // BeforeUnload is LKS-only, so the guard lives here rather than in the shared editor.
