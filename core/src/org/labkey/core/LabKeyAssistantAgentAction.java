@@ -303,16 +303,19 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
 
             String message = getContainerChangeMessage(folder.getId(), _junit, other);
             assertNotNull(message);
-            assertTrue(message, message.contains("from a folder they can no longer access to the folder \"" + _junit.getPath() + "\""));
+            assertEquals("Unexpected message", inaccessibleMoveMessage(), message);
             assertFalse(message, message.contains(folder.getPath()));
         }
 
         @Test
         public void testMoveFromDeletedFolder()
         {
-            String message = getContainerChangeMessage(new GUID().toString(), _junit, _user);
-            assertNotNull(message);
-            assertTrue(message, message.contains("from a folder they can no longer access"));
+            assertEquals("Unexpected message", inaccessibleMoveMessage(), getContainerChangeMessage(new GUID().toString(), _junit, _user));
+        }
+
+        private String inaccessibleMoveMessage()
+        {
+            return buildTag(CONTAINER_MESSAGE_TAG, "The user moved from a folder they can no longer access to the folder \"" + _junit.getPath() + "\" since their last message.");
         }
 
         @Test
@@ -320,6 +323,15 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         {
             assertEquals(Set.of("user_prompt", "labkey_resource", "resource_hints", "container_message"),
                     new LabKeyAssistantAgentAction().getReservedTagNames());
+        }
+
+        @Test
+        public void testPromptFormatExplanationDescribesEveryReservedTag()
+        {
+            LabKeyAssistantAgentAction action = new LabKeyAssistantAgentAction();
+            String explanation = action.getPromptFormatExplanation();
+            for (String tag : action.getReservedTagNames())
+                assertTrue(tag, explanation.contains("`<" + tag));
         }
     }
 }
