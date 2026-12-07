@@ -179,7 +179,7 @@ public class ConnectionWrapper implements java.sql.Connection
             // Otherwise a thread whose query is canceled here moves on to its next query on a new connection
             DbScope.banNewConnectionsForShutdown();
 
-            // GH Issue 1976: age is no guide, since a build a request starts just before shutdown is seconds old here and can run for minutes
+            // GH Issue 1976: no grace period for new connections; a background build started just before shutdown can run for minutes after exit
             Thread shutdownThread = Thread.currentThread();
             Predicate<ConnectionWrapper> notShutdownWork = c -> c._allocatingThread != shutdownThread && DbScope.getEffectiveThread(c._allocatingThread) != shutdownThread;
 
