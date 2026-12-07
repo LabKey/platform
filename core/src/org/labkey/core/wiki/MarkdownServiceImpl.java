@@ -26,12 +26,15 @@ import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.HtmlNodeRendererContext;
 import org.commonmark.renderer.html.HtmlRenderer;
 import org.commonmark.renderer.html.CoreHtmlNodeRenderer;
+import org.commonmark.renderer.html.HtmlWriter;
 import org.commonmark.node.HtmlInline;
 import org.commonmark.node.HtmlBlock;
 import org.labkey.api.markdown.MarkdownService;
 
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MarkdownServiceImpl implements MarkdownService
 {
@@ -86,38 +89,64 @@ public class MarkdownServiceImpl implements MarkdownService
         {
             if (node instanceof HtmlInline inline)
             {
-                String literal = inline.getLiteral();
-                if (isComment(literal))
-                {
-                    _context.getWriter().raw(literal);
-                }
-                else
-                {
-                    _context.getWriter().text(literal);
-                }
+                writeCommentsRaw(inline.getLiteral());
             }
             else if (node instanceof HtmlBlock block)
             {
                 String literal = block.getLiteral();
-                if (isComment(literal))
+                if (isOnlyComments(literal))
                 {
                     _context.getWriter().raw(literal);
                 }
                 else
                 {
                     _context.getWriter().tag("p");
-                    _context.getWriter().text(literal);
+                    writeCommentsRaw(literal);
                     _context.getWriter().tag("/p");
                     _context.getWriter().line();
                 }
             }
         }
 
-        private boolean isComment(String literal)
+        // An HTML block runs to the end of the line holding "-->", so it can carry markup between comments
+        private void writeCommentsRaw(String literal)
         {
-            return literal != null && literal.trim().startsWith("<!--") && literal.trim().endsWith("-->");
+            HtmlWriter writer = _context.getWriter();
+            Matcher m = COMMENT.matcher(literal);
+            int pos = 0;
+            while (m.find())
+            {
+                writer.text(literal.substring(pos, m.start()));
+                if (isClosedOnlyAtEnd(m.group(1)))
+                    writer.raw(m.group());
+                else
+                    writer.text(m.group());
+                pos = m.end();
+            }
+            writer.text(literal.substring(pos));
+        }
+
+        private static boolean isOnlyComments(String literal)
+        {
+            Matcher m = COMMENT.matcher(literal);
+            int pos = 0;
+            while (m.find())
+            {
+                if (!literal.substring(pos, m.start()).isBlank() || !isClosedOnlyAtEnd(m.group(1)))
+                    return false;
+                pos = m.end();
+            }
+            return pos > 0 && literal.substring(pos).isBlank();
+        }
+
+        // Browsers also end a comment at "--!>", "<!-->" and "<!--->"; HTML spec rules for comment text
+        private static boolean isClosedOnlyAtEnd(String text)
+        {
+            return !text.startsWith(">") && !text.startsWith("->") && !text.contains("<!--") && !text.contains("--!>") && !text.endsWith("<!-");
         }
     }
+
+    private static final Pattern COMMENT = Pattern.compile("<!--(.*?)-->", Pattern.DOTALL);
 
     @Override
     public String toHtml(String mdText)

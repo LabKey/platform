@@ -20,6 +20,8 @@ import org.junit.Test;
 import org.labkey.api.markdown.MarkdownService;
 import org.labkey.api.test.TestWhen;
 
+import java.util.List;
+
 @TestWhen(TestWhen.When.BVT)
 public
 class MarkdownTestCase extends Assert
@@ -370,5 +372,41 @@ class MarkdownTestCase extends Assert
         String scriptMd = "<script>alert('hi')</script>";
         String scriptHtml = markdownService.toHtml(scriptMd);
         assertTrue("Script tags should still be encoded: " + scriptHtml, scriptHtml.contains("&lt;script&gt;"));
+
+        String blockComment = markdownService.toHtml("Before\n\n<!--\nmulti-line note\n-->\n\nAfter");
+        assertTrue("Comment block was encoded: " + blockComment, blockComment.contains("<!--\nmulti-line note\n-->"));
+        assertFalse("Comment block was wrapped: " + blockComment, blockComment.contains("<p><!--"));
+    }
+
+    @Test
+    public void testHtmlCommentInjection()
+    {
+        MarkdownService markdownService = new MarkdownServiceImpl();
+
+        // At the start of a line these parse as an HTML block; mid-paragraph, as inline HTML
+        String sandwich = "<!-- a --><script>alert(1)</script><!-- b -->";
+        for (String md : List.of(sandwich, "Text " + sandwich + " more"))
+        {
+            String html = markdownService.toHtml(md);
+            assertFalse("Script between comments was not encoded for " + md + ": " + html, html.contains("<script"));
+            assertTrue(html, html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+            assertTrue("Comments around the script should stay comments: " + html, html.contains("<!-- a -->") && html.contains("<!-- b -->"));
+        }
+
+        // Comments a browser closes before the final "-->" are encoded whole
+        for (String payload : List.of(
+                "<!-- a --!><img src=x onerror=alert(1)>-->",
+                "<!--><img src=x onerror=alert(1)>-->",
+                "<!---><img src=x onerror=alert(1)>-->",
+                "<!-- a <!--><img src=x onerror=alert(1)>-->",
+                "<!-- never closed <img src=x onerror=alert(1)>"))
+        {
+            for (String md : List.of(payload, "Text " + payload + " more"))
+            {
+                String html = markdownService.toHtml(md);
+                assertFalse("Markup escaped the comment for " + md + ": " + html, html.contains("<img"));
+                assertTrue(html, html.contains("&lt;img"));
+            }
+        }
     }
 }

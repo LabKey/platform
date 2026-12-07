@@ -391,39 +391,6 @@ public class FileContentController extends SpringActionController
     }
 
 
-   public static class SrcForm
-   {
-       private String src;
-
-       public String getSrc()
-       {
-           return src;
-       }
-
-       public void setSrc(String src)
-       {
-           this.src = src;
-       }
-   }
-
-
-   @RequiresPermission(ReadPermission.class)
-   public static class FrameAction extends SimpleViewAction<SrcForm>
-   {
-       @Override
-       public ModelAndView getView(SrcForm srcForm, BindException errors)
-       {
-           String src = srcForm.getSrc();
-           return new IFrameView(src);
-       }
-
-       @Override
-       public void addNavTrail(NavTree root)
-       {
-       }
-   }
-
-
     @RequiresPermission(ReadPermission.class)
     public static class BeginAction extends SimpleViewAction<FileContentForm>
     {
@@ -1501,15 +1468,6 @@ public class FileContentController extends SpringActionController
        }
    }
 
-    private static class IFrameView extends JspView<String>
-    {
-        public IFrameView(String url)
-        {
-            super("/org/labkey/filecontent/view/iframe.jsp", url);
-        }
-    }
-
-
     private static class ImgView extends HtmlView
     {
         public ImgView(String url)
@@ -1560,7 +1518,6 @@ public class FileContentController extends SpringActionController
             // @RequiresPermission(ReadPermission.class)
             assertForReadPermission(user, false,
                     new SendFileAction(),
-                    new FrameAction(),
                     new BeginAction(),
                     new FileContentSummaryAction(),
                     new FileContentProjectSummaryAction(),
@@ -1594,6 +1551,27 @@ public class FileContentController extends SpringActionController
             assertForRequiresSiteAdmin(user,
                     new SendShortDigestAction()
             );
+        }
+
+        @Test
+        public void testRenderStyle()
+        {
+            SendFileForm form = new SendFileForm();
+            assertEquals(RenderStyle.PAGE, form.getRenderStyle());
+            for (String legacy : List.of("FRAME", "inline", "Include"))
+            {
+                form.setRenderAs(legacy);
+                assertEquals(legacy, RenderStyle.DEFAULT, form.getRenderStyle());
+            }
+            form.setRenderAs("attachment");
+            assertEquals(RenderStyle.ATTACHMENT, form.getRenderStyle());
+            form.setRenderAs("bogus");
+            assertThrows(NotFoundException.class, form::getRenderStyle);
+
+            assertEquals(RenderStyle.PAGE, defaultRenderStyle("report.html"));
+            assertEquals(RenderStyle.PAGE, defaultRenderStyle("report.body"));
+            assertEquals(RenderStyle.TEXT, defaultRenderStyle("notes.txt"));
+            assertEquals(RenderStyle.IMAGE, defaultRenderStyle("figure.svg"));
         }
 
         @Test
