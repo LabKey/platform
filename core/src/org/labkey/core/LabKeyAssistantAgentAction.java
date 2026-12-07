@@ -321,7 +321,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         @Test
         public void testReservedTagNamesIncludeContainerMessage()
         {
-            assertEquals(Set.of("user_prompt", "labkey_resource", "resource_hints", "container_message"),
+            assertEquals(Set.of("user_prompt", "labkey_resource", "current_context", "container_message"),
                     new LabKeyAssistantAgentAction().getReservedTagNames());
         }
 
