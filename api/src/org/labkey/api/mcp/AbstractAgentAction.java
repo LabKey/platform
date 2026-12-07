@@ -310,8 +310,9 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
 
     protected void appendPromptPreamble(StringBuilder promptBuilder, F form)
     {
-        Map<String, ResourceHints> resourceHints = getPromptResourceHints(form.getAdditionalContext());
+        if (!usePromptResources()) return;
 
+        Map<String, ResourceHints> resourceHints = getPromptResourceHints(form.getAdditionalContext());
 
         if (!resourceHints.isEmpty())
             appendPromptResources(promptBuilder, resourceHints);
@@ -1215,9 +1216,8 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
         public void userPromptIsNotWrappedWithoutPromptResources()
         {
             String prompt = "Where is my data?";
-            String composed = agent(false).composePrompt(form(prompt, null));
-            assertTrue(composed, composed.endsWith("\n" + prompt));
-            assertFalse(composed, composed.contains(USER_PROMPT_OPENING_TAG));
+            JSONObject context = new JSONObject().put(UNMAPPED_KEY, new JSONObject().put("selectedRow", "42"));
+            assertEquals(prompt, agent(false).composePrompt(form(prompt, context)));
         }
 
         @Test
