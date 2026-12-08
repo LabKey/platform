@@ -82,7 +82,8 @@ public class ImageStreamThumbnailProvider implements ThumbnailProvider
     @Nullable
     public Thumbnail generateThumbnail(@Nullable ViewContext context)
     {
-        try
+        // Close the stream on every path, including content types we don't render
+        try (InputStream is = _is)
         {
             if ("image/svg+xml".equals(_contentType))
             {
@@ -92,8 +93,7 @@ public class ImageStreamThumbnailProvider implements ThumbnailProvider
                 {
                     ThumbnailOutputStream os = new ThumbnailOutputStream();
 
-                    // Try-with-resources will close stream
-                    try (InputStream is = _is)
+                    try
                     {
                         svc.svgToPng(SvgSource.of(Readers.getXmlReader(is)), os, _type.getHeight());
 
@@ -107,11 +107,7 @@ public class ImageStreamThumbnailProvider implements ThumbnailProvider
             }
             else if (null == _contentType || _contentType.startsWith("image/"))
             {
-                // Try-with-resources will close stream
-                try (InputStream is = _is)
-                {
-                    return ImageUtil.renderThumbnail(ImageIO.read(is), _type, _makeSquare);
-                }
+                return ImageUtil.renderThumbnail(ImageIO.read(is), _type, _makeSquare);
             }
         }
         catch (IOException e)
