@@ -446,7 +446,11 @@ public class PlateTable extends SimpleUserSchema.SimpleTable<UserSchema>
 
         private boolean isInStorage(Integer plateId)
         {
-            return InventoryService.get() != null && !InventoryService.get().getStoredPlateRowIds(List.of(plateId.longValue())).isEmpty();
+            if (InventoryService.get() == null)
+                return false;
+
+            PlateManager.get().lockPlates(List.of(plateId.longValue()));
+            return !InventoryService.get().getStoredPlateRowIds(List.of(plateId.longValue())).isEmpty();
         }
     }
 }

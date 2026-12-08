@@ -90,6 +90,12 @@ public interface PlateStorageService
     @NotNull Collection<Long> getExistingPlateRowIds(@NotNull Collection<Long> plateRowIds);
 
     /**
+     * Locks these plate rows until the transaction ends. Adding to storage, archiving and deleting each check the
+     * other's table before writing their own, so each must hold this lock before its check.
+     */
+    void lockPlates(@NotNull Collection<Long> plateRowIds);
+
+    /**
      * Stands in when the assay module is absent. Throws rather than returning an empty result so that a caller that
      * skipped isAvailable() fails loudly: an empty map would be indistinguishable from "no plate is readable", which
      * is the meaning getStoragePlates callers rely on.
@@ -118,6 +124,12 @@ public interface PlateStorageService
 
         @Override
         public @NotNull Collection<Long> getExistingPlateRowIds(@NotNull Collection<Long> plateRowIds)
+        {
+            throw new IllegalStateException("Plate storage requires the Assay module.");
+        }
+
+        @Override
+        public void lockPlates(@NotNull Collection<Long> plateRowIds)
         {
             throw new IllegalStateException("Plate storage requires the Assay module.");
         }

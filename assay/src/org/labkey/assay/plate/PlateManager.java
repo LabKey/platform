@@ -3090,6 +3090,7 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
 
             if (archive && arePlates && InventoryService.get() != null)
             {
+                lockPlates(rowIds);
                 Collection<Long> storedPlateIds = InventoryService.get().getStoredPlateRowIds(rowIds);
                 if (!storedPlateIds.isEmpty())
                     throw new ValidationException(String.format("Failed to archive plates. %d of the selected plates are in storage and must be removed from storage first.", storedPlateIds.size()));
@@ -3103,6 +3104,23 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
 
             tx.commit();
         }
+    }
+
+    /** Held until commit; see {@link org.labkey.api.assay.plate.PlateStorageService#lockPlates}. */
+    public void lockPlates(@NotNull Collection<Long> plateRowIds)
+    {
+        if (plateRowIds.isEmpty())
+            return;
+
+        TableInfo table = AssayDbSchema.getInstance().getTableInfoPlate();
+        SQLFragment sql = new SQLFragment()
+                .SELECT().appendIdentifier(PlateTable.Column.RowId.name())
+                .FROM().append(table)
+                .WHERE().appendIdentifier(PlateTable.Column.RowId.name()).appendInClause(plateRowIds, table.getSqlDialect())
+                .ORDER_BY().appendIdentifier(PlateTable.Column.RowId.name())
+                .unsafeAppend(" FOR UPDATE");
+
+        new SqlSelector(table.getSchema(), sql).getArrayList(Long.class);
     }
 
     private void addPlateSetEdges(Collection<PlateSetEdge> edges)

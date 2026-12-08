@@ -112,4 +112,10 @@ public class PlateStorageServiceImpl implements PlateStorageService
                 new SimpleFilter(FieldKey.fromParts(PlateTable.Column.RowId.name()), plateRowIds, CompareType.IN), null)
                 .getCollection(Long.class);
     }
+
+    @Override
+    public void lockPlates(@NotNull Collection<Long> plateRowIds)
+    {
+        PlateManager.get().lockPlates(plateRowIds);
+    }
 }

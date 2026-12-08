@@ -88,7 +88,6 @@ public final class PlateSchemaTest
     @AfterClass
     public static void cleanup()
     {
-        // Restore feature flag state
         OptionalFeatureService.get().setFeatureEnabled(PlateStorageService.EXPERIMENTAL_PLATE_STORAGE, plateStorageFlag, user);
 
         deleteTestContainer();
