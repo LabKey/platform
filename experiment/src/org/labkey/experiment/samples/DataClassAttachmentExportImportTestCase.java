@@ -96,6 +96,12 @@ public class DataClassAttachmentExportImportTestCase extends Assert
     @AfterClass
     public static void cleanup()
     {
+        // Statics outlive the test; MemTracker flags anything they still reference
+        _dataClass = null;
+        _source = null;
+        _target = null;
+        _user = null;
+
         deleteTestContainers();
     }
 
