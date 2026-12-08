@@ -565,9 +565,9 @@ public class SecurityManager
                     {
                         // Match Tomcat's session cookie so this replaces any session cookie the client holds instead of shadowing it
                         SessionCookieConfig cookieConfig = request.getServletContext().getSessionCookieConfig();
-                            Cookie sessionCookie = new Cookie(JSESSIONID, session.getId());
-                            sessionCookie.setPath(StringUtils.firstNonEmpty(cookieConfig.getPath(), request.getContextPath(), "/"));
-                            if (StringUtils.isNotEmpty(cookieConfig.getDomain()))
+                        Cookie sessionCookie = new Cookie(JSESSIONID, session.getId());
+                        sessionCookie.setPath(StringUtils.firstNonEmpty(cookieConfig.getPath(), request.getContextPath(), "/"));
+                        if (StringUtils.isNotEmpty(cookieConfig.getDomain()))
                             sessionCookie.setDomain(cookieConfig.getDomain());
                         sessionCookie.setHttpOnly(true);
                         if (AppProps.getInstance().isSSLRequired() || request.isSecure())
