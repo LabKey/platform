@@ -363,8 +363,8 @@ public class PlateTable extends SimpleUserSchema.SimpleTable<UserSchema>
             // disallow updates of certain columns
             preventUpdates(row, oldRow, Column.AssayType, Column.PlateSet, Column.PlateType);
 
-            if (!plate.isArchived() && row.containsKey(Column.Archived.name())
-                    && Boolean.TRUE.equals(JdbcType.BOOLEAN.convert(row.get(Column.Archived.name())))
+            // coerceTypes has already converted a valid value; anything else is left for normal validation to reject
+            if (!plate.isArchived() && row.get(Column.Archived.name()) instanceof Boolean archived && archived
                     && isInStorage(plateId))
             {
                 throw new QueryUpdateServiceException(String.format("%s is in storage and cannot be archived", plate.isTemplate() ? "Plate template" : "Plate"));
