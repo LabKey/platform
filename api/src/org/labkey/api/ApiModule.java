@@ -210,6 +210,7 @@ import org.labkey.api.util.NumberUtilsLabKey;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.Path;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.SessionHelper;
 import org.labkey.api.util.SmtpTransportProvider;
 import org.labkey.api.util.StringExpressionFactory;
@@ -500,6 +501,7 @@ public class ApiModule extends CodeOnlyModule
             RemoveDuplicatesDataIterator.DeDuplicateTestCase.class,
             RepeatedCommitTaskMonitor.TestCase.class,
             ReplacedRunFilter.TestCase.class,
+            ResponseHelper.TestCase.class,
             SQLFragment.UnitTestCase.class,
             Sampler.TestCase.class,
             SchemaKey.TestCase.class,
