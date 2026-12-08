@@ -83,6 +83,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.PriorityBlockingQueue;
@@ -97,6 +98,8 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
     // Search categories that are candidates for logging. Each category gets a logger that can be enabled by setting it
     // to DEBUG on the Loggers page. It will then log indexing data for each document having that category.
     private static final Set<String> CATEGORIES_TO_LOG = Set.of("navigation", "assay");
+    // LogManager.getLogger() is costly enough to show up when called for every indexed document
+    private static final Map<String, Logger> CATEGORY_LOGGERS = new ConcurrentHashMap<>();
 
     static
     {
@@ -104,9 +107,9 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
         CATEGORIES_TO_LOG.forEach(AbstractSearchService::getLoggerForCategory);
     }
 
-    private static Logger getLoggerForCategory(String category)
+    private static Logger getLoggerForCategory(@Nullable String category)
     {
-        return LogManager.getLogger(SearchCategory.class.getName() + "." + category);
+        return CATEGORY_LOGGERS.computeIfAbsent(Objects.toString(category), c -> LogManager.getLogger(SearchCategory.class.getName() + "." + c));
     }
 
     // Runnables go here, and get pulled off in a single-threaded manner (assumption is that Runnables can create work very quickly)
@@ -1238,6 +1241,11 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
     final Object _commitLock = new Object(){ public String toString() { return "COMMIT LOCK"; } };
     int _countIndexedSinceCommit = 0;
     long _lastIndexedTime = 0;
+    long _lastCommitTime = HeartBeat.currentTimeMillis();
+
+    // Each commit flushes and fsyncs, so committing every few seconds during a bulk reindex keeps the disk busy and leaves many small segments to merge
+    private static final int COMMIT_DOCUMENT_COUNT = 100_000;
+    private static final long COMMIT_INTERVAL_MS = TimeUnit.SECONDS.toMillis(60);
 
 
     public final void commit()
@@ -1246,6 +1254,7 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
         {
             commitIndex();
             _countIndexedSinceCommit = 0;
+            _lastCommitTime = HeartBeat.currentTimeMillis();
         }
     }
 
@@ -1396,16 +1405,16 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
                     incrementIndexStat(ms, category);
                     _countIndexedSinceCommit++;
                     _lastIndexedTime = ms;
-                    if (_countIndexedSinceCommit > 10000)
+                    if (_countIndexedSinceCommit >= COMMIT_DOCUMENT_COUNT || ms - _lastCommitTime >= COMMIT_INTERVAL_MS)
                         commit();
-                    Logger categoryLogger = getLoggerForCategory(category);
-                    if (categoryLogger.isDebugEnabled())
-                    {
-                        GUID containerId = i._res.getContainerId();
-                        Container c = ContainerManager.getForId(containerId);
-                        String containerPath = c != null ? c.getPath() : "UNKNOWN PATH: Container not found!";
-                        categoryLogger.debug("{} {} {} {}", category, i._res.getDocumentId(), containerPath, containerId);
-                    }
+                }
+                Logger categoryLogger = getLoggerForCategory(category);
+                if (categoryLogger.isDebugEnabled())
+                {
+                    GUID containerId = i._res.getContainerId();
+                    Container c = ContainerManager.getForId(containerId);
+                    String containerPath = c != null ? c.getPath() : "UNKNOWN PATH: Container not found!";
+                    categoryLogger.debug("{} {} {} {}", category, i._res.getDocumentId(), containerPath, containerId);
                 }
             }
             else
