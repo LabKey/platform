@@ -9,6 +9,11 @@
     function onReady() {
         // on document ready
         $('.register-btn').click(registerUser);
+        // Enter submits the form natively, which would reload the page
+        $('form[name="register"]').submit(function (e) {
+            e.preventDefault();
+            registerUser();
+        });
         $('#reload').click(function (e) {
             e.preventDefault();
             reloadKaptcha();
