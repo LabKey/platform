@@ -33,6 +33,7 @@
 <%@ page import="org.labkey.api.util.Formats" %>
 <%@ page import="org.labkey.api.util.HtmlString" %>
 <%@ page import="org.labkey.api.util.HtmlStringBuilder" %>
+<%@ page import="org.labkey.api.util.LinkBuilder" %>
 <%@ page import="org.labkey.api.util.PageFlowUtil.HelpPopupBuilder" %>
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.JspView" %>
@@ -48,6 +49,7 @@
 <%@ page import="java.util.Map" %>
 <%@ page import="java.util.Set" %>
 <%@ page import="java.util.stream.Collectors" %>
+<%@ page import="java.util.stream.IntStream" %>
 <%@ page import="static org.labkey.api.settings.LookAndFeelProperties.Properties.*" %>
 <%@ taglib prefix="labkey" uri="http://www.labkey.org/taglib" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
@@ -250,20 +252,33 @@
     HtmlString sizingPrefix = HtmlString.unsafe("<div style=\"width: 500px;\">");
     HtmlString sizingSuffix = HtmlString.unsafe("</div>");
 
-    HtmlString decimalFormatHelp = HtmlStringBuilder.of(sizingPrefix)
-        .unsafeAppend("The pattern string for numbers must be compatible with the format that the Java class " +
-            "<code>DecimalFormat</code> understands. A valid <code>DecimalFormat</code> is a pattern " +
-            "specifying a prefix, numeric part, and suffix. For more information see the " +
-            "<a href=\"" + h(Formats.getDecimalFormatDocumentationURL()) + "\" target=\"blank\">documentation</a>. " +
-            "The following table has an abbreviated guide to pattern symbols:<br/>" +
-            "<table class=\"labkey-data-region-legacy labkey-show-borders\">" +
-            "<tr class=\"labkey-frame\"><th align=left>Symbol<th align=left>Location<th align=left>Localized?<th align=left style=\"width:200px;\">Meaning</tr>" +
-            "<tr valign=top class=\"labkey-row\"><td><code>0</code><td>Number<td>Yes<td>Digit</tr>" +
-            "<tr valign=top class=\"labkey-alternate-row\"><td><code>#</code><td>Number<td>Yes<td>Digit, zero shows as absent</tr>" +
-            "<tr valign=top class=\"labkey-row\"><td><code>.</code><td>Number<td>Yes<td>Decimal separator or monetary decimal separator</tr>" +
-            "<tr valign=top class=\"labkey-alternate-row\"><td><code>-</code><td>Number<td>Yes<td>Minus sign</tr>" +
-            "<tr valign=top class=\"labkey-row\"><td><code>,</code><td>Number<td>Yes<td>Grouping separator</tr>" +
-            "</table>").append(sizingSuffix).getHtmlString();
+    String[][] decimalFormatSymbols = {
+        {"0", "Digit"},
+        {"#", "Digit, zero shows as absent"},
+        {".", "Decimal separator or monetary decimal separator"},
+        {"-", "Minus sign"},
+        {",", "Grouping separator"}
+    };
+    DOM.Renderable decimalFormatHelp = DOM.DIV(DOM.at(DOM.Attribute.style, "width: 500px;"),
+        "The pattern string for numbers must be compatible with the format that the Java class ",
+        DOM.CODE("DecimalFormat"), " understands. A valid ", DOM.CODE("DecimalFormat"), " is a pattern " +
+        "specifying a prefix, numeric part, and suffix. For more information see the ",
+        LinkBuilder.simpleLink("documentation", Formats.getDecimalFormatDocumentationURL()).target("blank").getHtmlString(),
+        ". The following table has an abbreviated guide to pattern symbols:", DOM.BR(),
+        DOM.TABLE(DOM.cl("labkey-data-region-legacy", "labkey-show-borders"),
+            DOM.TR(DOM.cl("labkey-frame"),
+                DOM.TH(DOM.at(DOM.Attribute.align, "left"), "Symbol"),
+                DOM.TH(DOM.at(DOM.Attribute.align, "left"), "Location"),
+                DOM.TH(DOM.at(DOM.Attribute.align, "left"), "Localized?"),
+                DOM.TH(DOM.at(DOM.Attribute.align, "left", DOM.Attribute.style, "width:200px;"), "Meaning")),
+            IntStream.range(0, decimalFormatSymbols.length).mapToObj(i -> DOM.TR(
+                DOM.at(DOM.Attribute.valign, "top").cl(i % 2 == 0 ? "labkey-row" : "labkey-alternate-row"),
+                DOM.TD(DOM.CODE(decimalFormatSymbols[i][0])),
+                DOM.TD("Number"),
+                DOM.TD("Yes"),
+                DOM.TD(decimalFormatSymbols[i][1]))).toList()
+        )
+    );
 
     DOM.Renderable dateFormatHelp = HtmlStringBuilder.of(sizingPrefix).append("This format is applied when displaying a column that is defined with a date-only data type or annotated with the \"Date\" meta type. Most standard LabKey date columns use date-time data type (see below).").append(sizingSuffix);
     DOM.Renderable dateTimeFormatHelp = HtmlStringBuilder.of(sizingPrefix).append("This format is applied when displaying a column that is defined with a date-time data type or annotated with the \"DateTime\" meta type. Most standard LabKey date columns use this format.").append(sizingSuffix);
