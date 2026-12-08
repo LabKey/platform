@@ -269,6 +269,7 @@ import org.labkey.core.metrics.DeploymentMetrics;
 import org.labkey.core.metrics.SimpleMetricsServiceImpl;
 import org.labkey.core.metrics.WebSocketConnectionManager;
 import org.labkey.core.metrics.WebSocketMXBean;
+import org.labkey.core.notification.EmailPreferenceConfigManager;
 import org.labkey.core.notification.EmailPreferenceConfigServiceImpl;
 import org.labkey.core.notification.EmailPreferenceContainerListener;
 import org.labkey.core.notification.EmailPreferenceUserListener;
@@ -1516,6 +1517,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             DavController.TestCase.class,
             DavController.MoveActionContainerScopingTestCase.class,
             LabKeyAssistantAgentAction.TestCase.class,
+            EmailPreferenceConfigManager.TestCase.class,
             EmailServiceImpl.TestCase.class,
             FilesSiteSettingsAction.TestCase.class,
             HealthCheckTestCase.class,
