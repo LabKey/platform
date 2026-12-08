@@ -162,7 +162,17 @@ class WritableIndexManagerImpl extends IndexManager implements WritableIndexMana
             // A major failure, such as in a background merge, closes the writer on its own
             if (!iw.isOpen())
                 throw new AlreadyClosedException("this IndexWriter is closed", iw.getTragicException());
-            iw.updateDocument(new Term(LuceneSearchServiceImpl.FIELD_NAME.uniqueId.toString(), id), doc);
+            Term idTerm = new Term(LuceneSearchServiceImpl.FIELD_NAME.uniqueId.toString(), id);
+            try
+            {
+                iw.updateDocument(idTerm, doc);
+            }
+            catch (IllegalArgumentException e)
+            {
+                // Lucene skips the delete when the new version fails, so remove the old one rather than leave stale content searchable
+                iw.deleteDocuments(idTerm);
+                throw e;
+            }
             maybeRefresh(); // Make this document immediately available for searching (i.e., near-real-time searching), see #39330
         }
     }

@@ -1297,7 +1297,7 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
     @SuppressWarnings("WaitNotInLoop") // a notify on syncObject deliberately cuts the delay short
     private static void postFailureDelay(Throwable e, String logPrefix, Logger log, int consecutiveFailures, int failuresBeforeBackoff, final Object syncObject)
     {
-        long delayMs = TimeUnit.SECONDS.toMillis(30L * Math.min(10, Math.max(0, consecutiveFailures - failuresBeforeBackoff)));
+        long delayMs = TimeUnit.SECONDS.toMillis(30L * Math.clamp(consecutiveFailures - failuresBeforeBackoff, 0, 10));
         log.error("{}, delaying next attempt by {}s ({} consecutive failures)",
                 logPrefix,
                 TimeUnit.MILLISECONDS.toSeconds(delayMs),
@@ -1321,8 +1321,6 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
     {
         synchronized (_commitLock)
         {
-            // TODO: Add a check that allows commit in the case where we've been continuously pounding the indexer for a long time...
-            // either an oldest non-committed document check or a simple _countIndexedSinceCommit > n check.
             if (_countIndexedSinceCommit > 0 && _lastIndexedTime + 2000 < ms && _runQueue.isEmpty())
             {
                 commit();
@@ -1743,11 +1741,7 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
         public void testRunnableSource()
         {
             Consumer<TaskIndexingQueue> lambda = _ -> {};
-            Consumer<TaskIndexingQueue> anonymous = new Consumer<>()
-            {
-                @Override
-                public void accept(TaskIndexingQueue q) {}
-            };
+            Consumer<TaskIndexingQueue> anonymous = _ -> {};
             assertEquals("AbstractSearchService", getRunnableSource(lambda));
             assertEquals("AbstractSearchService", getRunnableSource(anonymous));
             assertEquals("AbstractSearchService", getRunnableSource((Consumer<TaskIndexingQueue>) TestCase::ignore));
@@ -1838,7 +1832,7 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
         public void testForEachEmptyList()
         {
             var cursor = new SearchService.IndexBatchCursor(42);
-            cursor.forEach(List.of(), v -> (long) v, v -> fail("action must not be called for empty list"));
+            cursor.forEach(List.of(), v -> (long) v, _ -> fail("action must not be called for empty list"));
             assertEquals(42L, cursor.getMaxRowId());
             assertFalse(cursor.wasFull());
         }
@@ -1850,8 +1844,8 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
             var items = new ArrayList<Long>(SearchService.INDEXING_LIMIT);
             for (long i = 1; i <= SearchService.INDEXING_LIMIT; i++)
                 items.add(i);
-            cursor.forEach(items, v -> v, v -> {});
-            assertEquals((long) SearchService.INDEXING_LIMIT, cursor.getMaxRowId());
+            cursor.forEach(items, v -> v, _ -> {});
+            assertEquals(SearchService.INDEXING_LIMIT, cursor.getMaxRowId());
             assertTrue(cursor.wasFull());
         }
 
@@ -1862,7 +1856,7 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
             var cursor = new SearchService.IndexBatchCursor(0);
             try
             {
-                cursor.forEach(List.of(10L, 20L), v -> v, v -> { throw new RuntimeException("simulated failure"); });
+                cursor.forEach(List.of(10L, 20L), v -> v, _ -> { throw new RuntimeException("simulated failure"); });
                 fail("Expected RuntimeException");
             }
             catch (RuntimeException ignored) {}
