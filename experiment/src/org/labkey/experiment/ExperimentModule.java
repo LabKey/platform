@@ -141,6 +141,7 @@ import org.labkey.experiment.api.LineageTest;
 import org.labkey.experiment.api.LogDataType;
 import org.labkey.experiment.api.Protocol;
 import org.labkey.experiment.api.SampleIndexDocumentTestCase;
+import org.labkey.experiment.api.SampleMergeTestCase;
 import org.labkey.experiment.api.SampleProvidedAmountAuditTestCase;
 import org.labkey.experiment.api.SampleTypeFilterSuggestionProvider;
 import org.labkey.experiment.api.SampleTypeServiceImpl;
@@ -171,6 +172,7 @@ import org.labkey.experiment.lineage.ExpLineageServiceImpl;
 import org.labkey.experiment.lineage.LineagePerfTest;
 import org.labkey.experiment.pipeline.ExperimentPipelineProvider;
 import org.labkey.experiment.pipeline.XarTestPipelineJob;
+import org.labkey.experiment.samples.DataClassAttachmentExportImportTestCase;
 import org.labkey.experiment.samples.DataClassFolderImporter;
 import org.labkey.experiment.samples.DataClassFolderWriter;
 import org.labkey.experiment.samples.SampleStatusFolderImporter;
@@ -1127,6 +1129,7 @@ public class ExperimentModule extends SpringModule
             EdgeDiagnosticsTestCase.class,
             AbstractFileXarSource.TestCase.class,
             ExperimentController.ContainerScopingTestCase.class,
+            DataClassAttachmentExportImportTestCase.class,
             DataColorTable.TestCase.class,
             DataMapDiffColumnTestCase.class,
             DomainImpl.TestCase.class,
@@ -1146,6 +1149,7 @@ public class ExperimentModule extends SpringModule
             LineageTest.class,
             OntologyManager.TestCase.class,
             PropertyServiceImpl.TestCase.class,
+            SampleMergeTestCase.class,
             SampleProvidedAmountAuditTestCase.class,
             SampleIndexDocumentTestCase.class,
             SampleTypeFilterSuggestionProvider.TestCase.class,

@@ -2639,6 +2639,7 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
         @Test
         public void testImmenseTermLeavesWriterOpen() throws IOException
         {
+            _manager.index("test:immense", newDocument("test:immense"));
             Document doc = newDocument("test:immense");
             doc.add(new StringField("immense", "x".repeat(IndexWriter.MAX_TERM_LENGTH + 1), Field.Store.NO));
             assertThrows(IllegalArgumentException.class, () -> _manager.index("test:immense", doc));
