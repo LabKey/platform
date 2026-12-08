@@ -858,6 +858,16 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
     {
         Map<String,Object> views = new LinkedHashMap<>();
 
+        // Number of folder level overrides by engine and context
+        Map<Integer, Map<String, Integer>> overrides = new HashMap<>();
+        SQLFragment sql = new SQLFragment("SELECT EngineId, EngineContext, COUNT(*) AS Containers FROM ")
+                .append(CoreSchema.getInstance().getTableInfoReportEngineMap(), "")
+                .append(" WHERE Container <> ?").add(ContainerManager.getRoot().getId())
+                .append(" GROUP BY EngineId, EngineContext");
+        new SqlSelector(CoreSchema.getInstance().getSchema(), sql).forEach(rs ->
+                overrides.computeIfAbsent(rs.getInt("EngineId"), _ -> new HashMap<>())
+                        .put(rs.getString("EngineContext"), rs.getInt("Containers")));
+
         for (ScriptEngineFactory factory : getEngineFactories())
         {
             Map<String, Object> record = new HashMap<>();
@@ -874,6 +884,7 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                 record.put("kind", String.valueOf(def.getKind()));
                 record.put("remote", def.getKind() != EngineKind.LOCAL);
                 record.put("sandboxed", def.isSandboxed());
+                record.put("containerOverrides", overrides.getOrDefault(def.getRowId(), Map.of()));
             }
             else if (factory instanceof ScriptService)
             {
