@@ -29,6 +29,7 @@ import org.commonmark.renderer.html.CoreHtmlNodeRenderer;
 import org.commonmark.renderer.html.HtmlWriter;
 import org.commonmark.node.HtmlInline;
 import org.commonmark.node.HtmlBlock;
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.markdown.MarkdownService;
 
 import java.util.List;
@@ -109,8 +110,10 @@ public class MarkdownServiceImpl implements MarkdownService
         }
 
         // An HTML block runs to the end of the line holding "-->", so it can carry markup between comments
-        private void writeCommentsRaw(String literal)
+        private void writeCommentsRaw(@Nullable String literal)
         {
+            if (literal == null)
+                return;
             HtmlWriter writer = _context.getWriter();
             Matcher m = COMMENT.matcher(literal);
             int pos = 0;
@@ -126,8 +129,10 @@ public class MarkdownServiceImpl implements MarkdownService
             writer.text(literal.substring(pos));
         }
 
-        private static boolean isOnlyComments(String literal)
+        private static boolean isOnlyComments(@Nullable String literal)
         {
+            if (literal == null)
+                return false;
             Matcher m = COMMENT.matcher(literal);
             int pos = 0;
             while (m.find())
@@ -159,5 +164,10 @@ public class MarkdownServiceImpl implements MarkdownService
 
         // #32468 include selector so we can have markdown-specific styling namespace
         return "<div class=\"lk-markdown-container\">" + html + "</div>";
+    }
+
+    String render(Node node)
+    {
+        return _renderer.render(node);
     }
 }

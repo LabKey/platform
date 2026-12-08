@@ -15,6 +15,10 @@
  */
 package org.labkey.core.wiki;
 
+import org.commonmark.node.Document;
+import org.commonmark.node.HtmlBlock;
+import org.commonmark.node.HtmlInline;
+import org.commonmark.node.Paragraph;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.markdown.MarkdownService;
@@ -376,6 +380,18 @@ class MarkdownTestCase extends Assert
         String blockComment = markdownService.toHtml("Before\n\n<!--\nmulti-line note\n-->\n\nAfter");
         assertTrue("Comment block was encoded: " + blockComment, blockComment.contains("<!--\nmulti-line note\n-->"));
         assertFalse("Comment block was wrapped: " + blockComment, blockComment.contains("<p><!--"));
+    }
+
+    @Test
+    public void testNullHtmlLiteral()
+    {
+        // Nodes built outside the parser, e.g. by an extension, can have no literal
+        Paragraph paragraph = new Paragraph();
+        paragraph.appendChild(new HtmlInline());
+        Document document = new Document();
+        document.appendChild(paragraph);
+        document.appendChild(new HtmlBlock());
+        assertEquals("<p></p>\n<p></p>\n", new MarkdownServiceImpl().render(document));
     }
 
     @Test
