@@ -1505,6 +1505,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             AdminController.SchemaVersionTestCase.class,
             AdminController.SerializationTest.class,
             AdminController.TestCase.class,
+            CoreQuerySchema.TestCase.class,
             AdminController.WorkbookDeleteTestCase.class,
             AdminController.ImportFolderSourceScopingTestCase.class,
             AdminController.RevertFolderScopingTestCase.class,

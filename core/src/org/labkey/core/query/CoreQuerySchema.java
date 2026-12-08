@@ -20,6 +20,7 @@ import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.BaseColumnInfo;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.Container.LockState;
 import org.labkey.api.data.ContainerFilter;
 import org.labkey.api.data.ContainerForeignKey;
 import org.labkey.api.data.ContainerManager;
@@ -41,6 +42,7 @@ import org.labkey.api.data.Results;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.data.TableSelector;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.exp.property.PropertyService;
@@ -56,10 +58,12 @@ import org.labkey.api.query.QueryView;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.reports.model.ViewCategoryManager;
 import org.labkey.api.security.AuthenticationManager;
+import org.labkey.api.security.Group;
 import org.labkey.api.security.SecurityLogger;
 import org.labkey.api.security.SecurityManager;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserPrincipal;
+import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.ApplicationAdminPermission;
 import org.labkey.api.security.permissions.ReadPermission;
@@ -67,19 +71,25 @@ import org.labkey.api.security.permissions.SeeGroupDetailsPermission;
 import org.labkey.api.security.permissions.SeeUserDetailsPermission;
 import org.labkey.api.security.permissions.TroubleshooterPermission;
 import org.labkey.api.security.permissions.UserManagementPermission;
+import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.SeeUserAndGroupDetailsRole;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.ViewContext;
 import org.labkey.core.security.UserApiKeyQueryView;
 import org.labkey.core.workbook.WorkbookQueryView;
 import org.labkey.core.workbook.WorkbooksTableInfo;
+import org.junit.Test;
 import org.springframework.validation.BindException;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public class CoreQuerySchema extends UserSchema
 {
@@ -484,20 +494,39 @@ public class CoreQuerySchema extends UserSchema
         else
         {
             // All users with read permissions in this folder
-            if (_folderUserIds == null)
+            if (allActiveUsersCanRead(getContainer()))
             {
-                _folderUserIds = SecurityManager.getUsersWithPermissions(getContainer(), Set.of(ReadPermission.class)).stream()
-                    .map(UserPrincipal::getUserId)
-                    .collect(Collectors.toSet());
+                users.addCondition(new SimpleFilter(FieldKey.fromParts("Active"), true));
             }
-            ColumnInfo userid = users.getRealTable().getColumn("userid");
-            users.addInClause(userid, _folderUserIds);
+            else
+            {
+                if (_folderUserIds == null)
+                {
+                    _folderUserIds = SecurityManager.getUsersWithPermissions(getContainer(), Set.of(ReadPermission.class)).stream()
+                        .map(UserPrincipal::getUserId)
+                        .collect(Collectors.toSet());
+                }
+                ColumnInfo userid = users.getRealTable().getColumn("userid");
+                users.addInClause(userid, _folderUserIds);
+            }
 
             addGroupsColumn(users);
             addAvatarColumn(users);
         }
 
         return users;
+    }
+
+    // Every active user is a member of Guests and Site Users, so either one's Read grant covers them all unless project locking forbids some
+    static boolean allActiveUsersCanRead(Container c)
+    {
+        Container project = c.getProject();
+        if (null != project && project.getLockState().isLocked())
+            return false;
+
+        return Stream.of(Group.groupGuests, Group.groupUsers)
+            .map(groupId -> Objects.requireNonNull(SecurityManager.getGroup(groupId)))
+            .anyMatch(group -> c.hasPermission(null, group, ReadPermission.class));
     }
 
     private void addGroupsColumn(UsersTable users)
@@ -832,5 +861,37 @@ public class CoreQuerySchema extends UserSchema
     public boolean allowRobotsIndex()
     {
         return false;
+    }
+
+    public static class TestCase extends AbstractContainerScopingTest
+    {
+        private record Case(String name, @Nullable Integer readerGroupId, LockState lockState, boolean expected) {}
+
+        @Test
+        public void testAllActiveUsersCanRead() throws Exception
+        {
+            for (Case testCase : List.of(
+                new Case("NoGrant", null, LockState.Unlocked, false),
+                new Case("SiteUsers", Group.groupUsers, LockState.Unlocked, true),
+                new Case("Guests", Group.groupGuests, LockState.Unlocked, true),
+                new Case("Locked", Group.groupUsers, LockState.Inaccessible, false)))
+            {
+                Container project = createProject(testCase.name());
+                if (null != testCase.readerGroupId())
+                    grantRole(Objects.requireNonNull(SecurityManager.getGroup(testCase.readerGroupId())), project, ReaderRole.class);
+                ContainerManager.updateLockState(project, testCase.lockState(), () -> {});
+                project = Objects.requireNonNull(ContainerManager.getForId(project.getId()));
+
+                assertEquals(testCase.name(), testCase.expected(), allActiveUsersCanRead(project));
+                Set<Integer> readers = userIds(SecurityManager.getUsersWithPermissions(project, Set.of(ReadPermission.class)));
+                TableInfo users = new CoreQuerySchema(getAdmin(), project).getUsers();
+                assertEquals(testCase.name(), readers, new HashSet<>(new TableSelector(users.getColumn("UserId")).getArrayList(Integer.class)));
+            }
+        }
+
+        private static Set<Integer> userIds(Collection<? extends UserPrincipal> users)
+        {
+            return users.stream().map(UserPrincipal::getUserId).collect(Collectors.toSet());
+        }
     }
 }

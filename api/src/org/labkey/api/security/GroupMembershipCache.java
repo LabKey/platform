@@ -25,9 +25,11 @@ import org.labkey.api.data.Selector;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.security.UserManager.UserListener;
 
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedList;
+import java.util.List;
 
 /**
  * Caches membership information for groups (their constituent users and child groups).
@@ -67,7 +69,10 @@ public class GroupMembershipCache
             // order: Site groups, project groups, users
             " ORDER BY Users.Type, CASE WHEN ( Users.Container IS NULL ) THEN 1 ELSE 2 END, Users.Name", group.getUserId()));
 
-        return new PrincipalArray(selector.getCollection(Integer.class));
+        // Stream, don't getCollection(): groups can have tens of thousands of members, which trips the large-collection warning
+        List<Integer> members = new ArrayList<>();
+        selector.forEach(Integer.class, members::add);
+        return new PrincipalArray(members);
     };
 
     // Return FLATTENED array of groups to which this principal belongs (recursive)
