@@ -19,6 +19,7 @@ package org.labkey.core.attachment;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.collections4.ListUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -46,6 +47,7 @@ import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.CsvSet;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.collections.Sets;
+import org.labkey.api.data.BatchSize;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.ColumnRenderProperties;
 import org.labkey.api.data.CompareType;
@@ -936,9 +938,6 @@ public class AttachmentServiceImpl implements AttachmentService
         return copied;
     }
 
-    // Bounds the IN list of each statement in a bulk move
-    private static final int MOVE_BATCH_SIZE = 1000;
-
     @Override
     public int moveAttachments(Container newContainer, List<AttachmentParent> parents, User auditUser) throws IOException
     {
@@ -957,12 +956,8 @@ public class AttachmentServiceImpl implements AttachmentService
         }
 
         for (Map.Entry<String, Map<String, AttachmentParent>> entry : databaseParents.entrySet())
-        {
-            List<String> entityIds = new ArrayList<>(entry.getValue().keySet());
-
-            for (int i = 0; i < entityIds.size(); i += MOVE_BATCH_SIZE)
-                totalRowsChanged += moveDatabaseAttachments(newContainer, entry.getKey(), entityIds.subList(i, Math.min(i + MOVE_BATCH_SIZE, entityIds.size())), entry.getValue(), auditUser);
-        }
+            for (List<String> batch : ListUtils.partition(new ArrayList<>(entry.getValue().keySet()), BatchSize.get(BatchSize.Kind.ROWS)))
+                totalRowsChanged += moveDatabaseAttachments(newContainer, entry.getKey(), batch, entry.getValue(), auditUser);
 
         return totalRowsChanged;
     }
