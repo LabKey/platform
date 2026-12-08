@@ -20,6 +20,7 @@ import org.labkey.api.data.Container;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.exp.ExperimentException;
 import org.labkey.api.exp.query.SamplesSchema;
+import org.labkey.api.gwt.client.model.GWTIndex;
 import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
 import org.labkey.api.query.QueryUpdateServiceTestUtil;
 import org.labkey.api.security.User;
@@ -50,7 +51,13 @@ public class SampleTypeTestHelper
     /** Creates a sample type with exactly these properties; include {@link #nameProperty()} unless naming by expression */
     public static @NotNull ExpSampleType create(Container c, User user, String name, List<GWTPropertyDescriptor> properties) throws ExperimentException
     {
-        return SampleTypeService.get().createSampleType(c, user, name, null, properties, Collections.emptyList(), -1, -1, -1, -1, null);
+        return create(c, user, name, properties, Collections.emptyList());
+    }
+
+    /** Creates a sample type with exactly these properties and domain indices */
+    public static @NotNull ExpSampleType create(Container c, User user, String name, List<GWTPropertyDescriptor> properties, List<GWTIndex> indices) throws ExperimentException
+    {
+        return SampleTypeService.get().createSampleType(c, user, name, null, properties, indices, -1, -1, -1, -1, null);
     }
 
     public static @NotNull TableInfo getTable(Container c, User user, ExpSampleType st)
