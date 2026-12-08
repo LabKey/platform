@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import org.labkey.gradle.plugin.XmlBeans
 import org.labkey.gradle.util.BuildUtils
 import org.labkey.gradle.util.ExternalDependency
 
@@ -82,11 +83,10 @@ configurations {
     }
 }
 
-// declared separately to include the gwtsrc directory
 sourceSets {
   main {
     java {
-      srcDirs = ["src", "${BuildUtils.getBuildDirPath(project)}/xb"]
+      srcDirs = ["src"]
     }
     // TODO move resources files into resources directory to avoid this overlap
     resources {
@@ -102,7 +102,7 @@ dependencies {
     // and so the dependencies are included in the dependencies.txt file.
     BuildUtils.addLabKeyDependency(project: project, config: "labkey", depProjectPath: BuildUtils.getRemoteApiProjectPath(gradle), transitive: true, depProjectConfig: "default", depVersion: project.labkeyClientApiVersion)
     BuildUtils.addLabKeyDependency(project: project, config: "implementation", depProjectPath: BuildUtils.getBootstrapProjectPath(gradle))
-    api project.tasks.schemasCompile.outputs.files
+    api project.files(project.tasks.named(XmlBeans.JAR_TASK_NAME))
 
     api "org.apache.tomcat:tomcat-jasper:${apacheTomcatVersion}"
     api "org.apache.tomcat:tomcat-websocket-api:${apacheTomcatVersion}"

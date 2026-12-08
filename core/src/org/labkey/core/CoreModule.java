@@ -334,7 +334,6 @@ import org.labkey.core.workbook.WorkbookQueryView;
 import org.labkey.core.workbook.WorkbookSearchView;
 import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.mitre.dsmiley.httpproxy.LabKeyProxyServlet;
-import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.impl.StdSchedulerFactory;
 import org.radeox.filter.regex.RegexFilter;
@@ -1098,13 +1097,12 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             {
                 try
                 {
-                    // Halt firing of Quartz triggers
-                    Scheduler scheduler = StdSchedulerFactory.getDefaultScheduler();
-                    scheduler.standby();
+                    // In shutdownPre so running jobs finish before the DB connection closer refuses them new connections
+                    QuartzShutdown.shutdown(StdSchedulerFactory.getDefaultScheduler(), QuartzShutdown.DEFAULT_TIMEOUT);
                 }
                 catch (SchedulerException e)
                 {
-                    LOG.error("Failed to put Quartz scheduler in standby", e);
+                    LOG.error("Failed to shut down Quartz scheduler", e);
                 }
 
                 logTsv(new ActionsTsvWriter());
@@ -1127,19 +1125,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
                 }
 
                 LogManager.getLogger(writer.getClass()).info(buf.toString());
-            }
-
-            @Override
-            public void shutdownStarted()
-            {
-                try
-                {
-                    QuartzShutdown.shutdown(StdSchedulerFactory.getDefaultScheduler(), QuartzShutdown.DEFAULT_TIMEOUT);
-                }
-                catch (SchedulerException e)
-                {
-                    LOG.error("Failed to shut down Quartz scheduler", e);
-                }
             }
         });
 

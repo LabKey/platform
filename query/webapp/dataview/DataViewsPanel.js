@@ -274,6 +274,7 @@ Ext4.define('LABKEY.ext4.DataViewsPanel', {
             // The TreeStore does not async load properly when there are multiple outbound/inbound
             // requests that need to be handled.
             this.LOCK_FULL_STORE = false;
+            this.RELOAD_FULL_STORE = false;
             let panel = this;
 
             this.fullStore = Ext4.create('Ext.data.TreeStore', {
@@ -301,7 +302,9 @@ Ext4.define('LABKEY.ext4.DataViewsPanel', {
                 listeners: {
                     beforeload: function() {
                         if (this.LOCK_FULL_STORE) {
-                            return false; // prevent load
+                            // The in-flight response may predate the caller's change (e.g. a new sort order), so reload once it lands
+                            this.RELOAD_FULL_STORE = true;
+                            return false;
                         }
                         this.LOCK_FULL_STORE = true;
 
@@ -320,6 +323,10 @@ Ext4.define('LABKEY.ext4.DataViewsPanel', {
                         if (!success) {
                             let message = "Failed to load views. " + (this.loadFailure || '');
                             this.getCenter().getEl().setHTML(LABKEY.Utils.encodeHtml(message));
+                        }
+                        else if (this.RELOAD_FULL_STORE) {
+                            this.RELOAD_FULL_STORE = false;
+                            Ext4.defer(me.load, 1, me);
                         }
                     },
                     scope: this
