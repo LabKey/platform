@@ -27,24 +27,27 @@ import {
     XML_METADATA_TAB,
 } from '@labkey/components';
 
-import { QueryWebPartPreview } from './QueryWebPartPreview';
+import { QueryDataPreview } from './QueryDataPreview';
 
 import './queryEditor.scss';
 
-// The metadata editor's Edit Source button arrives with a #metadata fragment, and the ExtJS editor also honored
-// #data and #source. Unknown or absent lands on SQL Source, as it did.
-const TAB_BY_HASH: Record<string, QueryEditorTab> = {
-    data: PREVIEW_DATA_TAB,
-    metadata: XML_METADATA_TAB,
-    source: SQL_SOURCE_TAB,
-};
+// A Map, not an object literal: the key comes from the URL, and a plain object would resolve #constructor and
+// #__proto__ through the prototype chain to a truthy non-tab that the ?? fallback below would not catch.
+const TAB_BY_HASH = new Map<string, QueryEditorTab>([
+    ['data', PREVIEW_DATA_TAB],
+    ['metadata', XML_METADATA_TAB],
+    ['source', SQL_SOURCE_TAB],
+]);
+
+function tabFromHash(hash: string): QueryEditorTab {
+    return TAB_BY_HASH.get(hash.slice(1).toLowerCase()) ?? SQL_SOURCE_TAB;
+}
 
 export const QueryEditorApp: FC = () => {
-    // The editor is reached from URLs the ExtJS editor minted, which spell the query name 'query.queryName'.
     const { initialTab, queryName, returnUrl, schemaName } = useMemo(() => {
         const params = ActionURL.getParameters();
         return {
-            initialTab: TAB_BY_HASH[window.location.hash.replace('#', '').toLowerCase()] ?? SQL_SOURCE_TAB,
+            initialTab: tabFromHash(window.location.hash),
             queryName: params['query.queryName'] ?? params.queryName,
             returnUrl: ActionURL.getReturnUrl(),
             schemaName: params.schemaName,
@@ -55,15 +58,10 @@ export const QueryEditorApp: FC = () => {
         redirect(returnUrl || ActionURL.buildURL('query', 'begin.view', undefined, { schemaName, queryName }));
     }, [queryName, returnUrl, schemaName]);
 
-    // A deleted query has nowhere to go back to, so land on the schema, as the ExtJS delete page did.
     const onDeleted = useCallback(() => {
         redirect(ActionURL.buildURL('query', 'begin.view', undefined, { schemaName }));
     }, [schemaName]);
 
-    // Save & Finish lands on the query's results, as the ExtJS editor did. The saved name is passed in because a
-    // rename changes it out from under the URL this page was opened with.
-    // Prefer the execute URL the server supplied: a query's results page is not always executeQuery.view -- a
-    // sample type's is its own grid, which is what the ExtJS editor navigated to. A rename invalidates it.
     const onFinish = useCallback(
         (savedName: string, executeUrl?: string) => {
             redirect(
@@ -84,13 +82,22 @@ export const QueryEditorApp: FC = () => {
         dirtyRef.current = dirty;
     }, []);
     const beforeUnload = useCallback((event: BeforeUnloadEvent) => {
-        if (dirtyRef.current) event.preventDefault();
+        if (!dirtyRef.current) return;
+        // Both forms: preventDefault is the current spec, returnValue is what Chrome before 119 honours. The
+        // browser supplies the wording either way -- a message assigned here has been ignored since 2017.
+        event.preventDefault();
+        event.returnValue = true;
     }, []);
 
-    // metadataQuery spells the parameter queryName, unlike sourceQuery's query.queryName.
-    const metadataEditUrl = useMemo(
-        () => ActionURL.buildURL('query', 'metadataQuery.view', undefined, { queryName, schemaName }),
-        [queryName, schemaName]
+    // metadataQuery spells the parameter queryName, unlike sourceQuery's query.queryName. Built from the name
+    // the editor currently holds, so a rename doesn't leave this pointing at a query that no longer exists.
+    const metadataEditUrl = useCallback(
+        (currentQueryName: string) =>
+            ActionURL.buildURL('query', 'metadataQuery.view', undefined, {
+                queryName: currentQueryName,
+                schemaName,
+            }),
+        [schemaName]
     );
 
     if (!schemaName || !queryName) {
@@ -100,13 +107,13 @@ export const QueryEditorApp: FC = () => {
     return (
         <BeforeUnload beforeunload={beforeUnload}>
             <QueryEditor
+                dataPreviewRenderer={QueryDataPreview}
                 initialTab={initialTab}
                 metadataEditUrl={metadataEditUrl}
                 onCancel={onCancel}
                 onDeleted={onDeleted}
                 onDirtyChange={onDirtyChange}
                 onFinish={onFinish}
-                previewRenderer={QueryWebPartPreview}
                 queryName={queryName}
                 schemaName={schemaName}
                 showTitle={false}

@@ -13,30 +13,34 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import React, { FC, useEffect } from 'react';
-import { PreviewRendererProps, QueryParseError } from '@labkey/components';
+import React, { FC, useEffect, useRef } from 'react';
+import { DataPreviewRendererProps, QueryParseError } from '@labkey/components';
 
-// QueryWebPart resolves renderTo through jQuery's #id selector, so it must be an element id. Handed a DOM node it
-// reads node.id, which is '' for a node React created, and then renders nothing without erroring. Hard-coded rather
-// than from useId, whose ids contain colons that the selector can't parse.
-const RENDER_TO_ID = 'query-editor-preview';
+const RENDER_TO_PREFIX = 'query-editor-preview';
 
 /**
- * The SDMS data preview: server-rendered DataRegion HTML, as the ExtJS editor did it. Unsaved SQL previews through
- * an ad-hoc session query, so the grid reflects the editor rather than the saved query. The apps will supply a
- * GridPanel-based renderer instead; QueryEditor doesn't care which it gets.
+ * The SDMS data preview: server-rendered DataRegion HTML. Unsaved SQL previews through
+ * an ad-hoc session query, so the grid reflects the editor rather than the saved query.
  */
-export const QueryWebPartPreview: FC<PreviewRendererProps> = ({
+export const QueryDataPreview: FC<DataPreviewRendererProps> = ({
     definition,
     metadataText,
     onErrors,
     queryText,
     runId,
 }) => {
+    const hostRef = useRef<HTMLDivElement>(null);
+
     useEffect(() => {
-        const target = document.getElementById(RENDER_TO_ID);
-        if (!target) return;
-        target.innerHTML = '';
+        const host = hostRef.current;
+        if (!host) return;
+
+        // Anything an earlier run left may still be rendering into its own node; hide it rather than remove it.
+        Array.from(host.children).forEach(child => ((child as HTMLElement).style.display = 'none'));
+
+        const target = document.createElement('div');
+        target.id = `${RENDER_TO_PREFIX}-${runId}`;
+        host.appendChild(target);
 
         const config: Record<string, unknown> = {
             allowChooseQuery: false,
@@ -47,7 +51,7 @@ export const QueryWebPartPreview: FC<PreviewRendererProps> = ({
             errorType: 'json',
             frame: 'none',
             masking: false,
-            renderTo: RENDER_TO_ID,
+            renderTo: target.id,
             schemaName: definition.schemaName,
             title: '',
             failure: (response: { parseErrors?: QueryParseError[] }) => {
@@ -68,14 +72,15 @@ export const QueryWebPartPreview: FC<PreviewRendererProps> = ({
         new window['LABKEY'].QueryWebPart(config);
 
         return () => {
-            // The web part renders into this node directly; React won't clear what it injected.
-            target.innerHTML = '';
+            // Leave the node in the DOM: a request still in flight resolves it by id, and removing it would make
+            // QueryWebPart alert that its render target is gone. React drops it with the host on unmount.
+            target.style.display = 'none';
         };
         // runId is the trigger: it changes on every requested run, and the text is a snapshot taken with it.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [runId]);
 
-    return <div className="query-editor__preview" id={RENDER_TO_ID} />;
+    return <div className="query-editor__preview" ref={hostRef} />;
 };
 
-QueryWebPartPreview.displayName = 'QueryWebPartPreview';
+QueryDataPreview.displayName = 'QueryDataPreview';

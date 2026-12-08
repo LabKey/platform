@@ -72,8 +72,7 @@ module.exports = {
     },{
         name: 'queryEditor',
         title: 'Edit Query',
-        // Read, not Edit: the editor renders a read-only view for users who can't edit. Used in QueryController.SourceQueryAction
-        permissionClasses: ['org.labkey.api.security.permissions.ReadPermission'],
+        permissionClasses: ['org.labkey.api.security.permissions.ReadPermission'], // used in QueryController.SourceQueryAction
         path: './src/client/QueryEditor'
     },{
         name: 'datasetDesigner',
