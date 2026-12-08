@@ -65,11 +65,9 @@ public class GroupMembershipCache
         Selector selector = new SqlSelector(CORE.getSchema(), new SQLFragment(
             "SELECT Members.UserId FROM " + CORE.getTableInfoMembers() + " Members" +
             " JOIN " + CORE.getTableInfoPrincipals() + " Users ON Members.UserId = Users.UserId\n" +
-            " WHERE Members.GroupId = ?" +
-            // order: Site groups, project groups, users
-            " ORDER BY Users.Type, CASE WHEN ( Users.Container IS NULL ) THEN 1 ELSE 2 END, Users.Name", group.getUserId()));
+            " WHERE Members.GroupId = ?", group.getUserId()));
 
-        // Stream, don't getCollection(): groups can have tens of thousands of members, which trips the large-collection warning
+        // The cache must hold every member, so stream past the large-collection warning rather than shrink the load
         List<Integer> members = new ArrayList<>();
         selector.forEach(Integer.class, members::add);
         return new PrincipalArray(members);

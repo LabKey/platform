@@ -3291,12 +3291,9 @@ public class SecurityManager
             List<User> users = new ArrayList<>();
             try
             {
-                User member = addUser(new ValidEmail("member-" + GUID.makeGUID() + "@localhost.xyz"), null).getUser();
-                users.add(member);
-                User inactiveMember = addUser(new ValidEmail("inactive-" + GUID.makeGUID() + "@localhost.xyz"), null).getUser();
-                users.add(inactiveMember);
-                User nonMember = addUser(new ValidEmail("nonmember-" + GUID.makeGUID() + "@localhost.xyz"), null).getUser();
-                users.add(nonMember);
+                User member = newTestUser("member", users);
+                User inactiveMember = newTestUser("inactive", users);
+                User nonMember = newTestUser("nonmember", users);
 
                 addMember(groupA, member);
                 addMember(groupA, inactiveMember);
@@ -3328,6 +3325,13 @@ public class SecurityManager
                 for (User user : users)
                     UserManager.deleteUser(user.getUserId());
             }
+        }
+
+        private static User newTestUser(String prefix, List<User> cleanup) throws Exception
+        {
+            User user = addUser(new ValidEmail(prefix + "-" + GUID.makeGUID() + "@localhost.xyz"), null).getUser();
+            cleanup.add(user);
+            return user;
         }
 
         @Test

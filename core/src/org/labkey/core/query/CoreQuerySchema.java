@@ -62,6 +62,7 @@ import org.labkey.api.security.Group;
 import org.labkey.api.security.SecurityLogger;
 import org.labkey.api.security.SecurityManager;
 import org.labkey.api.security.User;
+import org.labkey.api.security.UserManager;
 import org.labkey.api.security.UserPrincipal;
 import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.AdminPermission;
@@ -870,6 +871,9 @@ public class CoreQuerySchema extends UserSchema
         @Test
         public void testAllActiveUsersCanRead() throws Exception
         {
+            User inactive = createUser();
+            UserManager.setUserActive(getAdmin(), inactive, false);
+
             for (Case testCase : List.of(
                 new Case("NoGrant", null, LockState.Unlocked, false),
                 new Case("SiteUsers", Group.groupUsers, LockState.Unlocked, true),
@@ -885,7 +889,9 @@ public class CoreQuerySchema extends UserSchema
                 assertEquals(testCase.name(), testCase.expected(), allActiveUsersCanRead(project));
                 Set<Integer> readers = userIds(SecurityManager.getUsersWithPermissions(project, Set.of(ReadPermission.class)));
                 TableInfo users = new CoreQuerySchema(getAdmin(), project).getUsers();
-                assertEquals(testCase.name(), readers, new HashSet<>(new TableSelector(users.getColumn("UserId")).getArrayList(Integer.class)));
+                Set<Integer> listed = new HashSet<>(new TableSelector(users.getColumn("UserId")).getArrayList(Integer.class));
+                assertEquals(testCase.name(), readers, listed);
+                assertFalse(testCase.name() + ": inactive user listed", listed.contains(inactive.getUserId()));
             }
         }
 
