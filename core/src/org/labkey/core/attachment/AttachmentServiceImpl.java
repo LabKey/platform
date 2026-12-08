@@ -27,7 +27,9 @@ import org.apache.commons.lang3.mutable.MutableInt;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.After;
 import org.junit.Assert;
+import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.attachments.Attachment;
 import org.labkey.api.attachments.AttachmentDirectory;
@@ -2121,7 +2123,7 @@ public class AttachmentServiceImpl implements AttachmentService
         };
     }
 
-    private static Map<String, Object> getTotalsMetrics()
+    private static Map<String, Long> getTotalsMetrics()
     {
         CoreSchema core = CoreSchema.getInstance();
         SQLFragment stored = SQLFragment.unsafe(" FROM ").append(core.getTableInfoAttachments(), "a").unsafeAppend(" WHERE a.Document IS NOT NULL");
@@ -2135,10 +2137,9 @@ public class AttachmentServiceImpl implements AttachmentService
             .unsafeAppend("(SELECT COALESCE(MAX(a.Size), 0)").append(stored).unsafeAppend(") AS maxSize");
 
         Map<String, Object> row = new SqlSelector(core.getSchema(), sql).getMap();
-        Map<String, Object> totals = new LinkedHashMap<>();
-        // PostgreSQL folds the column aliases to lower case
-        TOTALS_METRICS.forEach(name -> totals.put(name, ((Number) row.get(name.toLowerCase())).longValue()));
-        totals.put("bytesSaved", (Long) totals.get("referencedSize") - (Long) totals.get("storedSize"));
+        Map<String, Long> totals = new LinkedHashMap<>();
+        TOTALS_METRICS.forEach(name -> totals.put(name, ((Number) row.get(name)).longValue()));
+        totals.put("bytesSaved", totals.get("referencedSize") - totals.get("storedSize"));
 
         return totals;
     }
@@ -2165,6 +2166,22 @@ public class AttachmentServiceImpl implements AttachmentService
     public static class TestCase extends Assert
     {
         private static final String _testDirName = "/_jUnitAttachment";
+
+        private AttachmentParent _first;
+        private AttachmentParent _second;
+
+        @Before
+        public void createParents()
+        {
+            _first = new TestAttachmentParent(JunitUtil.getTestContainer());
+            _second = new TestAttachmentParent(JunitUtil.getTestContainer());
+        }
+
+        @After
+        public void deleteParents()
+        {
+            AttachmentService.get().deleteAttachments(List.of(_first, _second));
+        }
 
         @Test
         public void testDirectories() throws IOException
@@ -2489,46 +2506,36 @@ public class AttachmentServiceImpl implements AttachmentService
         {
             User user = TestContext.get().getUser();
             AttachmentService svc = AttachmentService.get();
-            Container c = JunitUtil.getTestContainer();
-            AttachmentParent first = new TestAttachmentParent(c);
-            AttachmentParent second = new TestAttachmentParent(c);
             byte[] bytes = uniqueBytes("dedupe");
 
-            try
+            svc.addAttachments(_first, List.of(new ByteArrayAttachmentFile("a.txt", bytes, "text/plain")), user);
+            // The buffered path must hash identically to the reopenable one
+            svc.addAttachments(_second, List.of(new InputStreamAttachmentFile(new java.io.ByteArrayInputStream(bytes), "b.txt", "text/plain")), user);
+
+            int attachmentId = getAttachmentIds(_first).getFirst();
+            assertEquals("Identical content should be stored once", List.of(attachmentId), getAttachmentIds(_second));
+            assertEquals(DigestUtils.sha256Hex(bytes), new SqlSelector(CoreSchema.getInstance().getScope(), SQLFragment.unsafe("SELECT Hash FROM ")
+                .append(CoreSchema.getInstance().getTableInfoAttachments()).unsafeAppend(" WHERE RowId = ?", attachmentId)).getObject(String.class));
+
+            try (InputStream is = svc.getInputStream(_second, "b.txt"))
             {
-                svc.addAttachments(first, List.of(new ByteArrayAttachmentFile("a.txt", bytes, "text/plain")), user);
-                // The buffered path must hash identically to the reopenable one
-                svc.addAttachments(second, List.of(new InputStreamAttachmentFile(new java.io.ByteArrayInputStream(bytes), "b.txt", "text/plain")), user);
-
-                int attachmentId = getAttachmentIds(first).getFirst();
-                assertEquals("Identical content should be stored once", List.of(attachmentId), getAttachmentIds(second));
-                assertEquals(DigestUtils.sha256Hex(bytes), new SqlSelector(CoreSchema.getInstance().getScope(), SQLFragment.unsafe("SELECT Hash FROM ")
-                    .append(CoreSchema.getInstance().getTableInfoAttachments()).unsafeAppend(" WHERE RowId = ?", attachmentId)).getObject(String.class));
-
-                try (InputStream is = svc.getInputStream(second, "b.txt"))
-                {
-                    assertArrayEquals(bytes, is.readAllBytes());
-                }
-
-                svc.deleteAttachments(first);
-                assertTrue("Content another pointer references must survive a delete", attachmentExists(attachmentId));
-                assertNotNull(svc.getAttachment(second, "b.txt"));
-
-                svc.deleteAttachments(second);
-                assertTrue("Deletes remove only pointers", attachmentExists(attachmentId));
-
-                int deleted;
-                do
-                {
-                    deleted = UnreferencedAttachmentsMaintenanceTask.deleteBatch();
-                }
-                while (deleted > 0);
-                assertFalse("Cleanup should delete content that no pointer references", attachmentExists(attachmentId));
+                assertArrayEquals(bytes, is.readAllBytes());
             }
-            finally
+
+            svc.deleteAttachments(_first);
+            assertTrue("Content another pointer references must survive a delete", attachmentExists(attachmentId));
+            assertNotNull(svc.getAttachment(_second, "b.txt"));
+
+            svc.deleteAttachments(_second);
+            assertTrue("Deletes remove only pointers", attachmentExists(attachmentId));
+
+            int deleted;
+            do
             {
-                svc.deleteAttachments(List.of(first, second));
+                deleted = UnreferencedAttachmentsMaintenanceTask.deleteBatch();
             }
+            while (deleted > 0);
+            assertFalse("Cleanup should delete content that no pointer references", attachmentExists(attachmentId));
         }
 
         // The upgrade hashes existing content in the database; new uploads hash in Java, so both must agree
@@ -2551,26 +2558,16 @@ public class AttachmentServiceImpl implements AttachmentService
         {
             User user = TestContext.get().getUser();
             AttachmentService svc = AttachmentService.get();
-            Container c = JunitUtil.getTestContainer();
-            AttachmentParent first = new TestAttachmentParent(c);
-            AttachmentParent second = new TestAttachmentParent(c);
             byte[] bytes = uniqueBytes("type");
 
-            try
-            {
-                svc.addAttachments(first, List.of(new ByteArrayAttachmentFile("data.csv", bytes, "text/csv")), user);
-                svc.addAttachments(second, List.of(new ByteArrayAttachmentFile("data.txt", bytes, "text/plain")), user);
-                assertEquals(getAttachmentIds(first), getAttachmentIds(second));
-                assertEquals("text/csv", new DatabaseAttachmentFile(svc.getAttachment(first, "data.csv")).getContentType());
-                assertEquals("text/plain", new DatabaseAttachmentFile(svc.getAttachment(second, "data.txt")).getContentType());
+            svc.addAttachments(_first, List.of(new ByteArrayAttachmentFile("data.csv", bytes, "text/csv")), user);
+            svc.addAttachments(_second, List.of(new ByteArrayAttachmentFile("data.txt", bytes, "text/plain")), user);
+            assertEquals(getAttachmentIds(_first), getAttachmentIds(_second));
+            assertEquals("text/csv", new DatabaseAttachmentFile(svc.getAttachment(_first, "data.csv")).getContentType());
+            assertEquals("text/plain", new DatabaseAttachmentFile(svc.getAttachment(_second, "data.txt")).getContentType());
 
-                svc.copyAttachments(first, second, null, user);
-                assertEquals("A copy should keep its source's type", "text/csv", new DatabaseAttachmentFile(svc.getAttachment(second, "data.csv")).getContentType());
-            }
-            finally
-            {
-                svc.deleteAttachments(List.of(first, second));
-            }
+            svc.copyAttachments(_first, _second, null, user);
+            assertEquals("A copy should keep its source's type", "text/csv", new DatabaseAttachmentFile(svc.getAttachment(_second, "data.csv")).getContentType());
         }
 
         @Test
@@ -2578,33 +2575,23 @@ public class AttachmentServiceImpl implements AttachmentService
         {
             User user = TestContext.get().getUser();
             AttachmentService svc = AttachmentService.get();
-            Container c = JunitUtil.getTestContainer();
-            AttachmentParent first = new TestAttachmentParent(c);
-            AttachmentParent second = new TestAttachmentParent(c);
             byte[] bytes = uniqueBytes("metrics");
 
-            try
-            {
-                Map<String, Object> before = getTotalsMetrics();
-                long unknownBefore = getParentTypeMetrics().getOrDefault(AttachmentParentType.UNKNOWN.getUniqueName(), Map.of("pointerCount", 0L)).get("pointerCount");
+            Map<String, Long> before = getTotalsMetrics();
+            long unknownBefore = getParentTypeMetrics().getOrDefault(AttachmentParentType.UNKNOWN.getUniqueName(), Map.of("pointerCount", 0L)).get("pointerCount");
 
-                svc.addAttachments(first, List.of(new ByteArrayAttachmentFile("a.txt", bytes, "text/plain")), user);
-                svc.addAttachments(second, List.of(new ByteArrayAttachmentFile("b.txt", bytes, "text/plain")), user);
+            svc.addAttachments(_first, List.of(new ByteArrayAttachmentFile("a.txt", bytes, "text/plain")), user);
+            svc.addAttachments(_second, List.of(new ByteArrayAttachmentFile("b.txt", bytes, "text/plain")), user);
 
-                Map<String, Object> after = getTotalsMetrics();
-                assertEquals(2L, (Long) after.get("pointerCount") - (Long) before.get("pointerCount"));
-                assertEquals(1L, (Long) after.get("storedCount") - (Long) before.get("storedCount"));
-                assertEquals((long) bytes.length, (Long) after.get("bytesSaved") - (Long) before.get("bytesSaved"));
-                assertEquals(unknownBefore + 2, (long) getParentTypeMetrics().get(AttachmentParentType.UNKNOWN.getUniqueName()).get("pointerCount"));
+            Map<String, Long> after = getTotalsMetrics();
+            assertEquals(2L, after.get("pointerCount") - before.get("pointerCount"));
+            assertEquals(1L, after.get("storedCount") - before.get("storedCount"));
+            assertEquals(bytes.length, after.get("bytesSaved") - before.get("bytesSaved"));
+            assertEquals(unknownBefore + 2, (long) getParentTypeMetrics().get(AttachmentParentType.UNKNOWN.getUniqueName()).get("pointerCount"));
 
-                Map<String, Object> reported = getMetricsProvider().getUsageMetrics();
-                assertEquals("Metrics should be nested under one group", Set.of("attachments"), reported.keySet());
-                assertTrue(((Map<?, ?>) reported.get("attachments")).keySet().containsAll(List.of("pointerCount", "bytesSaved", "byParentType")));
-            }
-            finally
-            {
-                svc.deleteAttachments(List.of(first, second));
-            }
+            Map<String, Object> reported = getMetricsProvider().getUsageMetrics();
+            assertEquals("Metrics should be nested under one group", Set.of("attachments"), reported.keySet());
+            assertTrue(((Map<?, ?>) reported.get("attachments")).keySet().containsAll(List.of("pointerCount", "bytesSaved", "byParentType")));
         }
 
         @Test
@@ -2636,35 +2623,27 @@ public class AttachmentServiceImpl implements AttachmentService
         {
             User user = TestContext.get().getUser();
             AttachmentService svc = AttachmentService.get();
-            Container c = JunitUtil.getTestContainer();
-            AttachmentParent source = new TestAttachmentParent(c);
-            AttachmentParent destination = new TestAttachmentParent(c);
+            AttachmentParent source = _first;
+            AttachmentParent destination = _second;
 
-            try
-            {
-                svc.addAttachments(source, List.of(new ByteArrayAttachmentFile("one.txt", uniqueBytes("one"), "text/plain"), new ByteArrayAttachmentFile("two.txt", uniqueBytes("two"), "text/plain")), user);
+            svc.addAttachments(source, List.of(new ByteArrayAttachmentFile("one.txt", uniqueBytes("one"), "text/plain"), new ByteArrayAttachmentFile("two.txt", uniqueBytes("two"), "text/plain")), user);
 
-                svc.copyAttachments(source, destination, List.of("two.txt"), user);
-                assertEquals(List.of("two.txt"), getNames(svc.getAttachments(destination)));
-                assertEquals("A copy should share content", getAttachmentIds(source).get(1), getAttachmentIds(destination).getFirst());
+            svc.copyAttachments(source, destination, List.of("two.txt"), user);
+            assertEquals(List.of("two.txt"), getNames(svc.getAttachments(destination)));
+            assertEquals("A copy should share content", getAttachmentIds(source).get(1), getAttachmentIds(destination).getFirst());
 
-                svc.copyAttachments(source, destination, List.of("one.txt"), user);
-                assertEquals(getAttachmentIds(source), getAttachmentIds(destination));
-                assertThrows(AttachmentService.DuplicateFilenameException.class, () -> svc.copyAttachments(source, destination, null, user));
+            svc.copyAttachments(source, destination, List.of("one.txt"), user);
+            assertEquals(getAttachmentIds(source), getAttachmentIds(destination));
+            assertThrows(AttachmentService.DuplicateFilenameException.class, () -> svc.copyAttachments(source, destination, null, user));
 
-                new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(CoreSchema.getInstance().getTableInfoAttachmentPointers())
-                    .unsafeAppend(" SET LastIndexed = ?", new Date()).append(pointerWhere(destination)));
-                svc.renameAttachment(destination, "one.txt", "renamed.txt", user);
-                assertNull(svc.getAttachment(destination, "one.txt"));
-                Attachment renamed = svc.getAttachment(destination, "renamed.txt");
-                assertNotNull(renamed);
-                assertNull("Rename should clear LastIndexed so the new name gets indexed", renamed.getLastIndexed());
-                assertNotNull("Renaming a copy must not affect the source", svc.getAttachment(source, "one.txt"));
-            }
-            finally
-            {
-                svc.deleteAttachments(List.of(source, destination));
-            }
+            new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(CoreSchema.getInstance().getTableInfoAttachmentPointers())
+                .unsafeAppend(" SET LastIndexed = ?", new Date()).append(pointerWhere(destination)));
+            svc.renameAttachment(destination, "one.txt", "renamed.txt", user);
+            assertNull(svc.getAttachment(destination, "one.txt"));
+            Attachment renamed = svc.getAttachment(destination, "renamed.txt");
+            assertNotNull(renamed);
+            assertNull("Rename should clear LastIndexed so the new name gets indexed", renamed.getLastIndexed());
+            assertNotNull("Renaming a copy must not affect the source", svc.getAttachment(source, "one.txt"));
         }
 
         @Test
