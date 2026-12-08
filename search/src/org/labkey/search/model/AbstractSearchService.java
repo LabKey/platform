@@ -1741,7 +1741,12 @@ public abstract class AbstractSearchService implements SearchService, ShutdownLi
         public void testRunnableSource()
         {
             Consumer<TaskIndexingQueue> lambda = _ -> {};
-            Consumer<TaskIndexingQueue> anonymous = _ -> {};
+            @SuppressWarnings("Convert2Lambda") // Covers the AbstractSearchService$1 class-name form
+            Consumer<TaskIndexingQueue> anonymous = new Consumer<>()
+            {
+                @Override
+                public void accept(TaskIndexingQueue q) {}
+            };
             assertEquals("AbstractSearchService", getRunnableSource(lambda));
             assertEquals("AbstractSearchService", getRunnableSource(anonymous));
             assertEquals("AbstractSearchService", getRunnableSource((Consumer<TaskIndexingQueue>) TestCase::ignore));
