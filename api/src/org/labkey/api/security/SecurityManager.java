@@ -149,6 +149,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1600,17 +1601,19 @@ public class SecurityManager
         return false;
     }
 
-    // TODO: getAddMemberError() now uses the cache (see #14383), but this is still an n^2 algorithm. Better would be for this
-    // method to validate an entire collection of candidates at once, and switch getAddMemberError() to call getValidPrincipals()
-    // with a singleton.
     public static <K extends UserPrincipal> Collection<K> getValidPrincipals(Group group, Collection<K> candidates)
     {
         Collection<K> valid = new LinkedList<>();
+        if (null == group)
+            return valid;
+
+        // One load of the group's members beats a membership lookup per candidate, since callers may pass every active user
+        PrincipalArray members = GroupMembershipCache.getGroupMembers(group);
 
         // don't suggest groups that will result in errors (i.e. circular relation, already member, etc.)
         for (K candidate : candidates)
         {
-            if (null == getAddMemberError(group, candidate))
+            if (null == getAddMemberError(group, candidate, p -> members.contains(p.getUserId())))
                 valid.add(candidate);
         }
 
@@ -1619,6 +1622,12 @@ public class SecurityManager
 
     // Return an error message if principal can't be added to the group, otherwise return null
     public static String getAddMemberError(Group group, UserPrincipal principal)
+    {
+        // The principal's own memberships are small; the group's member list may be huge
+        return getAddMemberError(group, principal, p -> GroupMembershipCache.getGroupMemberships(p.getUserId()).contains(group.getUserId()));
+    }
+
+    private static String getAddMemberError(Group group, UserPrincipal principal, Predicate<UserPrincipal> isMember)
     {
         if (null == group)
             return NULL_GROUP_ERROR_MESSAGE;
@@ -1629,9 +1638,7 @@ public class SecurityManager
         if (group.isGuests() || group.isUsers())
             return "Can't add a member to the " + group.getName() + " group";
 
-        Set<UserPrincipal> members = getGroupMembers(group, MemberType.ALL_GROUPS_AND_USERS);
-
-        if (members.contains(principal))
+        if (isMember.test(principal))
             return ALREADY_A_MEMBER_ERROR_MESSAGE;
 
         // End of checks for a user
