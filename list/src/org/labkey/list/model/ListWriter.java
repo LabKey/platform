@@ -16,13 +16,11 @@
 
 package org.labkey.list.model;
 
-import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.admin.FolderArchiveDataTypes;
 import org.labkey.api.admin.FolderExportContext;
-import org.labkey.api.attachments.AttachmentParent;
-import org.labkey.api.attachments.AttachmentService;
+import org.labkey.api.attachments.AttachmentArchiveWriter;
 import org.labkey.api.data.BaseColumnInfo;
 import org.labkey.api.data.ColumnHeaderType;
 import org.labkey.api.data.ColumnInfo;
@@ -46,8 +44,6 @@ import org.labkey.api.query.QueryService;
 import org.labkey.api.security.User;
 import org.labkey.api.study.StudyService;
 import org.labkey.api.util.ExceptionUtil;
-import org.labkey.api.util.FileNameUniquifier;
-import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.XmlBeansUtil;
 import org.labkey.api.writer.VirtualFile;
@@ -58,14 +54,9 @@ import org.labkey.data.xml.TablesType;
 import org.labkey.list.view.ListItemAttachmentParent;
 import org.labkey.list.xml.ListsDocument;
 
-import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.PrintWriter;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -190,7 +181,8 @@ public class ListWriter
                         tsvWriter.write(out);
                     }
 
-                    writeAttachments(ti, def, c, listsDir, exportPhiLevel, sort);
+                    AttachmentArchiveWriter.write(ti, column -> !shouldRemovePhi(exportPhiLevel, column), ti.getColumn("EntityId"),
+                        entityId -> new ListItemAttachmentParent(entityId, c), null, sort, listsDir, def.getName(), ctx.getLogger());
                 }
             }
         }
@@ -262,74 +254,6 @@ public class ListWriter
         if (null != def.getCategory()) settings.setCategory(def.getCategory().toString());
 
         if (def.getFileAttachmentIndex()) settings.setFileAttachmentIndex(def.getFileAttachmentIndex());
-    }
-
-    private void writeAttachments(TableInfo ti, ListDefinition def, Container c, VirtualFile listsDir, PHI exportPhiLevel, @Nullable Sort sort) throws SQLException, IOException
-    {
-        List<ColumnInfo> attachmentColumns = new ArrayList<>();
-
-        for (DomainProperty prop : def.getDomain().getProperties())
-        {
-            if (prop.getPropertyDescriptor().getPropertyType() == PropertyType.ATTACHMENT)
-            {
-                ColumnInfo column = ti.getColumn(prop.getName());
-
-                // Don't export columns at or above the export PHI level if PHI columns are being skipped
-                if (shouldRemovePhi(exportPhiLevel, column))
-                    continue;
-
-                attachmentColumns.add(column);
-            }
-        }
-
-        if (!attachmentColumns.isEmpty())
-        {
-            VirtualFile listDir = listsDir.getDir(def.getName());
-            Map<String, FileNameUniquifier> uniquifiers = new HashMap<>();
-
-            for (ColumnInfo attachmentColumn : attachmentColumns)
-                uniquifiers.put(attachmentColumn.getName(), new FileNameUniquifier());
-
-            List<ColumnInfo> selectColumns = new ArrayList<>(attachmentColumns);
-            selectColumns.addFirst(ti.getColumn("EntityId"));
-
-            // Import pairs uniquified file names to TSV rows by position, so this must match the TSV's row order
-            try (ResultSet rs = QueryService.get().getSelectBuilder(ti).columns(selectColumns).sort(sort).select(false))
-            {
-                while (rs.next())
-                {
-                    String entityId = rs.getString(1);
-                    AttachmentParent listItemParent = new ListItemAttachmentParent(entityId, c);
-
-                    rs.getString(1);
-                    int sqlColumn = 2;
-
-                    for (ColumnInfo attachmentColumn : attachmentColumns)
-                    {
-                        String filename = rs.getString(sqlColumn++);
-
-                        // Item might not have an attachment in this column
-                        if (null == filename)
-                            continue;
-
-                        String columnName = attachmentColumn.getName();
-                        VirtualFile columnDir = listDir.getDir(columnName);
-                        // Take the slot even if the file is missing; import still counts this row
-                        String archiveName = uniquifiers.get(columnName).uniquify(filename);
-
-                        try (InputStream is = AttachmentService.get().getInputStream(listItemParent, filename); OutputStream os = columnDir.getOutputStream(archiveName))
-                        {
-                            FileUtil.copyData(is, os);
-                        }
-                        catch (FileNotFoundException e)
-                        {
-                            // Shouldn't happen... but just skip this file in production if it does
-                            assert false;
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private Collection<ColumnInfo> getColumnsToExport(TableInfo tinfo, boolean metaData, PHI exportPhiLevel)

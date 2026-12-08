@@ -96,11 +96,6 @@ public class DataClassAttachmentExportImportTestCase extends Assert
     @AfterClass
     public static void cleanup()
     {
-        _dataClass = null;
-        _source = null;
-        _target = null;
-        _user = null;
-
         deleteTestContainers();
     }
 

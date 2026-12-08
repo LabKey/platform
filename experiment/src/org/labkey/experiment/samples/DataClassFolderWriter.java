@@ -21,19 +21,23 @@ import org.labkey.api.admin.FolderArchiveDataTypes;
 import org.labkey.api.admin.FolderExportContext;
 import org.labkey.api.admin.FolderWriter;
 import org.labkey.api.admin.FolderWriterFactory;
+import org.labkey.api.attachments.AttachmentArchiveWriter;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.Sort;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.api.ExpDataClass;
 import org.labkey.api.exp.api.ExperimentService;
+import org.labkey.api.exp.query.ExpDataClassDataTable;
 import org.labkey.api.exp.query.ExpSchema;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.writer.VirtualFile;
 import org.labkey.experiment.XarExporter;
+import org.labkey.experiment.api.ExpDataClassAttachmentParent;
 import org.labkey.experiment.xar.XarExportSelection;
 
 import java.io.OutputStream;
@@ -154,7 +158,8 @@ public abstract class DataClassFolderWriter extends AbstractExpFolderWriter
                         Sort sort = new Sort(FieldKey.fromParts("RowId"));
                         writeTsv(tinfo, columns, filter, sort, dir, DATA_CLASS_PREFIX + dataClass.getName());
 
-                        writeAttachments(ctx.getContainer(), tinfo, filter, sort, dir, ctx.getLogger());
+                        AttachmentArchiveWriter.write(tinfo, this::isExportable, tinfo.getColumn(FieldKey.fromParts(ExpDataClassDataTable.Column.LSID)),
+                            lsid -> new ExpDataClassAttachmentParent(ctx.getContainer(), Lsid.parse(lsid)), filter, sort, dir, tinfo.getName(), ctx.getLogger());
                     }
                 }
             }

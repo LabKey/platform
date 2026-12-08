@@ -139,7 +139,7 @@ public class ListAttachmentExportImportTestCase extends ListQueryUpdateService.L
     @Test
     public void duplicateAttachmentNamesSurviveExportImport() throws Exception
     {
-        // Heap order Zeta, Alpha differs from PK order Alpha, Zeta
+        // An unsorted select returns insertion order (Zeta, Alpha), unlike the TSV's key order (Alpha, Zeta)
         insertRow("Zeta", "zeta-content");
         insertRow("Alpha", "alpha-content");
 
