@@ -1337,8 +1337,6 @@ public class QueryController extends SpringActionController
             if (null == _queryDef)
                 throw new NotFoundException("Could not find the query '" + form.getQueryName() + "' in the schema '" + form.getSchemaName() + "'");
 
-            // The React app loads everything else, including the parse errors and the module-query warning, through
-            // GetQueryEditorDefinitionAction.
             return ModuleHtmlView.get(ModuleLoader.getInstance().getModule("core"), ModuleHtmlView.getGeneratedViewPath("queryEditor"));
         }
 
@@ -1355,11 +1353,13 @@ public class QueryController extends SpringActionController
 
 
     /**
-     * Renames a query definition, rejecting a name already taken by another query or table (Issue 17766) and
-     * rewriting the tableName in its XML metadata to match (Issue 40895). Call after any metadata edit, so the
-     * rewrite lands on the metadata being saved. Returns false, with errors populated, if the name is taken.
+     * Renames a query definition, returning false with errors populated when the name is already taken by
+     * another query or table (Issue 17766). Also rewrites the tableName in its XML metadata to match
+     * (Issue 40895), so call this after any metadata edit and the rewrite lands on the metadata being saved.
+     * A no-op returning true when the name is unchanged or not supplied: the duplicate check would otherwise
+     * match the query against itself and reject every ordinary save.
      */
-    private static boolean renameQueryDefinition(QueryDefinition queryDef, String newName, UserSchema schema, Container container, Errors errors) throws XmlException
+    private static boolean tryRenameQueryDefinition(QueryDefinition queryDef, String newName, UserSchema schema, Container container, Errors errors) throws XmlException
     {
         if (StringUtils.isEmpty(newName) || newName.equalsIgnoreCase(queryDef.getName()))
             return true;
@@ -1395,10 +1395,6 @@ public class QueryController extends SpringActionController
     }
 
 
-    /**
-     * Everything the React query editor needs to render a query: its source, its properties, and what this user is
-     * allowed to change. Read-only; every edit flag here is advisory, and the save and delete actions re-check.
-     */
     @RequiresPermission(ReadPermission.class)
     @Action(ActionType.SelectMetaData.class)
     public static class GetQueryEditorDefinitionAction extends ReadOnlyApiAction<SourceForm>
@@ -1465,12 +1461,22 @@ public class QueryController extends SpringActionController
                 response.put("moduleSqlDirectory", mcqd.getSqlFile().getParent());
             }
 
+            // Parsing is the one step here that runs the query's own SQL. A query broken badly enough to
+            // throw rather than report a parse error must still open, or the editor cannot be used to fix
+            // it; report the failure as the parse error it stands in for.
             JSONArray parseErrors = new JSONArray();
-            for (QueryException qpe : queryDef.getParseErrors(schema))
+            try
             {
-                parseErrors.put(qpe instanceof QueryParseException qpex
-                        ? qpex.toJSON(queryDef.getSql())
-                        : new JSONObject().put("msg", Objects.toString(qpe.getMessage(), qpe.toString())));
+                for (QueryException qpe : queryDef.getParseErrors(schema))
+                {
+                    parseErrors.put(qpe instanceof QueryParseException qpex
+                            ? qpex.toJSON(queryDef.getSql())
+                            : new JSONObject().put("msg", Objects.toString(qpe.getMessage(), qpe.toString())));
+                }
+            }
+            catch (Exception x)
+            {
+                parseErrors.put(new JSONObject().put("msg", Objects.toString(x.getMessage(), x.toString())));
             }
             response.put("parseErrors", parseErrors);
 
@@ -1653,8 +1659,6 @@ public class QueryController extends SpringActionController
                     queryDef.setSql(form.ff_queryText);
                 }
 
-                // Only touch the metadata when the caller sent the field. Without this a properties-only save, such
-                // as a rename, reads as "set the metadata to null" and silently deletes it.
                 String metadataText = StringUtils.trimToNull(form.ff_metadataText);
                 if (form.hasMetadataText() && !Objects.equals(metadataText, queryDef.getMetadataXml()))
                 {
@@ -1696,7 +1700,7 @@ public class QueryController extends SpringActionController
                         queryDef.setIsHidden(form.hidden);
 
                     // Last, so the metadata tableName rewrite lands on the metadata set above.
-                    if (!renameQueryDefinition(queryDef, form.name, _schema, getContainer(), errors))
+                    if (!tryRenameQueryDefinition(queryDef, form.name, _schema, getContainer(), errors))
                         return null;
                 }
 
@@ -8754,6 +8758,8 @@ public class QueryController extends SpringActionController
 
             // @RequiresPermission(ReadPermission.class)
             assertForReadPermission(user, false,
+                new GetQueryEditorDefinitionAction(),
+                new GetQueryDependentsAction(),
                 new BrowseAction(),
                 new BeginAction(),
                 controller.new SchemaAction(),
@@ -8810,6 +8816,7 @@ public class QueryController extends SpringActionController
             // @RequiresPermission(AdminPermission.class)
             assertForAdminPermission(user,
                 new DeleteQueryAction(),
+                new DeleteQueryApiAction(),
                 controller.new MetadataQueryAction(),
                 controller.new NewQueryAction(),
                 new SaveSourceQueryAction(),
@@ -8849,6 +8856,7 @@ public class QueryController extends SpringActionController
             // In addition to administrators (tested above), trusted analysts who are editors can create and edit queries
             assertTrustedEditorPermission(
                 new DeleteQueryAction(),
+                new DeleteQueryApiAction(),
                 controller.new MetadataQueryAction(),
                 controller.new NewQueryAction(),
                 new SaveSourceQueryAction()
@@ -8871,7 +8879,7 @@ public class QueryController extends SpringActionController
         @Before
         public void setUp()
         {
-            _c = createContainer("queryEditorSave");
+            _c = getSharedContainer("queryEditor");
             _admin = getAdmin();
         }
 

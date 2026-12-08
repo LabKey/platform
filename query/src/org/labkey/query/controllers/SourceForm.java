@@ -19,7 +19,6 @@ package org.labkey.query.controllers;
 import org.jetbrains.annotations.NotNull;
 import org.json.XML;
 import org.labkey.api.action.HasBindParameters;
-import org.labkey.api.query.QueryAction;
 import org.labkey.api.query.SchemaKey;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.ViewContext;
@@ -37,7 +36,6 @@ public class SourceForm extends ViewForm implements HasBindParameters
     public String queryName;
     public String ff_queryText;
     public String ff_metadataText;
-    public QueryAction ff_redirect = QueryAction.sourceQuery;
 
     // Query properties, edited alongside the source by the React editor. Null means "not supplied, leave alone",
     // which is what the properties-less callers rely on.
@@ -103,11 +101,6 @@ public class SourceForm extends ViewForm implements HasBindParameters
     {
         return _metadataTextSupplied;
     }
-    public void setFf_redirect(String action)
-    {
-        ff_redirect = QueryAction.valueOf(action);
-    }
-
     public String getName()
     {
         return name;
