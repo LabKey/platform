@@ -35,6 +35,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -133,11 +134,19 @@ public class ResponseHelper
     // reset() rather than resetBuffer(), which leaves getOutputStream() throwing after an earlier getWriter()
     private static void reset(HttpServletResponse response, Set<String> headersToClear)
     {
+        // The file sandbox belongs to the Content-Type being cleared, so it must not carry over to an error page
+        boolean dropFileSandbox = headersToClear.contains("Content-Type");
+        String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
         Map<String, List<String>> kept = new CaseInsensitiveLinkedHashMap<>();
         for (String name : response.getHeaderNames())
         {
             if (!headersToClear.contains(name) && !kept.containsKey(name))
-                kept.put(name, List.copyOf(response.getHeaders(name)));
+            {
+                Collection<String> values = response.getHeaders(name);
+                if (dropFileSandbox && cspHeader.equalsIgnoreCase(name))
+                    values = values.stream().filter(value -> !FILE_SANDBOX_POLICY.equals(value)).toList();
+                kept.put(name, List.copyOf(values));
+            }
         }
         //noinspection ServletResponseReset
         response.reset();
@@ -228,17 +237,28 @@ public class ResponseHelper
         response.setHeader("Content-Disposition", type.toHeaderValue(filename));
     }
 
+    // Without allow-scripts nothing runs; allow-same-origin keeps the session cookie on relative resources
+    public static final String FILE_SANDBOX_POLICY = "sandbox allow-same-origin";
+
     /**
      * GH Issue 1972: keep script in a user-supplied file (SVG, HTML, XML) from running in this origin when the browser
      * opens it directly. Call after the content type is final and before the body is written.
      */
     public static void setFileSecurityHeaders(HttpServletResponse response)
     {
+        setFileSecurityHeaders(response, true);
+    }
+
+    /** @param sandbox false only for content no user can supply or replace */
+    public static void setFileSecurityHeaders(HttpServletResponse response, boolean sandbox)
+    {
         response.setHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME, "nosniff");
+        if (!sandbox)
+            return;
         // Browser PDF viewers won't render in a sandboxed document, and PDF script can't reach the page origin
         String baseType = StringUtils.substringBefore(StringUtils.trimToEmpty(response.getContentType()), ";").trim();
         if (!MimeMap.MimeType.PDF.getContentType().equalsIgnoreCase(baseType))
-            response.addHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName(), "sandbox");
+            response.addHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName(), FILE_SANDBOX_POLICY);
     }
 
     /**
@@ -471,6 +491,29 @@ public class ResponseHelper
                         assertEquals(c.description() + ": " + name, values, response.getHeaders(name));
                 });
             }
+        }
+
+        @Test
+        public void testResetDropsFileSandbox()
+        {
+            MockHttpServletResponse response = sandboxedFileResponse();
+            resetContent(response);
+            assertEquals(List.of("default-src 'self'"), response.getHeaders(CSP));
+
+            // resetBody keeps the Content-Type, so the body it rewrites still needs the sandbox
+            response = sandboxedFileResponse();
+            resetBody(response);
+            assertEquals(List.of("default-src 'self'", FILE_SANDBOX_POLICY), response.getHeaders(CSP));
+        }
+
+        private static MockHttpServletResponse sandboxedFileResponse()
+        {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            response.setHeader(CSP, "default-src 'self'");
+            response.setContentType("text/html");
+            setFileSecurityHeaders(response);
+            assertEquals(List.of("default-src 'self'", FILE_SANDBOX_POLICY), response.getHeaders(CSP));
+            return response;
         }
 
         @Test

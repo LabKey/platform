@@ -1859,7 +1859,7 @@ public class AttachmentServiceImpl implements AttachmentService
             MockHttpServletResponse response = new MockHttpServletResponse();
             svc.download(response, attachParent, "doc.pdf", true);
             assertEquals(pdfType, response.getContentType());
-            assertFalse(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains("sandbox"));
+            assertFalse(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
             svc.deleteAttachment(attachParent, "doc.pdf", user);
 
 
@@ -2080,7 +2080,7 @@ public class AttachmentServiceImpl implements AttachmentService
                     String label = name + " served as " + response.getContentType();
                     assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
                     boolean servedAsPdf = Strings.CI.startsWith(response.getContentType(), pdfType);
-                    assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains("sandbox"));
+                    assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
                 }
             }
             finally
