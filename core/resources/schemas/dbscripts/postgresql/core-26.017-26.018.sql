@@ -3,6 +3,9 @@
  *
  * Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0
  */
+
+-- @LongRunningScript('hashing and deduplicating all database attachments')
+
 -- Deduplicated content can sit behind many uploads, so each pointer keeps the type its upload declared
 ALTER TABLE core.AttachmentPointers ADD Type VARCHAR(500) DEFAULT 'text/plain';
 UPDATE core.AttachmentPointers ap SET Type = a.Type FROM core.Attachments a WHERE a.RowId = ap.AttachmentId;
