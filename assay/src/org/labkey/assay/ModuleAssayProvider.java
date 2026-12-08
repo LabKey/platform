@@ -76,6 +76,7 @@ import org.springframework.validation.BindException;
 import org.springframework.web.servlet.ModelAndView;
 
 import java.io.IOException;
+import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -106,7 +107,15 @@ public class ModuleAssayProvider extends TsvAssayProvider
         }
     }
 
-    public static final String NESTED_VIEW_NAME = "nested";
+    private static final String NESTED_VIEW_NAME = "nested";
+
+    public static void includeNestedView(HttpView<?> wrapper, Writer out) throws Exception
+    {
+        ModelAndView nested = wrapper.getView(NESTED_VIEW_NAME);
+        if (nested == null)
+            throw new IllegalStateException("expected nested view");
+        wrapper.include(nested, out);
+    }
 
     private static final String UPLOAD_VIEW_FILENAME = "upload.html";
     private static final String BEGIN_VIEW_FILENAME = "begin.html";

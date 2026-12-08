@@ -4,12 +4,8 @@
  * Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0
  */
 
-// Opens the run's QC flags in a modal; users who can update may toggle Enabled and edit Comment, then the page reloads.
 function showQCFlagToggleWindow(schemaName, runId, editable) {
     var canUpdate = editable && LABKEY.user.canUpdate;
-    var encode = function (value) {
-        return LABKEY.Utils.encodeHtml(value == null ? '' : String(value));
-    };
     var errorMessage = function (error, fallback) {
         return error && error.exception ? error.exception : fallback;
     };
@@ -43,13 +39,13 @@ function showQCFlagToggleWindow(schemaName, runId, editable) {
                 rows.forEach(function (row) {
                     html.push(
                         '<tr>',
-                        '<td><input type="checkbox" name="enabled" aria-label="Enabled: ', encode(row.FlagType), '"',
+                        '<td><input type="checkbox" name="enabled" aria-label="Enabled: ', LABKEY.Utils.encodeHtml(row.FlagType), '"',
                             row.Enabled ? ' checked' : '', canUpdate ? '' : ' disabled', '></td>',
-                        '<td class="text-nowrap">', encode(row.FlagType), '</td>',
-                        '<td>', encode(row.Description), '</td>',
+                        '<td class="text-nowrap">', LABKEY.Utils.encodeHtml(row.FlagType), '</td>',
+                        '<td>', LABKEY.Utils.encodeHtml(row.Description), '</td>',
                         '<td>', canUpdate
-                            ? '<textarea name="comment" class="form-control" rows="1" aria-label="Comment: ' + encode(row.FlagType) + '">' + encode(row.Comment) + '</textarea>'
-                            : encode(row.Comment), '</td>',
+                            ? '<textarea name="comment" class="form-control" rows="1" aria-label="Comment: ' + LABKEY.Utils.encodeHtml(row.FlagType) + '">' + LABKEY.Utils.encodeHtml(row.Comment) + '</textarea>'
+                            : LABKEY.Utils.encodeHtml(row.Comment), '</td>',
                         '</tr>'
                     );
                 });
@@ -78,9 +74,15 @@ function showQCFlagToggleWindow(schemaName, runId, editable) {
                     body.find('tbody tr').each(function (i) {
                         var tr = $(this), orig = rows[i];
                         var enabled = tr.find('[name=enabled]').prop('checked');
-                        var comment = tr.find('[name=comment]').val();
-                        if (enabled !== orig.Enabled || comment !== (orig.Comment || ''))
-                            updates.push({ RowId: orig.RowId, Enabled: enabled, Comment: comment });
+                        var textarea = tr.find('[name=comment]')[0];
+                        // defaultValue has the browser's normalization of the stored comment (CRLF, leading newline), so it compares cleanly with value.
+                        var commentChanged = textarea.value !== textarea.defaultValue;
+                        if (enabled !== orig.Enabled || commentChanged) {
+                            var update = { RowId: orig.RowId, Enabled: enabled };
+                            if (commentChanged)
+                                update.Comment = textarea.value;
+                            updates.push(update);
+                        }
                     });
                     if (!updates.length) {
                         modal.modal('hide');
