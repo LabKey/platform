@@ -16,7 +16,7 @@
     "lint-fix": "eslint --fix"
   },
   "dependencies": {
-    "@labkey/components": "7.80.1-fb-package-updates-12-8.2",
+    "@labkey/components": "7.81.2-fb-package-updates-12-8.0",
     "@labkey/themes": "1.10.0"
   },
   "devDependencies": {
