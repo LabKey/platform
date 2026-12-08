@@ -88,6 +88,12 @@ public class GroupMembershipCache
         return CACHE.get(GROUP_MEMBERS_PREFIX + group.getUserId(), group, GROUP_MEMBERS_LOADER);
     }
 
+    // For tests: whether this group's direct member list is currently cached, without loading it
+    static boolean isGroupMembersCached(Group group)
+    {
+        return CACHE.get(GROUP_MEMBERS_PREFIX + group.getUserId()) != null;
+    }
+
     static void handleGroupChange(Group group, UserPrincipal principal)
     {
         // very slight overkill

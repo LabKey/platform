@@ -98,6 +98,7 @@ import org.labkey.api.settings.StartupPropertyEntry;
 import org.labkey.api.usageMetrics.UsageMetricsProvider;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.DateUtil;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
@@ -3271,6 +3272,53 @@ public class SecurityManager
         private void addMemberToGroupVerifyResponse(Group group, UserPrincipal principal, String expectedResponse)
         {
             assertEquals(expectedResponse, getAddMemberError(group, principal));
+        }
+
+        // GH Issue 1990
+        @Test
+        public void testAddMemberErrorDoesNotLoadGroupMembers() throws Exception
+        {
+            User admin = TestContext.get().getUser();
+            List<User> users = new ArrayList<>();
+            try
+            {
+                User member = addUser(new ValidEmail("member-" + GUID.makeGUID() + "@localhost.xyz"), null).getUser();
+                users.add(member);
+                User inactiveMember = addUser(new ValidEmail("inactive-" + GUID.makeGUID() + "@localhost.xyz"), null).getUser();
+                users.add(inactiveMember);
+                User nonMember = addUser(new ValidEmail("nonmember-" + GUID.makeGUID() + "@localhost.xyz"), null).getUser();
+                users.add(nonMember);
+
+                addMember(groupA, member);
+                addMember(groupA, inactiveMember);
+                addMember(groupA, groupB);
+                UserManager.setUserActive(admin, inactiveMember, false);
+                inactiveMember = UserManager.getUser(inactiveMember.getUserId());
+                assertNotNull(inactiveMember);
+                assertFalse(inactiveMember.isActive());
+
+                GroupMembershipCache.handleGroupChange(groupA, groupA);
+                assertFalse("Precondition: group member list should not be cached", GroupMembershipCache.isGroupMembersCached(groupA));
+
+                record Case(String label, UserPrincipal principal, String expected) {}
+                for (Case c : List.of(
+                    new Case("active user member", member, ALREADY_A_MEMBER_ERROR_MESSAGE),
+                    new Case("inactive user member", inactiveMember, ALREADY_A_MEMBER_ERROR_MESSAGE),
+                    new Case("group member", groupB, ALREADY_A_MEMBER_ERROR_MESSAGE),
+                    new Case("non-member user", nonMember, null)))
+                {
+                    assertEquals(c.label(), c.expected(), getAddMemberError(groupA, c.principal()));
+                }
+
+                assertFalse("getAddMemberError() loaded the group's full member list into GroupMembershipCache", GroupMembershipCache.isGroupMembersCached(groupA));
+
+                assertEquals(List.of(nonMember), new ArrayList<>(getValidPrincipals(groupA, List.of(member, inactiveMember, nonMember))));
+            }
+            finally
+            {
+                for (User user : users)
+                    UserManager.deleteUser(user.getUserId());
+            }
         }
 
         @Test
