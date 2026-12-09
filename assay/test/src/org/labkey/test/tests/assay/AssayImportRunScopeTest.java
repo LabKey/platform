@@ -100,7 +100,7 @@ public class AssayImportRunScopeTest extends BaseWebDriverTest
     {
         ImportRunResponse runB = importRun(createDefaultConnection(), pathB(), _assayB, null, null);
 
-        expectStatus(404, () -> importRun(as(EDITOR), pathA(), _assayA, null, runB.getRunId()));
+        expectStatus(404, () -> importRunAs(EDITOR, pathA(), _assayA, null, runB.getRunId()));
         assertNull("Run in other folder should not be replaced", replacedBy(pathB(), runB.getRunId()));
     }
 
@@ -109,7 +109,7 @@ public class AssayImportRunScopeTest extends BaseWebDriverTest
     {
         ImportRunResponse runB = importRun(createDefaultConnection(), pathB(), _assayB, null, null);
 
-        expectStatus(404, () -> importRun(as(EDITOR), pathA(), _assayA, runB.getBatchId(), null));
+        expectStatus(404, () -> importRunAs(EDITOR, pathA(), _assayA, runB.getBatchId(), null));
         assertEquals("Batch in other folder should not gain a run", 1, runsInBatch(pathB(), runB.getBatchId()));
     }
 
@@ -118,7 +118,7 @@ public class AssayImportRunScopeTest extends BaseWebDriverTest
     {
         ImportRunResponse otherRun = importRun(createDefaultConnection(), pathA(), _otherAssayA, null, null);
 
-        expectStatus(404, () -> importRun(as(EDITOR), pathA(), _assayA, null, otherRun.getRunId()));
+        expectStatus(404, () -> importRunAs(EDITOR, pathA(), _assayA, null, otherRun.getRunId()));
     }
 
     @Test
@@ -126,24 +126,23 @@ public class AssayImportRunScopeTest extends BaseWebDriverTest
     {
         ImportRunResponse runA = importRun(createDefaultConnection(), pathA(), _assayA, null, null);
 
-        expectStatus(403, () -> importRun(as(AUTHOR), pathA(), _assayA, null, runA.getRunId()));
+        expectStatus(403, () -> importRunAs(AUTHOR, pathA(), _assayA, null, runA.getRunId()));
         assertNull("Run should not be replaced without update permission", replacedBy(pathA(), runA.getRunId()));
     }
 
     @Test
     public void testSameFolderImportsStillWork() throws Exception
     {
-        Connection editor = as(EDITOR);
-        ImportRunResponse first = importRun(editor, pathA(), _assayA, null, null);
+        ImportRunResponse first = importRunAs(EDITOR, pathA(), _assayA, null, null);
 
-        ImportRunResponse sameBatch = importRun(editor, pathA(), _assayA, first.getBatchId(), null);
+        ImportRunResponse sameBatch = importRunAs(EDITOR, pathA(), _assayA, first.getBatchId(), null);
         assertEquals("Run should join the existing batch", first.getBatchId(), sameBatch.getBatchId());
 
-        ImportRunResponse reRun = importRun(editor, pathA(), _assayA, null, first.getRunId());
+        ImportRunResponse reRun = importRunAs(EDITOR, pathA(), _assayA, null, first.getRunId());
         assertEquals("Old run should be replaced by the re-import", Integer.valueOf(reRun.getRunId()), replacedBy(pathA(), first.getRunId()));
 
         // A run can only be replaced once
-        expectStatus(404, () -> importRun(editor, pathA(), _assayA, null, first.getRunId()));
+        expectStatus(404, () -> importRunAs(EDITOR, pathA(), _assayA, null, first.getRunId()));
     }
 
     private ImportRunResponse importRun(Connection cn, String path, int assayId, @Nullable Integer batchId, @Nullable Integer reRunId) throws Exception
@@ -165,9 +164,18 @@ public class AssayImportRunScopeTest extends BaseWebDriverTest
         return command.execute(cn, path);
     }
 
-    private Connection as(String user) throws Exception
+    // Impersonation sticks to the shared session, so always stop it before the admin calls that follow
+    private ImportRunResponse importRunAs(String user, String path, int assayId, @Nullable Integer batchId, @Nullable Integer reRunId) throws Exception
     {
-        return createDefaultConnection().impersonate(user);
+        Connection cn = createDefaultConnection().impersonate(user);
+        try
+        {
+            return importRun(cn, path, assayId, batchId, reRunId);
+        }
+        finally
+        {
+            cn.stopImpersonating();
+        }
     }
 
     private interface ApiCall
