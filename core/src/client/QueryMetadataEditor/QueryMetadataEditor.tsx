@@ -97,8 +97,7 @@ class QueryMetadataEditor extends PureComponent<any, Partial<IAppState>> {
                 })
                 .catch(error => {
                     this.setState(() => ({
-                        messages: messages.set(0, { message: error.exception, messageType: 'danger' }),
-                        error: resolveErrorMessage(error)
+                        error: resolveErrorMessage(error),
                     }));
                 });
         }

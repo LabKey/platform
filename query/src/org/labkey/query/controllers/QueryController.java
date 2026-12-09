@@ -1689,7 +1689,8 @@ public class QueryController extends SpringActionController
                     if (!queryDef.getDefinitionContainer().getId().equals(getContainer().getId()))
                         throw new NotFoundException("Query not found");
 
-                    if (form.description != null)
+                    if (form.description != null && !StringUtils.equals(StringUtils.trimToNull(form.description),
+                            StringUtils.trimToNull(queryDef.getDescription())))
                         queryDef.setDescription(StringUtils.trimToNull(form.description));
                     if (form.inheritable != null)
                         queryDef.setCanInherit(form.inheritable);
