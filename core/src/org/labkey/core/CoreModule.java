@@ -1200,14 +1200,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             .filter(DataLoaderFactory::indexable)
             .forEach(ss::addDocumentParser);
 
-        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(
-            AppProps.OPTIONAL_NO_GUESTS,
-            "No Guest Account",
-            "Disable the guest account",
-            false,
-            false,
-            FeatureType.Optional
-        ));
         OptionalFeatureService.get().addExperimentalFeatureFlag(AppProps.EXPERIMENTAL_BLOCKER,
             "Block malicious clients",
             "Reject requests from clients that appear malicious. Turn this feature off if you want to run a security scanner.",

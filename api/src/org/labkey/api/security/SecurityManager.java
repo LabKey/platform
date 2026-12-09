@@ -469,7 +469,7 @@ public class SecurityManager
             String rawEmail = basicCredentials.username();
             String password = basicCredentials.password();
             if (rawEmail.equalsIgnoreCase("guest"))
-                return AuthFilter.getGuestUser();
+                return User.guest;
 
             return AuthenticationManager.authenticate(request, rawEmail, password);
         }
@@ -531,9 +531,13 @@ public class SecurityManager
 
             if (null != sessionUser)
             {
+                // getUser() returns the shared guest instance; the impersonation context set below must not touch it
+                if (sessionUser.isGuest())
+                    sessionUser = sessionUser.cloneUser();
+
                 // NOTE: getUser() above returns a cloned object so _groups should be null. This is important to ensure
                 // group memberships are calculated on every request (but just once)
-                assert sessionUser._groups == null;
+                assert sessionUser.isGuest() || sessionUser._groups == null;
 
                 ImpersonationContextFactory factory = (ImpersonationContextFactory) session.getAttribute(IMPERSONATION_CONTEXT_FACTORY_KEY);
 

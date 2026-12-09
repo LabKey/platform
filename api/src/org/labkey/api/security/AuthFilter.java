@@ -36,7 +36,6 @@ import org.labkey.api.security.SecurityManager.AuthenticationAttempt;
 import org.labkey.api.security.impersonation.ImpersonationContextFactory;
 import org.labkey.api.security.impersonation.UnauthorizedImpersonationException;
 import org.labkey.api.settings.AppProps;
-import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.util.CSRFUtil;
 import org.labkey.api.util.DebugInfoDumper;
 import org.labkey.api.util.ExceptionUtil;
@@ -208,7 +207,7 @@ public class AuthFilter implements Filter
         }
 
         if (null == user)
-            user = getGuestUser();
+            user = User.guest;
         else
             UserManager.updateRecentUser(user.isImpersonated() ? user.getImpersonatingUser() : user);
 
@@ -278,14 +277,6 @@ public class AuthFilter implements Filter
         for (int i=r.nextInt(32) ; i>0 ; i--)
             sb.append((char)('A' + r.nextInt(26)));
         resp.addHeader("X-LK-NONCE", sb.toString());
-    }
-
-    public static User getGuestUser()
-    {
-        if (OptionalFeatureService.get().isFeatureEnabled(AppProps.OPTIONAL_NO_GUESTS))
-            return User.nobody;
-        else
-            return User.guest;
     }
 
     private boolean clearRequestAttributes(HttpServletRequest request)

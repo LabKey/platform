@@ -16,7 +16,7 @@ describe('GlobalSettings', () => {
         const checkGlobalAuthBox = jest.fn();
         render(<GlobalSettings authCount={3} canEdit globalSettings={GLOBAL_SETTINGS} onChange={checkGlobalAuthBox} />);
 
-        // Click self-registration checkbox
+        // Click allow guest access checkbox
         const firstCheckBox = document.querySelector('input[type="checkbox"]');
         await userEvent.click(firstCheckBox);
         expect(checkGlobalAuthBox).toHaveBeenCalled();
@@ -28,17 +28,17 @@ describe('GlobalSettings', () => {
             <GlobalSettings authCount={3} canEdit globalSettings={GLOBAL_SETTINGS} onChange={checkGlobalAuthBox} />
         );
 
-        expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(4);
+        expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(5);
         rerender(
             <GlobalSettings authCount={1} canEdit globalSettings={GLOBAL_SETTINGS} onChange={checkGlobalAuthBox} />
         );
-        expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(3);
+        expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(4);
         expect(document.querySelector('.panel-body').innerHTML).not.toMatch(/Auto-create authenticated users/);
     });
 
     test('view-only mode', () => {
         render(<GlobalSettings authCount={3} canEdit={false} globalSettings={GLOBAL_SETTINGS} onChange={jest.fn()} />);
 
-        expect(document.querySelectorAll('input[disabled=""]')).toHaveLength(5);
+        expect(document.querySelectorAll('input[disabled=""]')).toHaveLength(6);
     });
 });

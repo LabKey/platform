@@ -37,6 +37,7 @@ import org.labkey.api.security.AuthenticationManager;
 import org.labkey.api.security.Directive;
 import org.labkey.api.security.User;
 import org.labkey.api.settings.AppProps;
+import org.labkey.api.settings.WriteableAppProps;
 import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.StartupListener;
 import org.labkey.api.util.logging.LogHelper;
@@ -213,5 +214,21 @@ public class CoreUpgradeCode implements UpgradeCode
                 t.commit();
             }
         }
+    }
+
+    /**
+     * Called from core-26.018-26.019.sql. Replaces the "No Guest Account" optional feature with the "Allow guest
+     * access" authentication setting. That setting defaults to off, so existing deployments must be set explicitly.
+     */
+    @SuppressWarnings("unused")
+    @DeferredUpgrade // Make sure property schema is up-to-date before migrating settings
+    public static void migrateGuestAccessSetting(ModuleContext context)
+    {
+        if (context.isNewInstall())
+            return;
+
+        boolean allowGuests = !WriteableAppProps.isOptionalFeatureEnabledUncached("disableGuestAccount");
+        LOG.info("Migrating \"No Guest Account\" optional feature: guest access will be {}", allowGuests ? "allowed" : "disallowed");
+        AuthenticationManager.saveAuthSetting(context.getUpgradeUser(), AuthenticationManager.ALLOW_GUEST_ACCESS_KEY, allowGuests);
     }
 }
