@@ -1048,7 +1048,7 @@ public class ExpRunTableImpl extends ExpTableImpl<ExpRunTable.Column> implements
 
                         WorkflowService workflowService = WorkflowService.get();
                         if (newWorkflowTaskId != null && !newWorkflowTaskId.equals(oldWorkflowTaskID) && workflowService != null)
-                            workflowService.checkTaskAcceptsAssayRun(newWorkflowTaskId, run.getProtocol().getRowId(), List.of(run.getRowId()));
+                            workflowService.checkTaskAcceptsAssayRun(newWorkflowTaskId, run.getProtocol().getRowId(), List.of(run.getRowId()), true);
 
                         appendPropertyIfChanged(auditComment, Column.WorkflowTask.toString(), oldWorkflowTaskID, newWorkflowTaskId);
                         run.setWorkflowTaskId(newWorkflowTaskId);

@@ -496,17 +496,12 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
             if (preparedBeforeRun != null)
                 preparedBeforeRun.recordFileAuditEvents(transaction);
 
-            // Kanban 2260: assay import scenarios (sync, background, and upload wizard) all save here so check the task assay run limits
+            // Kanban 2260: sync, background and upload wizard imports all save here. Whether the run is new to its task is
+            // read before the save; the limit is checked just before commit, so its job lock isn't held through the data load.
             WorkflowService workflowService = WorkflowService.get();
-            if (run.getWorkflowTaskId() != null && workflowService != null)
-            {
-                List<Long> excludedRunIds = new ArrayList<>();
-                if (context.getReRunId() != null)
-                    excludedRunIds.add(context.getReRunId());
-                if (run.getRowId() > 0)
-                    excludedRunIds.add(run.getRowId());
-                workflowService.checkTaskAcceptsAssayRun(run.getWorkflowTaskId(), context.getProtocol().getRowId(), excludedRunIds);
-            }
+            Long workflowTaskId = workflowService == null ? null : run.getWorkflowTaskId();
+            boolean addsTaskRun = workflowTaskId != null && WorkflowService.addsTaskRun(workflowTaskId, run.getRowId() > 0 ? run.getRowId() : null,
+                    getProvider().getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndReplace ? context.getReRunId() : null);
 
             boolean saveBatchProps = forceSaveBatchProps;
 
@@ -601,6 +596,9 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
             AssayService.get().ensureUniqueBatchName(batch, context.getProtocol(), context.getUser());
 
             ExperimentService.get().onRunDataCreated(context.getProtocol(), run, container, context.getUser());
+
+            if (workflowTaskId != null)
+                workflowService.checkTaskAcceptsAssayRun(workflowTaskId, context.getProtocol().getRowId(), List.of(run.getRowId()), addsTaskRun);
 
             transaction.commit();
             success = true;
