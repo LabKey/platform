@@ -114,7 +114,6 @@ import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.view.JspView;
 import org.labkey.api.view.NotFoundException;
-import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.WebPartView;
 import org.labkey.api.webdav.AbstractDocumentResource;
@@ -273,7 +272,6 @@ public class AttachmentServiceImpl implements AttachmentService
         UserSchema schema = AuditLogService.getAuditLogSchema(context.getUser(), context.getContainer());
         if (schema != null)
         {
-            checkSecurityPolicy(context.getUser(), parent);
             QuerySettings settings = new QuerySettings(context, QueryView.DATAREGIONNAME_DEFAULT);
 
             SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(AttachmentAuditProvider.COLUMN_NAME_CONTAINER), parent.getContainerId());
@@ -572,8 +570,6 @@ public class AttachmentServiceImpl implements AttachmentService
         if (parent instanceof AttachmentDirectory)
             return getAttachments(parent);
 
-        checkSecurityPolicy(parent);
-
         return selectAttachments(parent, null);
     }
 
@@ -638,7 +634,6 @@ public class AttachmentServiceImpl implements AttachmentService
             if (atts.isEmpty())
                 continue;
 
-            checkSecurityPolicy(parent);   // Only check policy if there are attachments (a client may delete attachment and policy, but attempt to delete again)
             deleteIndexedAttachments(parent, atts);
 
             new SqlExecutor(coreTables().getSchema()).execute(sqlCascadeDelete(parent));
@@ -795,7 +790,6 @@ public class AttachmentServiceImpl implements AttachmentService
 
     private void _deleteAttachment(AttachmentParent parent, String name, @Nullable User auditUser)
     {
-        checkSecurityPolicy(auditUser, parent);   // Only check policy if there are attachments (a client may delete attachment and policy, but attempt to delete again)
         deleteIndexedAttachment(parent, name);
 
         new SqlExecutor(coreTables().getSchema()).execute(sqlDelete(parent, name));
@@ -840,7 +834,6 @@ public class AttachmentServiceImpl implements AttachmentService
         File dest = null;
         File src = null;
 
-        checkSecurityPolicy(auditUser, parent);
         if (parent instanceof AttachmentDirectory)
         {
             dir = ((AttachmentDirectory)parent).getFileSystemDirectory();
@@ -895,8 +888,6 @@ public class AttachmentServiceImpl implements AttachmentService
         if (source instanceof AttachmentDirectory || destination instanceof AttachmentDirectory)
             throw new UnsupportedOperationException("Copying AttachmentDirectory attachments isn't supported");
 
-        checkSecurityPolicy(user, destination);
-
         TableInfo pointers = coreTables().getTableInfoAttachmentPointers();
         SQLFragment sourceWhere = pointerWhere(source);
         if (null != names)
@@ -943,14 +934,16 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public int moveAttachments(Container newContainer, List<AttachmentParent> parents, User auditUser) throws IOException
     {
+        // Attachments must move with their parents, or a failure leaves them split across containers
+        if (!coreTables().getSchema().getScope().isTransactionActive())
+            throw new IllegalStateException("moveAttachments() must be called within a transaction");
+
         int totalRowsChanged = 0;
         // Source container -> EntityId -> parent
         Map<String, Map<String, AttachmentParent>> databaseParents = new LinkedHashMap<>();
 
         for (AttachmentParent parent : parents)
         {
-            checkSecurityPolicy(auditUser, parent);
-
             if (parent instanceof AttachmentDirectory parentDir)
                 totalRowsChanged += moveDirectoryAttachments(newContainer, parentDir, auditUser);
             else
@@ -1036,7 +1029,6 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public @NotNull List<AttachmentFile> getAttachmentFiles(AttachmentParent parent, Collection<Attachment> attachments) throws IOException
     {
-        checkSecurityPolicy(parent);
         List<AttachmentFile> files = new ArrayList<>(attachments.size());
 
         for (Attachment attachment : attachments)
@@ -1084,7 +1076,6 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public @NotNull List<Attachment> getAttachments(AttachmentParent parent)
     {
-        checkSecurityPolicy(parent);
         Map<String, Attachment> mapFromDatabase = AttachmentCache.getAttachments(parent);
         List<Attachment> attachmentsFromDatabase = Collections.unmodifiableList(new ArrayList<>(mapFromDatabase.values()));
 
@@ -1155,9 +1146,6 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public WebdavResource getAttachmentResource(Path path, AttachmentParent parent)
     {
-        // NOTE parent does not supply ACL, but should?
-        // acl = parent.getAcl()
-        checkSecurityPolicy(parent);
         Container c = ContainerManager.getForId(parent.getContainerId());
         if (null == c)
             return null;
@@ -1168,7 +1156,6 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public WebdavResource getDocumentResource(Path path, ActionURL downloadURL, String displayTitle, AttachmentParent parent, String name, SearchService.SearchCategory cat)
     {
-        checkSecurityPolicy(parent);
         return new AttachmentResource(path, downloadURL, displayTitle, parent, name, cat);
     }
 
@@ -1291,15 +1278,12 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public @Nullable Attachment getAttachment(AttachmentParent parent, String name)
     {
-        checkSecurityPolicy(parent);
         return getAttachmentHelper(parent, name);
     }
 
     @Override
     public Map<String, Attachment> getAttachments(AttachmentParent parent, Collection<String> names)
     {
-        checkSecurityPolicy(parent);
-
         if (names == null || names.isEmpty())
             return Collections.emptyMap();
 
@@ -1339,7 +1323,6 @@ public class AttachmentServiceImpl implements AttachmentService
 
     private void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, @Nullable String alias, boolean asAttachment, @Nullable String inlineContentType) throws ServletException, IOException
     {
-        checkSecurityPolicy(parent);
         Connection conn = null;
         PreparedStatement stmt = null;
         ResultSet rs = null;
@@ -1431,7 +1414,6 @@ public class AttachmentServiceImpl implements AttachmentService
     @NotNull
     public InputStream getInputStream(AttachmentParent parent, String name) throws FileNotFoundException
     {
-        checkSecurityPolicy(parent);
         Connection conn = null;
         PreparedStatement stmt = null;
         ResultSet rs = null;
@@ -2100,16 +2082,6 @@ public class AttachmentServiceImpl implements AttachmentService
         }
     }
 
-    private void checkSecurityPolicy(AttachmentParent attachmentParent) throws UnauthorizedException
-    {
-        // No-op: AttachmentParent no longer provides getSecurityPolicy()
-    }
-
-    private void checkSecurityPolicy(User user, AttachmentParent attachmentParent) throws UnauthorizedException
-    {
-        // No-op: AttachmentParent no longer provides getSecurityPolicy()
-    }
-
     private static final List<String> TOTALS_METRICS = List.of("pointerCount", "storedCount", "fileSystemCount", "referencedSize", "storedSize", "medianSize", "maxSize");
 
     public static UsageMetricsProvider getMetricsProvider()
@@ -2664,13 +2636,23 @@ public class AttachmentServiceImpl implements AttachmentService
                 assertTrue(svc.getAttachments(impostor, List.of("secret.txt")).isEmpty());
                 assertThrows(FileNotFoundException.class, () -> svc.getInputStream(impostor, "secret.txt"));
 
-                assertEquals(1, svc.moveAttachments(ContainerManager.getRoot(), List.of(parent), user));
+                assertEquals(1, moveInTransaction(ContainerManager.getRoot(), List.of(parent), user));
                 assertTrue("Moved attachments should leave the old container", svc.getAttachments(parent).isEmpty());
                 assertEquals(List.of("secret.txt"), getNames(svc.getAttachments(impostor)));
             }
             finally
             {
                 svc.deleteAttachments(List.of(parent, impostor));
+            }
+        }
+
+        private static int moveInTransaction(Container target, List<AttachmentParent> parents, User user) throws IOException
+        {
+            try (DbScope.Transaction tx = CoreSchema.getInstance().getScope().ensureTransaction())
+            {
+                int rowsChanged = AttachmentService.get().moveAttachments(target, parents, user);
+                tx.commit();
+                return rowsChanged;
             }
         }
 
@@ -2691,7 +2673,8 @@ public class AttachmentServiceImpl implements AttachmentService
                 // The third parent has no attachments
                 parents.forEach(svc::getAttachments); // Populate the cache so the move must invalidate it
 
-                assertEquals(3, svc.moveAttachments(target, parents, user));
+                assertThrows(IllegalStateException.class, () -> svc.moveAttachments(target, parents, user));
+                assertEquals(3, moveInTransaction(target, parents, user));
 
                 for (int i = 0; i < parents.size(); i++)
                 {
