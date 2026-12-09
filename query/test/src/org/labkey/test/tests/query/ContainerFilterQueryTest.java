@@ -95,7 +95,7 @@ public class ContainerFilterQueryTest extends BaseWebDriverTest
 
         sourceQueryPage.clickSaveExpectingError();
         assertThat("Wrong error message.", String.join("; ", sourceQueryPage.getParseErrors()),
-            containsString("Unrecognized Container Filter Type"));
+            containsString("Unrecognized container filter type"));
     }
 
     @Test
