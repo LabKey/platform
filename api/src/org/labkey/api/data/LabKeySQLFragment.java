@@ -17,8 +17,12 @@
 package org.labkey.api.data;
 
 import com.google.errorprone.annotations.CompileTimeConstant;
+import org.jetbrains.annotations.NotNull;
 import org.junit.Assert;
 import org.junit.Test;
+import org.labkey.api.query.FieldKey;
+import org.labkey.api.query.QueryKey;
+import org.labkey.api.query.SchemaKey;
 import org.labkey.api.sql.LabKeySql;
 
 import java.util.Collection;
@@ -58,6 +62,13 @@ public class LabKeySQLFragment extends SQLFragment
         if (text == null || text.isEmpty())
             return this;
         appendUnchecked(text);
+        return this;
+    }
+
+    /** Appends a schema path or field key with every part quoted */
+    public LabKeySQLFragment appendIdentifier(@NotNull QueryKey<?> key)
+    {
+        appendUnchecked(key.toSQLString(true));
         return this;
     }
 
@@ -145,6 +156,8 @@ public class LabKeySQLFragment extends SQLFragment
             assertEquals("'x' = 'it''s'", new LabKeySQLFragment().appendValue("x").unsafeAppend(" = ").appendValue("it's").getText());
             assertEquals("NULL", new LabKeySQLFragment().appendValue((CharSequence) null).getText());
             assertEquals("NOT (a)", LabKeySQLFragment.unsafe("NOT (").append(LabKeySQLFragment.ofSourceText("a")).unsafeAppend(")").getText());
+            assertEquals("FROM \"assay\".\"it\"\"s\".\"a.b\"", LabKeySQLFragment.unsafe("FROM ")
+                    .appendIdentifier(SchemaKey.fromParts("assay", "it\"s")).unsafeAppend(".").appendIdentifier(FieldKey.fromParts("a.b")).getText());
         }
 
         @Test
