@@ -30,6 +30,8 @@ export const QueryDataPreview: FC<DataPreviewRendererProps> = ({
     runId,
 }) => {
     const hostRef = useRef<HTMLDivElement>(null);
+    const latestRunIdRef = useRef(runId);
+    latestRunIdRef.current = runId;
 
     useEffect(() => {
         const host = hostRef.current;
@@ -55,6 +57,9 @@ export const QueryDataPreview: FC<DataPreviewRendererProps> = ({
             schemaName: definition.schemaName,
             title: '',
             failure: (response: { parseErrors?: QueryParseError[] }) => {
+                // Hiding a superseded run's node stops its grid landing, but its failure callback still fires and
+                // would report errors for SQL the editor has already moved on from.
+                if (latestRunIdRef.current !== runId) return;
                 onErrors(response?.parseErrors ?? []);
             },
         };
