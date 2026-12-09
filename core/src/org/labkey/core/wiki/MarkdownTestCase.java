@@ -425,4 +425,12 @@ class MarkdownTestCase extends Assert
             }
         }
     }
+
+    @Test
+    public void testManyUnclosedComments()
+    {
+        // Quadratic comment matching takes minutes on this input, well past the test timeout
+        String html = new MarkdownServiceImpl().toHtml("<!--".repeat(100_000));
+        assertFalse("Unclosed comments were not encoded", html.contains("<!--"));
+    }
 }

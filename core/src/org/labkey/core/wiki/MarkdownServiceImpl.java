@@ -34,8 +34,6 @@ import org.labkey.api.markdown.MarkdownService;
 
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class MarkdownServiceImpl implements MarkdownService
 {
@@ -115,16 +113,21 @@ public class MarkdownServiceImpl implements MarkdownService
             if (literal == null)
                 return;
             HtmlWriter writer = _context.getWriter();
-            Matcher m = COMMENT.matcher(literal);
             int pos = 0;
-            while (m.find())
+            int start;
+            while ((start = literal.indexOf(COMMENT_OPEN, pos)) >= 0)
             {
-                writer.text(literal.substring(pos, m.start()));
-                if (isClosedOnlyAtEnd(m.group(1)))
-                    writer.raw(m.group());
+                int close = literal.indexOf(COMMENT_CLOSE, start + COMMENT_OPEN.length());
+                if (close < 0)
+                    break;
+                int end = close + COMMENT_CLOSE.length();
+                writer.text(literal.substring(pos, start));
+                String comment = literal.substring(start, end);
+                if (isClosedOnlyAtEnd(literal.substring(start + COMMENT_OPEN.length(), close)))
+                    writer.raw(comment);
                 else
-                    writer.text(m.group());
-                pos = m.end();
+                    writer.text(comment);
+                pos = end;
             }
             writer.text(literal.substring(pos));
         }
@@ -133,13 +136,14 @@ public class MarkdownServiceImpl implements MarkdownService
         {
             if (literal == null)
                 return false;
-            Matcher m = COMMENT.matcher(literal);
             int pos = 0;
-            while (m.find())
+            int start;
+            while ((start = literal.indexOf(COMMENT_OPEN, pos)) >= 0)
             {
-                if (!literal.substring(pos, m.start()).isBlank() || !isClosedOnlyAtEnd(m.group(1)))
+                int close = literal.indexOf(COMMENT_CLOSE, start + COMMENT_OPEN.length());
+                if (close < 0 || !literal.substring(pos, start).isBlank() || !isClosedOnlyAtEnd(literal.substring(start + COMMENT_OPEN.length(), close)))
                     return false;
-                pos = m.end();
+                pos = close + COMMENT_CLOSE.length();
             }
             return pos > 0 && literal.substring(pos).isBlank();
         }
@@ -151,7 +155,9 @@ public class MarkdownServiceImpl implements MarkdownService
         }
     }
 
-    private static final Pattern COMMENT = Pattern.compile("<!--(.*?)-->", Pattern.DOTALL);
+    // Scanned with indexOf because the regex "<!--(.*?)-->" takes quadratic time on many unclosed "<!--"
+    private static final String COMMENT_OPEN = "<!--";
+    private static final String COMMENT_CLOSE = "-->";
 
     @Override
     public String toHtml(String mdText)
