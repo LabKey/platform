@@ -27,6 +27,7 @@ import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DataRegion;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.MenuButton;
+import org.labkey.api.data.RenderContext;
 import org.labkey.api.data.Results;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
@@ -57,6 +58,7 @@ import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.SessionHelper;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.HttpView;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.view.ViewContext;
 import org.labkey.study.CohortFilterFactory;
@@ -83,6 +85,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.IntFunction;
 
 import static org.labkey.api.util.IntegerUtils.asIntegerElseNull;
 
@@ -1394,6 +1397,38 @@ public class ParticipantGroupManager
             assertNotNull(cached);
             assertEquals("Cached-group", cached.getLabel());
             assertArrayEquals(new String[]{"P1"}, cached.getParticipantIds());
+        }
+
+        /**
+         * Verifies that groups and categories can be deleted from the grid.
+         */
+        @Test
+        public void gridDeleteTest() throws Exception
+        {
+            createStudyWithParticipant("P1");
+            ParticipantCategoryImpl groupCategory = createSharedCategory("Grid-delete-group-category");
+            ParticipantGroup group = new ParticipantGroup();
+            group.setContainer(_container.getId());
+            group.setCategoryId(groupCategory.getRowId());
+            group.setLabel("Grid-delete-group");
+            group.setParticipantIds(new String[]{"P1"});
+            group = MANAGER.setParticipantGroup(_container, getAdmin(), group);
+            ParticipantCategoryImpl category = createSharedCategory("Grid-delete-category");
+
+            record Case(String tableName, int rowId, IntFunction<Object> lookup) {}
+            StudyService svc = StudyService.get();
+            for (Case c : List.of(
+                    new Case(svc.getSubjectGroupTableName(_container), group.getRowId(), id -> MANAGER.getParticipantGroup(_container, getAdmin(), id)),
+                    new Case(svc.getSubjectCategoryTableName(_container), category.getRowId(), id -> MANAGER.getParticipantCategory(_container, getAdmin(), id))))
+            {
+                TableInfo table = QueryService.get().getUserSchema(getAdmin(), _container, StudyQuerySchema.SCHEMA_NAME).getTable(c.tableName());
+                assertNotNull(c.tableName(), table);
+                String buttonUrl = new ActionButton(table.getDeleteURL(_container), "Delete").getURL(new RenderContext(HttpView.currentContext()));
+                assertNotNull(c.tableName() + " Delete button URL", buttonUrl);
+
+                post(new ActionURL(buttonUrl).addParameter(DataRegion.SELECT_CHECKBOX_NAME, c.rowId()), getAdmin());
+                assertNull(c.tableName() + " row should be deleted", c.lookup().apply(c.rowId()));
+            }
         }
 
         /** A request-shaped category update naming {@code attacker} as its owner and creator. */
