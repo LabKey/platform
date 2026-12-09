@@ -221,6 +221,7 @@ import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.Path;
 import org.labkey.api.util.RateLimiter;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.SessionHelper;
 import org.labkey.api.util.SmtpTransportProvider;
 import org.labkey.api.util.StringExpressionFactory;
@@ -438,6 +439,7 @@ public class ApiModule extends CodeOnlyModule
             ApiXmlWriter.TestCase.class,
             ArrayListMap.TestCase.class,
             AssayResultsFileWriter.TestCase.class,
+            AuthenticationManager.ParsePositiveTest.class,
             AuthenticationManager.ReauthTokenTest.class,
             BaseServerProperties.TestCase.class,
             BatchSize.TestCase.class,
@@ -492,6 +494,7 @@ public class ApiModule extends CodeOnlyModule
             JsonTest.class,
             JsonUtil.TestCase.class,
             KeySharingJSONTokener.TestCase.class,
+            LabKeyKaptchaServlet.TestCase.class,
             LabKeySQLFragment.TestCase.class,
             LimitedUser.TestCase.class,
             LookAheadDataIterator.TestCase.class,
@@ -522,6 +525,7 @@ public class ApiModule extends CodeOnlyModule
             RemoveDuplicatesDataIterator.DeDuplicateTestCase.class,
             RepeatedCommitTaskMonitor.TestCase.class,
             ReplacedRunFilter.TestCase.class,
+            ResponseHelper.TestCase.class,
             Sets.TestCase.class,
             SQLFragment.UnitTestCase.class,
             Sampler.TestCase.class,

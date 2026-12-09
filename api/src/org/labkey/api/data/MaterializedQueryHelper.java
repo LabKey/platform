@@ -38,6 +38,7 @@ import org.labkey.api.action.SpringActionController;
 import org.labkey.api.cache.CacheListener;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.test.TestWhen;
+import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HeartBeat;
 import org.labkey.api.util.JobRunner;
@@ -517,6 +518,12 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         _map.clear();
     }
 
+    /** @return true if nothing will read this helper's view any more, so a queued {@link #materializeAsync()} can skip the build */
+    protected boolean isObsolete()
+    {
+        return false;
+    }
+
     /**
      * Submits a background task to build or incrementally update the materialized view.
      * Only one background task runs at a time per MQH instance (guarded by CAS on _backgroundTaskRunning).
@@ -546,7 +553,13 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                     ThreadContext.put(CorrelationIdentifier.getTraceIdKey(), CorrelationIdentifier.getTraceId());
                     ThreadContext.put(CorrelationIdentifier.getSpanIdKey(), CorrelationIdentifier.getSpanId());
 
-                    getFromSql("_bg_");
+                    // Shutdown leaves queued builds in the runner, and each would fail on a refused connection
+                    if (ContextListener.isShuttingDown())
+                        span.setTag("labkey.skipped_shutdown", true);
+                    else if (isObsolete())
+                        span.setTag("labkey.skipped_obsolete", true);
+                    else
+                        getFromSql("_bg_");
                 }
                 catch (Throwable t)
                 {
