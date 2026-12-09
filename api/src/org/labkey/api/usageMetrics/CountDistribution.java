@@ -24,9 +24,12 @@ import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SqlSelector;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.LongSummaryStatistics;
 import java.util.Map;
 
 /**
@@ -67,6 +70,16 @@ public record CountDistribution(long groups, @NotNull Number min, @NotNull Numbe
         return result;
     }
 
+    /** For counts computed in Java, one per group; rounds avg as Postgres does. */
+    public static CountDistribution of(Collection<? extends Number> counts)
+    {
+        if (counts.isEmpty())
+            return new CountDistribution(0, 0, 0, 0);
+        LongSummaryStatistics stats = counts.stream().mapToLong(Number::longValue).summaryStatistics();
+        BigDecimal avg = BigDecimal.valueOf(stats.getSum()).divide(BigDecimal.valueOf(stats.getCount()), 1, RoundingMode.HALF_UP);
+        return new CountDistribution(stats.getCount(), stats.getMin(), stats.getMax(), avg);
+    }
+
     private static Number orZero(Object value)
     {
         return value == null ? 0 : (Number) value;
@@ -101,6 +114,14 @@ public record CountDistribution(long groups, @NotNull Number min, @NotNull Numbe
             assertEquals(new CountDistribution(0, 0, 0, 0), distributions.get("none"));
             assertEquals(Map.of("min", 0, "max", 0, "avg", 0), distributions.get("none").toMap());
             assertEquals(some, get(CoreSchema.getInstance().getSchema(), counts.get("some")));
+        }
+
+        @Test
+        public void testOf()
+        {
+            assertEquals(new CountDistribution(3, 1L, 2L, new BigDecimal("1.7")), of(List.of(2L, 1L, 2L)));
+            assertEquals(new BigDecimal("1.3"), of(List.of(1, 1, 1, 2)).avg());
+            assertEquals(new CountDistribution(0, 0, 0, 0), of(List.of()));
         }
     }
 }
