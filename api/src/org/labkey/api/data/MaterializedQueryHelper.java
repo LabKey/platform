@@ -47,6 +47,7 @@ import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.logging.LogHelper;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -61,6 +62,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.labkey.api.test.TestWhen.When.BVT;
@@ -96,6 +98,12 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
             _cacheKey = cacheKey;
             _tableName = tableName;
             _fromSql = sql;
+        }
+
+        /** The materialized table, for SQL that reads or maintains it. */
+        public SQLFragment getTableSql()
+        {
+            return new SQLFragment(_fromSql);
         }
 
         public void addUpToDateQuery(SQLFragment uptodate)
@@ -138,7 +146,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         }
 
         /** return false if we did not acquire the loadingLock */
-        boolean load(SQLFragment selectQuery, boolean isSelectInto)
+        boolean load(SQLFragment selectQuery)
         {
             boolean lockAcquired = false;
             try
@@ -161,28 +169,15 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                 assert LoadingState.LOADING != _loadingState.get();
                 _loadingState.set(LoadingState.LOADING);
 
-                DbSchema temp = DbSchema.getTemp();
                 TempTableTracker.track(_tableName, this);
 
                 _mqh.traced("full", () -> {
-                    SQLFragment selectInto;
-                    if (isSelectInto)
-                    {
-                        String sql = selectQuery.getSQL().replace("${NAME}", _tableName);
-                        List<Object> params = selectQuery.getParams();
-                        selectInto = new SQLFragment();
-                        selectInto.setSqlUnsafe(sql);
-                        selectInto.addAll(params);
-                    }
-                    else
-                    {
-                        // UNLOGGED skips WAL when populating and indexing the table.
-                        selectInto = SQLFragment.unsafe("SELECT * INTO ")
-                                .unsafeAppend(_mqh._unlogged ? "UNLOGGED " : "")
-                                .appendDottedIdentifiers(temp.getName(), _tableName).unsafeAppend("\nFROM (\n");
-                        selectInto.append(selectQuery);
-                        selectInto.unsafeAppend("\n) _sql_");
-                    }
+                    // UNLOGGED skips WAL when populating and indexing the table.
+                    SQLFragment selectInto = SQLFragment.unsafe("SELECT * INTO ")
+                            .unsafeAppend(_mqh._unlogged ? "UNLOGGED " : "")
+                            .append(_fromSql).unsafeAppend("\nFROM (\n");
+                    selectInto.append(selectQuery);
+                    selectInto.unsafeAppend("\n) _sql_");
                     new SqlExecutor(_mqh._scope).execute(selectInto);
 
                     try (var ignored = SpringActionController.ignoreSqlUpdates())
@@ -217,11 +212,13 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
          * @param tolerateFailure true once the table is serving reads, where a missing index costs speed but nothing else,
          *                        so the failure is logged and the remaining indexes are still attempted
          */
-        private void createIndexes(List<String> indexes, boolean tolerateFailure)
+        private void createIndexes(List<Index> indexes, boolean tolerateFailure)
         {
-            for (String index : indexes)
+            for (Index index : indexes)
             {
-                String sql = Strings.CS.replace(index, "${NAME}", _tableName);
+                // Unnamed so Postgres picks a unique name; one derived from the table name can exceed 63 chars and collide.
+                SQLFragment sql = SQLFragment.unsafe(index.unique() ? "CREATE UNIQUE INDEX ON " : "CREATE INDEX ON ")
+                        .append(_fromSql).unsafeAppend(" (").append(index.columns(), ", ").unsafeAppend(")");
                 try
                 {
                     new SqlExecutor(_mqh._scope).execute(sql);
@@ -230,7 +227,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                 {
                     if (!tolerateFailure)
                         throw x;
-                    LOG.error("Failed to create index on materialized table {}. The table is serving queries without it. DDL: {}", _tableName, sql, x);
+                    LOG.error("Failed to create index on materialized table {}. The table is serving queries without it. DDL: {}", _tableName, sql.getSQL(), x);
                 }
             }
         }
@@ -416,6 +413,34 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         return (null == t ? "-" : t.getId());
     }
 
+    /** An index on the materialized table; columns are identifiers. */
+    public record Index(boolean unique, List<SQLFragment> columns)
+    {
+        public Index
+        {
+            if (columns.isEmpty())
+                throw new IllegalArgumentException("An index needs at least one column");
+            if (columns.stream().anyMatch(column -> !column.getParams().isEmpty()))
+                throw new IllegalArgumentException("Index columns can't carry parameters, since DDL can't bind them");
+            columns = List.copyOf(columns);
+        }
+
+        public static Index on(String... columns)
+        {
+            return new Index(false, identifiers(columns));
+        }
+
+        public static Index uniqueOn(String... columns)
+        {
+            return new Index(true, identifiers(columns));
+        }
+
+        private static List<SQLFragment> identifiers(String... columns)
+        {
+            return Arrays.stream(columns).map(column -> new SQLFragment().appendIdentifier(column)).toList();
+        }
+    }
+
     /**
      * Names the view in APM and logs. The kind goes in resource names, so keep it to one value per kind of view,
      * like "samples"; the query and the container it's defined in carry the specifics.
@@ -433,12 +458,11 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     protected final DbScope _scope;
     protected final @Nullable TraceLabel _traceLabel;
     private final SQLFragment _selectQuery;
-    private final boolean _isSelectIntoSql;
     private final boolean _unlogged;
     protected final SQLFragment _uptodateQuery;
     protected final Supplier<String> _supplier;
-    private final List<String> _indexes = new ArrayList<>();
-    private final List<String> _deferredIndexes = new ArrayList<>();
+    private final List<Index> _indexes = new ArrayList<>();
+    private final List<Index> _deferredIndexes = new ArrayList<>();
     protected final long _maxTimeToCache;
     private final Map<String, Materialized> _map = Collections.synchronizedMap(new LinkedHashMap<>()
     {
@@ -454,14 +478,13 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
 
     // DEBUG variables
     private final AtomicInteger _countGetFromSql = new AtomicInteger();
-    private final AtomicInteger _countSelectInto = new AtomicInteger();
     private final AtomicLong _lastUsed = new AtomicLong(HeartBeat.currentTimeMillis());
     private final AtomicBoolean _backgroundTaskRunning = new AtomicBoolean(false);
 
     private boolean _closed = false;
 
-    protected MaterializedQueryHelper(String prefix, DbScope scope, SQLFragment select, @Nullable SQLFragment uptodate, Supplier<String> supplier, @Nullable Collection<String> indexes, @Nullable Collection<String> deferredIndexes, long maxTimeToCache,
-                                    boolean isSelectIntoSql, boolean unlogged, @Nullable TraceLabel traceLabel)
+    protected MaterializedQueryHelper(String prefix, DbScope scope, SQLFragment select, @Nullable SQLFragment uptodate, Supplier<String> supplier, @Nullable Collection<Index> indexes, @Nullable Collection<Index> deferredIndexes, long maxTimeToCache,
+                                    boolean unlogged, @Nullable TraceLabel traceLabel)
     {
         _prefix = Objects.toString(prefix,"mat");
         _scope = scope;
@@ -474,8 +497,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
             _indexes.addAll(indexes);
         if (null != deferredIndexes)
             _deferredIndexes.addAll(deferredIndexes);
-        _isSelectIntoSql = isSelectIntoSql;
-        _unlogged = unlogged;
+        _unlogged = unlogged && scope.getSqlDialect().isPostgreSQL();
         assert MemTracker.get().put(this);
     }
 
@@ -603,7 +625,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     {
         if (null == _selectQuery)
             throw new IllegalStateException("Must specify source query in constructor or in getFromSql()");
-        return getFromSql(_selectQuery, _isSelectIntoSql, tableAlias);
+        return getFromSql(_selectQuery, tableAlias);
     }
 
     public SQLFragment getViewSourceSql()
@@ -612,7 +634,8 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     }
 
 
-    public int upsert(SQLFragment sqlf)
+    /** Run maintenance SQL against the current materialized table, if it has been loaded; sql builds it from the table reference. */
+    public int upsert(Function<SQLFragment, SQLFragment> sql)
     {
         // We want to avoid materializing the table if it has never been used.
         if (null == _map.get(makeKey(null)))
@@ -626,35 +649,22 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         if (Materialized.LoadingState.BEFORELOAD == m._loadingState.get())
             return -1;
 
-        return upsert(m, sqlf);
+        return upsert(m, sql);
     }
 
     /** Execute an incremental update against this specific view's table, skipping the cache lookup. */
-    protected int upsert(Materialized m, SQLFragment sqlf)
+    protected int upsert(Materialized m, Function<SQLFragment, SQLFragment> sql)
     {
         try (var ignored = SpringActionController.ignoreSqlUpdates())
         {
-            return new SqlExecutor(_scope).execute(resolveTableName(m, sqlf));
+            return new SqlExecutor(_scope).execute(sql.apply(m.getTableSql()));
         }
     }
 
-    /** Replace ${NAME} with the view's temp table name. */
-    protected static SQLFragment resolveTableName(Materialized m, SQLFragment sqlf)
-    {
-        SQLFragment copy = new SQLFragment(sqlf);
-        copy.setSqlUnsafe(sqlf.getSQL().replace("${NAME}", m._tableName));
-        return copy;
-    }
-
-    /* used by FLow directly for some reason */
+    /** For helpers built without a source query, which supply it per call (Flow's background junction). */
     public SQLFragment getFromSql(@NotNull SQLFragment selectQuery, String tableAlias)
     {
-        return getFromSql(selectQuery, false, tableAlias);
-    }
-
-    public SQLFragment getFromSql(@NotNull SQLFragment selectQuery, boolean isSelectInto, String tableAlias)
-    {
-        Materialized materialized = getMaterializedAndLoad(selectQuery, isSelectInto);
+        Materialized materialized = getMaterializedAndLoad(selectQuery);
         incrementalUpdateBeforeSelect(materialized);
 
         _lastUsed.set(HeartBeat.currentTimeMillis());
@@ -778,16 +788,16 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         }
     }
 
-    private Materialized getMaterializedAndLoad(SQLFragment selectQuery, boolean isSelectIntoSql)
+    private Materialized getMaterializedAndLoad(SQLFragment selectQuery)
     {
         Materialized materialized = getMaterialized(false);
 
-        if (materialized.load(selectQuery, isSelectIntoSql))
+        if (materialized.load(selectQuery))
             return materialized;
 
         // If there was a problem (but no thrown exception), try one more time from scratch;
         materialized = createMaterialized(materialized._cacheKey);
-        if (materialized.load(selectQuery, isSelectIntoSql))
+        if (materialized.load(selectQuery))
             return materialized;
 
         // load() shouldn't get here.  Materialized is not shared, so there should be no way to get a timeout.
@@ -808,7 +818,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         materialized.addMaxTimeToCache(_maxTimeToCache);
         materialized.addUpToDateQuery(_uptodateQuery);
         materialized.addInvalidator(_supplier);
-        if (_unlogged && _scope.getSqlDialect().isPostgreSQL())
+        if (_unlogged)
             materialized.addInvalidator(UnloggedTableGeneration::current);
         materialized.reset();
     }
@@ -824,33 +834,18 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
      *
      *  that will hook up your MQH to the global cache clear event
      */
-
-    @Deprecated // use Builder
-    public static MaterializedQueryHelper create(String prefix, DbScope scope, SQLFragment select, @Nullable SQLFragment uptodate, Collection<String> indexes, long maxTimeToCache)
-    {
-        return new MaterializedQueryHelper(prefix, scope, select, uptodate, null, indexes, null, maxTimeToCache, false, false, null);
-    }
-
-
-    @Deprecated // use Builder
-    public static MaterializedQueryHelper create(String prefix, DbScope scope, SQLFragment select, Supplier<String> uptodate, Collection<String> indexes, long maxTimeToCache)
-    {
-        return new MaterializedQueryHelper(prefix, scope, select, null, uptodate, indexes, null, maxTimeToCache, false, false, null);
-    }
-
     public static class Builder implements org.labkey.api.data.Builder<MaterializedQueryHelper>
     {
         protected final String _prefix;
         protected final DbScope _scope;
         protected final SQLFragment _select;
 
-        protected boolean _isSelectInto = false;
         protected boolean _unlogged = false;
         protected long _max = CacheManager.UNLIMITED;
         protected SQLFragment _uptodate = null;
         protected Supplier<String> _supplier = null;
-        protected Collection<String> _indexes = new ArrayList<>();
-        protected Collection<String> _deferredIndexes = new ArrayList<>();
+        protected Collection<Index> _indexes = new ArrayList<>();
+        protected Collection<Index> _deferredIndexes = new ArrayList<>();
         protected TraceLabel _traceLabel = null;
 
         public Builder(String prefix, DbScope scope, SQLFragment select)
@@ -860,16 +855,9 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
             _select = select;
         }
 
-        /** This property indicates that the SQLFragment is formatted as a SELECT INTO query (rather than a simple SELECT) */
-        public Builder setIsSelectInto(boolean b)
-        {
-            _isSelectInto = b;
-            return this;
-        }
-
         /**
          * Request that the materialized table be created UNLOGGED, skipping WAL when populating and indexing it.
-         * Honored only on PostgreSQL and only for the helper-generated SELECT INTO (not setIsSelectInto).
+         * Honored only on PostgreSQL.
          */
         public Builder unlogged(boolean b)
         {
@@ -896,14 +884,14 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         }
 
         /** Index built before the table is published, for anything a reader or the incremental maintenance SQL cannot go without. */
-        public Builder addIndex(String index)
+        public Builder addIndex(Index index)
         {
             _indexes.add(index);
             return this;
         }
 
         /** Index built after the table is published to readers; a failure is logged and the table serves without it. */
-        public Builder addDeferredIndex(String index)
+        public Builder addDeferredIndex(Index index)
         {
             _deferredIndexes.add(index);
             return this;
@@ -918,7 +906,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         @Override
         public MaterializedQueryHelper build()
         {
-            return new MaterializedQueryHelper(_prefix, _scope, _select, _uptodate, _supplier, _indexes, _deferredIndexes, _max, _isSelectInto, _unlogged, _traceLabel);
+            return new MaterializedQueryHelper(_prefix, _scope, _select, _uptodate, _supplier, _indexes, _deferredIndexes, _max, _unlogged, _traceLabel);
         }
     }
 
@@ -947,7 +935,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
             DbScope s = temp.getScope();
             SQLFragment select = SQLFragment.unsafe("SELECT * FROM temp.MQH_TESTCASE");
             SQLFragment uptodate = SQLFragment.unsafe("SELECT COALESCE(CAST(SUM(x) AS VARCHAR(40)),'-') FROM temp.MQH_TESTCASE");
-            try (MaterializedQueryHelper  mqh = MaterializedQueryHelper.create("test", s,select,uptodate,null,CacheManager.UNLIMITED))
+            try (MaterializedQueryHelper mqh = new Builder("test", s, select).upToDateSql(uptodate).build())
             {
                 SQLFragment emptyA = mqh.getFromSql("_");
                 SQLFragment emptyB = mqh.getFromSql("_");
@@ -970,7 +958,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
             DbScope s = temp.getScope();
             SQLFragment select = SQLFragment.unsafe("SELECT x, x*x as y FROM temp.MQH_TESTCASE");
             SQLFragment uptodate = SQLFragment.unsafe("SELECT COALESCE(CAST(SUM(x) AS VARCHAR(40)),'-') FROM temp.MQH_TESTCASE");
-            try (final MaterializedQueryHelper  mqh = MaterializedQueryHelper.create("test", s,select,uptodate,null,CacheManager.UNLIMITED))
+            try (final MaterializedQueryHelper mqh = new Builder("test", s, select).upToDateSql(uptodate).build())
             {
                 Runnable inserter = () ->
                 {
