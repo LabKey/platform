@@ -103,7 +103,7 @@ public class CacheableWriter implements DocumentWriter
 
     public void writeToResponse(HttpServletResponse response, Calendar expires) throws IOException
     {
-        response.reset();
+        ResponseHelper.resetContent(response, ResponseHelper.CACHE_HEADERS);
         response.setContentType(_contentType);
         if (expires != null)
         {
