@@ -1426,7 +1426,7 @@ public class QueryController extends SpringActionController
 
             String metadataText = queryDef.getMetadataXml();
             if (null == metadataText)
-                metadataText = form.getDefaultMetadataText();
+                metadataText = form.getDefaultMetadataText(queryDef.getName());
 
             ApiSimpleResponse response = new ApiSimpleResponse();
             response.put("schemaName", queryDef.getSchemaPath().toString());
@@ -1442,9 +1442,6 @@ public class QueryController extends SpringActionController
             response.put("canEditMetadata", queryDef.canEditMetadata(user) && metadataEditable);
             response.put("userDefined", queryDef.isUserDefined());
             response.put("sqlEditable", sqlEditable);
-            response.put("metadataEditable", metadataEditable);
-            response.put("sqlHelpUrl", new HelpTopic("labkeySql").getHelpTopicHref());
-            response.put("metadataHelpUrl", new HelpTopic("metadataSql").getHelpTopicHref());
 
             try
             {

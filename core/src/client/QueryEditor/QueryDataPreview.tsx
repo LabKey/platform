@@ -18,6 +18,10 @@ import { DataPreviewRendererProps, QueryParseError } from '@labkey/components';
 
 const RENDER_TO_PREFIX = 'query-editor-preview';
 
+// QueryWebPart resolves its target with document.getElementById, so these ids have to be unique document-wide.
+// runId restarts at 1 for each mounted editor, which would collide across a remount or two editors on one page.
+let nextTargetId = 0;
+
 /**
  * The SDMS data preview: server-rendered DataRegion HTML. Unsaved SQL previews through
  * an ad-hoc session query, so the grid reflects the editor rather than the saved query.
@@ -41,7 +45,7 @@ export const QueryDataPreview: FC<DataPreviewRendererProps> = ({
         Array.from(host.children).forEach(child => ((child as HTMLElement).style.display = 'none'));
 
         const target = document.createElement('div');
-        target.id = `${RENDER_TO_PREFIX}-${runId}`;
+        target.id = `${RENDER_TO_PREFIX}-${++nextTargetId}`;
         host.appendChild(target);
 
         const config: Record<string, unknown> = {

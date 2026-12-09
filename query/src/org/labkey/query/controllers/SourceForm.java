@@ -141,9 +141,13 @@ public class SourceForm extends ViewForm implements HasBindParameters
         this.hidden = hidden;
     }
 
-    public String getDefaultMetadataText()
+    /**
+     * @param queryName the query's canonical name. Not getQueryName(): lookup is case-insensitive, so the URL can
+     * spell it differently, and metadata whose tableName never matches the real name fails every later save.
+     */
+    public String getDefaultMetadataText(String queryName)
     {
-        return String.format(DEFAULT_METADATA_TEXT, XML.escape(getQueryName()));
+        return String.format(DEFAULT_METADATA_TEXT, XML.escape(queryName));
     }
 
     @Override
