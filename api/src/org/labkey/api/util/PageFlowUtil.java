@@ -999,7 +999,10 @@ public class PageFlowUtil
         String contentType = responseHeaders.get("Content-Type");
         if (null == contentType && null != fileContentType)
             contentType = fileContentType;
-        response.reset();
+        if (responseHeaders.keySet().stream().anyMatch(ResponseHelper.CACHE_HEADERS::contains))
+            ResponseHelper.resetContent(response, ResponseHelper.CACHE_HEADERS);
+        else
+            ResponseHelper.resetContent(response);
         response.setContentType(contentType);
         if (asAttachment)
         {
