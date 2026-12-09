@@ -915,7 +915,7 @@ public class ExceptionUtil
         String responseStatusMessage = null;    // set to use non default status message
 
         // A request timeout or malformed upload looks like a client abort, but the client is still waiting for a response
-        if ((isClientAbortException(ex) || isServerCancelledQuery(ex)) && !isRequestTimeout(ex) && !isInvalidParameterException(ex))
+        if ((isClientAbortException(ex) || (isServerCancelledQuery(ex) && !ContextListener.isShuttingDown())) && !isRequestTimeout(ex) && !isInvalidParameterException(ex))
         {
             // The client dropped the connection or abandoned the request. We don't care about this case,
             // and don't need to send an error back to the browser either.
