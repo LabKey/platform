@@ -88,6 +88,14 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
             Use this context to answer, but don't mention the tags or say that the context was provided to you.
             """.formatted(openingTag(USER_PROMPT_TAG));
 
+    private static final int MAX_JSON_INPUT_CHAR_LENGTH = 100_000;
+
+    @Override
+    protected long getMaximumJsonInputLength()
+    {
+        return MAX_JSON_INPUT_CHAR_LENGTH;
+    }
+
     protected static String openingTag(String tag, @Nullable Map<String, String> properties)
     {
         StringBuilder sb = new StringBuilder();
