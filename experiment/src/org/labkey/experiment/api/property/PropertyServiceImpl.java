@@ -79,6 +79,7 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.User;
+import org.labkey.api.usageMetrics.CountDistribution;
 import org.labkey.api.usageMetrics.UsageMetrics;
 import org.labkey.api.usageMetrics.UsageMetricsProvider;
 import org.labkey.api.util.PageFlowUtil;
@@ -707,18 +708,11 @@ public class PropertyServiceImpl implements PropertyService, UsageMetricsProvide
                             x.put(m.get("typeuri").toString(), m.get("count"));
                             return x;
                         }), "Validators by type URI; a Text Choice field's choices are one validator")
-                .put("textChoiceValues", () -> new SqlSelector(schema,
-                                SQLFragment.unsafe("SELECT MIN(NumValues) AS min, MAX(NumValues) AS max, AVG(NumValues) AS avg FROM (")
-                                        .unsafeAppend("SELECT (").append(lengthFn).unsafeAppend("(expression) - ").append(lengthFn)
-                                        .unsafeAppend("(replace(expression, '|', '')) + 1) AS NumValues FROM exp.propertyvalidator WHERE typeuri = ?")
-                                        .unsafeAppend(") AS X")
+                .put("textChoiceValues", () -> CountDistribution.get(schema,
+                                SQLFragment.unsafe("SELECT ").append(lengthFn).unsafeAppend("(expression) - ").append(lengthFn)
+                                        .unsafeAppend("(replace(expression, '|', '')) + 1 AS n FROM exp.propertyvalidator WHERE typeuri = ?")
                                         .add("urn:lsid:labkey.com:PropertyValidator:textchoice")
-                            ).getMapCollection().stream().reduce(new HashMap<>(), (x, m) -> {
-                                x.put("min", m.get("min") != null ? m.get("min") : 0);
-                                x.put("max", m.get("max") != null ? m.get("max") : 0);
-                                x.put("avg", m.get("avg") != null ? m.get("avg") : 0);
-                                return x;
-                            }), "Choices per Text Choice validator: min, max, and avg");
+                            ).toMap(), "Choices per Text Choice validator: min, max, and avg");
         metrics.group("propertyCountsByRange", "Fields across all domains by data type (range URI after # or xsd:); 'null' for none")
                 .putAll(() -> stripUriPrefixes(new SqlSelector(schema,
                         SQLFragment.unsafe("SELECT CASE WHEN RangeURI IS NULL THEN 'null' ELSE RangeURI END, COUNT(*) AS Count FROM exp.PropertyDescriptor GROUP BY RangeURI")
