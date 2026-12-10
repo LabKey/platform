@@ -102,6 +102,7 @@ import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.gwt.client.AuditBehaviorType;
 import org.labkey.api.gwt.client.model.GWTDomain;
 import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
+import org.labkey.api.inventory.InventoryService;
 import org.labkey.api.qc.DataState;
 import org.labkey.api.query.AbstractQueryUpdateService;
 import org.labkey.api.query.BatchValidationException;
@@ -3043,13 +3044,13 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
 
             if (archivingPlates)
             {
-                archive(container, user, AssayDbSchema.getInstance().getTableInfoPlate(), "plates", plateIds, archive);
+                archive(container, user, AssayDbSchema.getInstance().getTableInfoPlate(), "plates", plateIds, archive, true);
                 tx.addCommitTask(() -> clearCache(plateIds), DbScope.CommitTaskOption.POSTCOMMIT);
             }
 
             if (archivingPlateSets)
             {
-                archive(container, user, AssayDbSchema.getInstance().getTableInfoPlateSet(), "plate sets", plateSetIds, archive);
+                archive(container, user, AssayDbSchema.getInstance().getTableInfoPlateSet(), "plate sets", plateSetIds, archive, false);
                 tx.addCommitTask(() -> clearPlateSetCache(container, plateSetIds), DbScope.CommitTaskOption.POSTCOMMIT);
 
                 List<PlateSetAuditEvent> auditEvents = PlateSetAuditProvider.EventFactory.plateSetsArchived(container, tx.getAuditEvent(), plateSetIds, archive);
@@ -3060,7 +3061,7 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
         }
     }
 
-    private void archive(Container container, User user, @NotNull TableInfo table, String type, @NotNull List<Long> rowIds, boolean archive) throws Exception
+    private void archive(Container container, User user, @NotNull TableInfo table, String type, @NotNull List<Long> rowIds, boolean archive, boolean arePlates) throws Exception
     {
         Class<? extends Permission> perm = UpdatePermission.class;
 
@@ -3087,6 +3088,14 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
                 }
             }
 
+            if (archive && arePlates && InventoryService.get() != null)
+            {
+                lockPlates(rowIds);
+                Collection<Long> storedPlateIds = InventoryService.get().getStoredPlateRowIds(rowIds);
+                if (!storedPlateIds.isEmpty())
+                    throw new ValidationException(String.format("Failed to archive plates. %d of the selected plates are in storage and must be removed from storage first.", storedPlateIds.size()));
+            }
+
             SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(table)
                     .unsafeAppend(" SET archived = ?").add(archive)
                     .unsafeAppend(" WHERE rowId ").appendInClause(rowIds, table.getSqlDialect());
@@ -3095,6 +3104,23 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
 
             tx.commit();
         }
+    }
+
+    /** Held until commit; see {@link org.labkey.api.assay.plate.PlateStorageService#lockPlates}. */
+    public void lockPlates(@NotNull Collection<Long> plateRowIds)
+    {
+        if (plateRowIds.isEmpty())
+            return;
+
+        TableInfo table = AssayDbSchema.getInstance().getTableInfoPlate();
+        SQLFragment sql = new SQLFragment()
+                .SELECT().appendIdentifier(PlateTable.Column.RowId.name())
+                .FROM().append(table)
+                .WHERE().appendIdentifier(PlateTable.Column.RowId.name()).appendInClause(plateRowIds, table.getSqlDialect())
+                .ORDER_BY().appendIdentifier(PlateTable.Column.RowId.name())
+                .unsafeAppend(" FOR UPDATE");
+
+        new SqlSelector(table.getSchema(), sql).getArrayList(Long.class);
     }
 
     private void addPlateSetEdges(Collection<PlateSetEdge> edges)

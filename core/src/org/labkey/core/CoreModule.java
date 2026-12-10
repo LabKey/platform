@@ -1337,6 +1337,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         UsageMetricsService.get().registerUsageMetrics(getName(), SecurityManager.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), DisplayFormatAnalyzer.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), Portal.getMetricsProvider());
+        UsageMetricsService.get().registerUsageMetrics(getName(), AttachmentServiceImpl.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), DeploymentMetrics.getMetricsProvider());
         SystemMaintenance.addTask(new UnreferencedAttachmentsMaintenanceTask());
 
