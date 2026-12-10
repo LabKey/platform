@@ -33,6 +33,7 @@ import org.labkey.api.util.ExpectedException;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.view.BadRequestException;
 import org.labkey.api.view.HttpStatusException;
@@ -378,7 +379,10 @@ public abstract class ApiResponseWriter implements AutoCloseable
                 //JSON response, and we need to write the exception
                 //back so the client can tell something went wrong
                 if (null != getResponse())
+                {
                     resetOutput();
+                    ResponseHelper.setNoCache(getResponse());
+                }
 
                 int status =  getErrorResponseStatus();
                 setResponseStatus(status);
@@ -400,7 +404,7 @@ public abstract class ApiResponseWriter implements AutoCloseable
     protected void resetOutput() throws IOException
     {
         if (!getResponse().isCommitted())
-            getResponse().reset();
+            ResponseHelper.resetBody(getResponse());
     }
 
     protected abstract void writeObject(Object object) throws IOException;
