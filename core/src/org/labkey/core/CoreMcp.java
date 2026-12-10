@@ -39,7 +39,6 @@ import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.settings.LookAndFeelProperties;
-import org.labkey.api.settings.ProductConfiguration;
 import org.labkey.api.study.Study;
 import org.labkey.api.study.StudyService;
 import org.labkey.api.util.HtmlString;
@@ -168,10 +167,7 @@ public class CoreMcp implements McpService.McpImpl
     {
         Container container = getContext(context).getContainer();
 
-        // Same fallback as ProductRegistry.getProductFeatureSet(): the configured product, else the highest enabled one
-        Product serverProduct = new ProductConfiguration().getCurrentProduct();
-        if (serverProduct == null)
-            serverProduct = ProductRegistry.getProducts(true, false).stream().filter(Product::isEnabled).findFirst().orElse(null);
+        Product serverProduct = ProductRegistry.getCurrentProduct();
 
         JSONObject result = new JSONObject();
         // Matches the client's isLKSSupportEnabled()
@@ -180,15 +176,10 @@ public class CoreMcp implements McpService.McpImpl
         result.put("folderProduct", Objects.requireNonNullElse(ProductRegistry.get().getPrimaryApplicationId(container), JSONObject.NULL));
 
         if (serverProduct == null)
-        {
             result.put("serverProduct", JSONObject.NULL);
-            result.put("features", List.of());
-        }
         else
-        {
             result.put("serverProduct", new JSONObject(Map.of("key", serverProduct.getKey(), "name", serverProduct.getName())));
-            result.put("features", serverProduct.getFeatureFlags().stream().sorted().toList());
-        }
+        result.put("features", ProductRegistry.getProductFeatureSet().stream().sorted().toList());
 
         return result.toString();
     }
