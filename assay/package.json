@@ -15,7 +15,7 @@
     "lint-fix": "eslint --fix"
   },
   "dependencies": {
-    "@labkey/components": "7.81.3"
+    "@labkey/components": "7.81.4-fb-workflow-limits-2260.0"
   },
   "devDependencies": {
     "@labkey/build": "10.1.6",
