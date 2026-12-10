@@ -15,6 +15,8 @@
  */
 package org.labkey.api.data;
 
+import com.google.errorprone.annotations.CompileTimeConstant;
+
 /**
  * User: tgaluhn
  * Date: 10/12/2015
@@ -32,8 +34,8 @@ public class MetadataSqlSelector extends SqlSelector
 
     /** @deprecated Use {@link #MetadataSqlSelector(DbScope, SQLFragment)}. */
     @Deprecated
-    public MetadataSqlSelector(DbScope scope, CharSequence sql)
+    public MetadataSqlSelector(DbScope scope, @CompileTimeConstant String sql)
     {
-        super(scope, new SQLFragment(sql), QueryLogging.metadataQueryLogging());
+        super(scope, SQLFragment.unsafe(sql), QueryLogging.metadataQueryLogging());
     }
 }
