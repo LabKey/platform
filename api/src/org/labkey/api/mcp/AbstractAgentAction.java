@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -124,14 +125,21 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
         return buildTag(tag, body, null);
     }
 
+    private static final Map<String, Pattern> TAG_PATTERN_CACHE = new ConcurrentHashMap<>();
+
+    private static Pattern getTagPattern(Set<String> tagNames)
+    {
+        String names = tagNames.stream().map(Pattern::quote).sorted().collect(Collectors.joining("|", "(?:", ")"));
+        return TAG_PATTERN_CACHE.computeIfAbsent(names, (n) -> Pattern.compile("(?:<|&lt;)\\s*/?\\s*" + n + "(?![\\w-])[^<>]*?(?:>|&gt;)", Pattern.CASE_INSENSITIVE));
+    }
+
     /**
      * Removes opening and closing tags with any of the given names, including their entity-escaped form, so text from
      * the client can't impersonate the sections LabKey adds to a message. Other markup is left untouched.
      */
     static String stripReservedTags(String text, Set<String> tagNames)
     {
-        String names = tagNames.stream().map(Pattern::quote).collect(Collectors.joining("|", "(?:", ")"));
-        Pattern pattern = Pattern.compile("(?:<|&lt;)\\s*/?\\s*" + names + "(?![\\w-])[^<>]*?(?:>|&gt;)", Pattern.CASE_INSENSITIVE);
+        Pattern pattern = getTagPattern(tagNames);
         String previous;
 
         // Repeat because removing one tag can join its surroundings into another, e.g. "<user_<user_prompt>prompt>"
