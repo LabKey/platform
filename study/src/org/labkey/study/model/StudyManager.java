@@ -42,6 +42,7 @@ import org.labkey.api.cache.CacheLoader;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
+import org.labkey.api.collections.CsvSet;
 import org.labkey.api.collections.IntHashMap;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.compliance.ComplianceFolderSettings;
@@ -256,6 +257,20 @@ public class StudyManager
         );
     });
 
+    private record PublishSourceKey(String publishSourceType, long publishSourceId) {}
+    private record LinkedDataset(String containerId, int datasetId) {}
+
+    // Site-wide map of publish source to linked datasets, cleared along with the dataset cache
+    private static final String LINKED_DATASETS_KEY = "LinkedDatasets";
+    private final BlockingCache<String, Map<PublishSourceKey, List<LinkedDataset>>> _linkedDatasetsCache = DatabaseCache.get(String.class, StudySchema.getInstance().getScope(), 2, "Datasets by publish source", (_, _) -> {
+        Map<PublishSourceKey, List<LinkedDataset>> map = new HashMap<>();
+        new TableSelector(StudySchema.getInstance().getTableInfoDataset(), new CsvSet("Container,DatasetId,PublishSourceType,PublishSourceId"), new SimpleFilter(FieldKey.fromParts("PublishSourceId"), null, CompareType.NONBLANK), null)
+            .forEach(rs -> map.computeIfAbsent(new PublishSourceKey(rs.getString("PublishSourceType"), rs.getLong("PublishSourceId")), _ -> new ArrayList<>())
+                .add(new LinkedDataset(rs.getString("Container"), rs.getInt("DatasetId"))));
+        map.replaceAll((_, v) -> List.copyOf(v));
+        return Collections.unmodifiableMap(map);
+    });
+
     private StudyManager()
     {
         _studyHelper = new StudyHelper();
@@ -399,6 +414,14 @@ public class StudyManager
         {
             super.clearCache(c);
             _sharedProperties.remove(c);
+            _linkedDatasetsCache.remove(LINKED_DATASETS_KEY);
+        }
+
+        @Override
+        public void clearCache()
+        {
+            super.clearCache();
+            _linkedDatasetsCache.remove(LINKED_DATASETS_KEY);
         }
 
         private @Nullable DatasetDefinition getByName(Study study, String name)
@@ -2241,6 +2264,21 @@ public class StudyManager
     public Set<PropertyDescriptor> getSharedProperties(Study study)
     {
         return _sharedProperties.get(study.getContainer());
+    }
+
+    /** Datasets in any study that are linked from the given assay protocol or sample type */
+    public @NotNull Set<DatasetDefinition> getDatasetsForPublishSource(long publishSourceId, Dataset.PublishSource publishSource)
+    {
+        Set<DatasetDefinition> result = new HashSet<>();
+        for (LinkedDataset linked : _linkedDatasetsCache.get(LINKED_DATASETS_KEY).getOrDefault(new PublishSourceKey(publishSource.name(), publishSourceId), List.of()))
+        {
+            Container c = ContainerManager.getForId(linked.containerId());
+            Study study = null == c ? null : getStudy(c);
+            DatasetDefinition def = null == study ? null : getDatasetDefinition(study, linked.datasetId());
+            if (null != def)
+                result.add(def);
+        }
+        return result;
     }
 
     @Nullable

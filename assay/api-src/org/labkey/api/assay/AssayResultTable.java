@@ -51,6 +51,7 @@ import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.exp.property.DomainUtil;
 import org.labkey.api.exp.query.ExpSchema;
+import org.labkey.api.exp.query.SamplesSchema;
 import org.labkey.api.gwt.client.AuditBehaviorType;
 import org.labkey.api.query.AliasedColumn;
 import org.labkey.api.query.ExprColumn;
@@ -157,7 +158,13 @@ public class AssayResultTable extends FilteredTable<AssayProtocolSchema> impleme
 
                         var sampleLookup = AssaySampleLookupContext.checkSampleLookup(getContainer(), getUserSchema().getUser(), domainProperty);
                         if (sampleLookup.isLookup())
-                            col.setFk(new ExpSchema(_userSchema.getUser(), _userSchema.getContainer()).getMaterialIdForeignKey(sampleLookup.expSampleType(), domainProperty, getLookupContainerFilter()));
+                        {
+                            // Resolve through the DefaultSchema so the sample type TableInfo is cached across tables in the request
+                            if (sampleLookup.expSampleType() != null && _userSchema.getDefaultSchema().getSchema(SamplesSchema.SCHEMA_NAME) instanceof SamplesSchema samplesSchema)
+                                col.setFk(samplesSchema.materialIdForeignKey(sampleLookup.expSampleType(), domainProperty, getLookupContainerFilter()));
+                            else
+                                col.setFk(new ExpSchema(_userSchema.getUser(), _userSchema.getContainer()).getMaterialIdForeignKey(sampleLookup.expSampleType(), domainProperty, getLookupContainerFilter()));
+                        }
                     }
                     addColumn(col);
 
