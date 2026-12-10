@@ -39,6 +39,7 @@ import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,6 +54,20 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
     private static final Logger LOG = LogHelper.getLogger(LabKeyAssistantAgentAction.class, "Labkey Assistant interactions");
     private static final String UNEXPECTED_ERROR_MESSAGE = "Request failed. Please try again.";
     private static final String PROMPT_RESOURCE = "org/labkey/core/prompts/LabKeyAssistant.md";
+    private static final String CONTAINER_MESSAGE_TAG = "container_message";
+    private static final String CONTAINER_MESSAGE_EXPLANATION = """
+            - `%s`: The folder the user is in. It's sent with the first message and whenever the user moves to another folder. After a move, treat questions as being about the new folder, and don't rely on what you learned about the old one.
+            """.formatted(openingTag(CONTAINER_MESSAGE_TAG));
+    private static final String ASSISTANT_PROMPT_FORMAT_EXPLANATION = PROMPT_FORMAT_EXPLANATION +
+            PROMPT_RESOURCES_EXPLANATION +
+            CONTAINER_MESSAGE_EXPLANATION +
+            USER_MESSAGE_EXPLANATION;
+
+    @Override
+    protected boolean usePromptResources()
+    {
+        return true;
+    }
 
     @Override
     protected String getAgentName()
@@ -75,6 +90,12 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
     }
 
     @Override
+    protected String getPromptFormatExplanation()
+    {
+        return ASSISTANT_PROMPT_FORMAT_EXPLANATION;
+    }
+
+    @Override
     protected Set<String> getToolNames()
     {
         // This is a list of most tools. We're skipping tools like executeSQL right now because it returns rows of data,
@@ -83,6 +104,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         return Set.of(
                 "whereAmIWhoAmITalkingTo",
                 "getMyPermissions",
+                "getProductInfo",
                 "listModules",
                 "listContainers",
                 "searchDocumentation",
@@ -128,7 +150,7 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
             if (null != escapeResponse)
                 return escapeResponse;
 
-            String composedPrompt = composePrompt(prompt, isBlank(form.getConversationId()));
+            String composedPrompt = composePrompt(form);
 
             if (isBlank(composedPrompt))
             {
@@ -178,27 +200,56 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
                 "segments", segments));
     }
 
-    private String composePrompt(String prompt, boolean firstTurn)
+    @Override
+    protected Set<String> getReservedTagNames()
     {
-        String previousContainerId = firstTurn ? null : ChatHistoryService.get().getLastPromptContainerId(getUser(), getConversationId());
-        return composePrompt(prompt, previousContainerId, getContainer(), getUser());
+        Set<String> names = new HashSet<>(super.getReservedTagNames());
+        names.add(CONTAINER_MESSAGE_TAG);
+        return names;
     }
 
-    /** Prefixes the user's prompt with a note when they've moved to another container since their last prompt. */
-    static String composePrompt(String userPrompt, @Nullable String previousContainerId, Container current, User user)
+    @Override
+    protected void appendPromptPreamble(StringBuilder promptBuilder, PromptForm form)
     {
-        if (isBlank(userPrompt) || null == previousContainerId || previousContainerId.equals(current.getId()))
-            return StringUtils.defaultString(userPrompt);
+        super.appendPromptPreamble(promptBuilder, form);
+        boolean firstTurn = isBlank(form.getConversationId());
+        String previousContainerId = firstTurn ? null : ChatHistoryService.get().getLastPromptContainerId(getUser(), getConversationId());
+        String containerChangeMessage = getContainerChangeMessage(previousContainerId, getContainer(), getUser());
 
-        // Name the old folder only if the user can still read it
-        Container previous = ContainerManager.getForId(previousContainerId);
-        String from = null != previous && previous.hasPermission(user, ReadPermission.class)
-                ? "the folder \"" + previous.getPath() + "\""
-                : "a folder they can no longer access";
+        if (containerChangeMessage != null)
+            promptBuilder.append(containerChangeMessage);
+    }
 
-        return "[The user has moved from " + from + " to the folder \"" + current.getPath() +
-                "\" since their last message. Their questions are now about \"" + current.getPath() +
-                "\". Call whereAmIWhoAmITalkingTo again if you need its details.]\n\n" + userPrompt;
+    /**
+     * Returns a message when the user has moved to another container since their last prompt.
+     */
+    static @Nullable String getContainerChangeMessage(@Nullable String previousContainerId, Container current, User user)
+    {
+        if (previousContainerId != null && previousContainerId.equals(current.getId()))
+            return null;
+
+        StringBuilder messageBuilder = new StringBuilder();
+        String currentFolder = "the folder \"" + current.getPath() + "\"";
+
+        if (previousContainerId == null)
+        {
+            messageBuilder.append("The user is in ").append(currentFolder).append(".");
+        }
+        else
+        {
+            // Name the old folder only if it still exists and the user can read it
+            Container previous = ContainerManager.getForId(previousContainerId);
+            messageBuilder.append("The user moved from ");
+
+            if (previous != null && previous.hasPermission(user, ReadPermission.class))
+                messageBuilder.append("the folder \"").append(previous.getPath()).append("\"");
+            else
+                messageBuilder.append("a folder they can no longer access");
+
+            messageBuilder.append(" to ").append(currentFolder).append(" since their last message.");
+        }
+
+        return buildTag(CONTAINER_MESSAGE_TAG, messageBuilder.toString());
     }
 
     public static class TestCase extends Assert
@@ -218,20 +269,25 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
         }
 
         @Test
-        public void testPromptUnchangedWithoutMove()
+        public void testNoMessageWithoutMove()
         {
-            assertEquals("No earlier prompt", "Hi", composePrompt("Hi", null, _junit, _user));
-            assertEquals("Same folder", "Hi", composePrompt("Hi", _junit.getId(), _junit, _user));
-            assertEquals("Blank prompt", "", composePrompt(null, new GUID().toString(), _junit, _user));
+            assertNull("Same folder", getContainerChangeMessage(_junit.getId(), _junit, _user));
+        }
+
+        @Test
+        public void testFirstMessageNamesCurrentFolder()
+        {
+            assertEquals(buildTag(CONTAINER_MESSAGE_TAG, "The user is in the folder \"" + _junit.getPath() + "\"."),
+                    getContainerChangeMessage(null, _junit, _user));
         }
 
         @Test
         public void testMoveNamesReadableFolder()
         {
             Container folder = ContainerManager.createContainer(_junit, FOLDER_NAME, _user);
-            String composed = composePrompt("Hi", _junit.getId(), folder, _user);
-            assertTrue(composed, composed.contains("from the folder \"" + _junit.getPath() + "\" to the folder \"" + folder.getPath() + "\""));
-            assertTrue(composed, composed.endsWith("\n\nHi"));
+            String message = getContainerChangeMessage(_junit.getId(), folder, _user);
+            assertNotNull(message);
+            assertEquals("Unexpected message", buildTag(CONTAINER_MESSAGE_TAG, "The user moved from the folder \"" + _junit.getPath() + "\" to the folder \"" + folder.getPath() + "\" since their last message."), message);
         }
 
         @Test
@@ -242,19 +298,40 @@ public class LabKeyAssistantAgentAction extends AbstractAgentAction<PromptForm>
             MutableSecurityPolicy policy = new MutableSecurityPolicy(folder);
             policy.addRoleAssignment(_user, ReaderRole.class);
             SecurityPolicyManager.savePolicyForTests(policy, _user);
-            User other = new User("docassistant-other@example.com", Integer.MAX_VALUE - 2);
+            User other = new User("labkey-assistant-other@example.com", Integer.MAX_VALUE - 2);
             assertFalse(folder.hasPermission(other, ReadPermission.class));
 
-            String composed = composePrompt("Hi", folder.getId(), _junit, other);
-            assertTrue(composed, composed.contains("from a folder they can no longer access to the folder \"" + _junit.getPath() + "\""));
-            assertFalse(composed, composed.contains(folder.getPath()));
+            String message = getContainerChangeMessage(folder.getId(), _junit, other);
+            assertNotNull(message);
+            assertEquals("Unexpected message", inaccessibleMoveMessage(), message);
+            assertFalse(message, message.contains(folder.getPath()));
         }
 
         @Test
         public void testMoveFromDeletedFolder()
         {
-            String composed = composePrompt("Hi", new GUID().toString(), _junit, _user);
-            assertTrue(composed, composed.contains("from a folder they can no longer access"));
+            assertEquals("Unexpected message", inaccessibleMoveMessage(), getContainerChangeMessage(new GUID().toString(), _junit, _user));
+        }
+
+        private String inaccessibleMoveMessage()
+        {
+            return buildTag(CONTAINER_MESSAGE_TAG, "The user moved from a folder they can no longer access to the folder \"" + _junit.getPath() + "\" since their last message.");
+        }
+
+        @Test
+        public void testReservedTagNamesIncludeContainerMessage()
+        {
+            assertEquals(Set.of("user_prompt", "labkey_resource", "current_context", "container_message"),
+                    new LabKeyAssistantAgentAction().getReservedTagNames());
+        }
+
+        @Test
+        public void testPromptFormatExplanationDescribesEveryReservedTag()
+        {
+            LabKeyAssistantAgentAction action = new LabKeyAssistantAgentAction();
+            String explanation = action.getPromptFormatExplanation();
+            for (String tag : action.getReservedTagNames())
+                assertTrue(tag, explanation.contains("`<" + tag));
         }
     }
 }
