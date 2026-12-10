@@ -108,14 +108,13 @@ public interface WorkflowService extends QueryWorkflowHandler
     boolean actionWillAddSamples(Long actionId);
     boolean actionWillAddSources(Long actionId);
 
-    boolean isTaskAssayType(Long taskId, Long assayId);
-
     /**
      * Kanban 2260: rejects linking a run to a task that doesn't list its assay design, or a save that adds a run to a task
      * already holding the most runs allowed. Inside a transaction it also locks the task's job, so concurrent imports are
      * counted one at a time.
      * @param excludedRunIds runs that mustn't count against the task: the run itself once saved, or one the save replaces or moves
-     * @param addsRun false when the save only replaces or re-saves a run already on the task (see {@link #addsTaskRun})
+     * @param addsRun false when the save only replaces or re-saves a run already on the task (see {@link #addsTaskRun});
+     *                then only the assay design is checked, with no count or lock
      */
     void checkTaskAcceptsAssayRun(long taskId, long protocolId, @NotNull Collection<Long> excludedRunIds, boolean addsRun) throws ValidationException;
 
