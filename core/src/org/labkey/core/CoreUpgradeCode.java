@@ -217,7 +217,7 @@ public class CoreUpgradeCode implements UpgradeCode
     }
 
     /**
-     * Called from core-26.018-26.019.sql. Replaces the "No Guest Account" optional feature with the "Allow guest
+     * Called from core-26.019-26.020.sql. Replaces the "No Guest Account" optional feature with the "Allow guest
      * access" authentication setting. That setting defaults to off, so existing deployments must be set explicitly.
      */
     @SuppressWarnings("unused")
