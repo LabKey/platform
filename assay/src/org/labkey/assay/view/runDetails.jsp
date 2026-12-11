@@ -42,8 +42,4 @@ LABKEY.page.assay = <%=json(new JSONObject(assay), 2)%>;
 LABKEY.page.run = new LABKEY.Exp.Run(<%=json(runJson, 2)%>);
 </script>
 <p>
-<%
-    if (me.getView("nested") == null)
-        throw new IllegalStateException("expected nested view");
-    me.include(me.getView("nested"), out);
-%>
+<% ModuleAssayProvider.includeNestedView(me, out); %>
