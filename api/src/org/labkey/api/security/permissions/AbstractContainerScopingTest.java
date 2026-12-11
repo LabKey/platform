@@ -29,8 +29,10 @@ import org.labkey.api.security.MutableSecurityPolicy;
 import org.labkey.api.security.SecurityManager;
 import org.labkey.api.security.SecurityPolicyManager;
 import org.labkey.api.security.User;
+import org.labkey.api.security.UserPrincipal;
 import org.labkey.api.security.UserManager;
 import org.labkey.api.security.ValidEmail;
+import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.util.JunitUtil;
@@ -60,6 +62,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *       then assert only on data they create.</li>
  *   <li>{@link #createUserInRole(Container, Class)} — make a user with a role assigned in <em>one</em> folder only
  *       (auto-cleaned). Use this to obtain a caller who is, say, admin in folder A, but has no rights in folder B.</li>
+ *   <li>{@link #createRestrictedContainer(String, Module...)} — a throwaway container only site admins can read.</li>
+ *   <li>{@link #createProject(String, Module...)} — a throwaway top-level project, for code that depends on project-level state.</li>
  *   <li>{@link #grantRootRole(User, Class)} — grant a site-wide role such as Platform Developer (auto-cleaned).</li>
  *   <li>{@link #get(ActionURL, User)} / {@link #post(ActionURL, User)} — dispatch an in-JVM request as a given user
  *       and inspect the {@link MockHttpServletResponse} status. Parameters travel on the {@link ActionURL}.</li>
@@ -117,6 +121,17 @@ public abstract class AbstractContainerScopingTest extends Assert
         return c;
     }
 
+    /** Like {@link #createContainer(String, Module...)}, but with its own policy, so only site admins can read it */
+    protected Container createRestrictedContainer(String name, Module... enabledModules)
+    {
+        Container c = createContainer(name, enabledModules);
+        // Non-empty, so the folder doesn't inherit the parent's policy
+        MutableSecurityPolicy policy = new MutableSecurityPolicy(c);
+        policy.addRoleAssignment(getAdmin(), ReaderRole.class);
+        SecurityPolicyManager.savePolicyForTests(policy, getAdmin());
+        return c;
+    }
+
     /**
      * Create a throwaway subfolder of {@code parent} (for example, one from {@link #createContainer(String, Module...)}),
      * registered for cleanup ahead of its parent.
@@ -125,6 +140,18 @@ public abstract class AbstractContainerScopingTest extends Assert
     {
         Container c = activateModules(ContainerManager.createContainer(parent, name, getAdmin()), enabledModules);
         _containers.addFirst(c);
+        return c;
+    }
+
+    /**
+     * Create a throwaway top-level project, registered for automatic cleanup. Use it only when the code under test
+     * depends on project-level state (project settings, the project's own policy, /Shared-vs-project lookups);
+     * otherwise {@link #createContainer(String, Module...)} is enough.
+     */
+    protected Container createProject(String name, Module... enabledModules)
+    {
+        Container c = activateModules(createFreshContainer(ContainerManager.getRoot(), "_junit-", name), enabledModules);
+        _containers.add(c);
         return c;
     }
 
@@ -141,14 +168,18 @@ public abstract class AbstractContainerScopingTest extends Assert
 
     private Container createFreshContainer(String name)
     {
-        Container junit = JunitUtil.getTestContainer();
+        return createFreshContainer(JunitUtil.getTestContainer(), "", name);
+    }
+
+    private Container createFreshContainer(Container parent, String leading, String name)
+    {
         // Use the fully-qualified class name, not getSimpleName(): the nested test class is named
         // "ContainerScopingTestCase" in nearly every controller, so getSimpleName() would give them all the SAME
         // /_junit child path and they would share fixtures (and collide on unique constraints across runs). Sanitize
         // to a valid folder name, and force-delete any fixture an interrupted prior run left behind so each run starts
         // from a clean container even when a previous @After could not complete.
         String prefix = getClass().getName().replaceAll("[^A-Za-z0-9]", "_");
-        var path = junit.getParsedPath().append(prefix + "-" + name, true);
+        var path = parent.getParsedPath().append(leading + prefix + "-" + name, true);
         Container existing = ContainerManager.getForPath(path);
         if (existing != null)
             ContainerManager.deleteAll(existing, getAdmin());
@@ -174,22 +205,29 @@ public abstract class AbstractContainerScopingTest extends Assert
      */
     protected User createUserInRole(Container scope, Class<? extends Role> role) throws Exception
     {
-        String email = getClass().getSimpleName().toLowerCase() + "-" + _users.size() + "@containerscoping.test";
-        User user = SecurityManager.addUser(new ValidEmail(email), null).getUser();
-        _users.add(user);
+        User user = createUser();
         grantRole(user, scope, role);
         return user;
     }
 
+    /** Create a user with no role assignments, registered for automatic cleanup. */
+    protected User createUser() throws Exception
+    {
+        String email = getClass().getSimpleName().toLowerCase() + "-" + _users.size() + "@containerscoping.test";
+        User user = SecurityManager.addUser(new ValidEmail(email), null).getUser();
+        _users.add(user);
+        return user;
+    }
+
     /**
-     * Grant {@code role} to an existing {@code user} in {@code scope}, on top of any roles it already holds in that
-     * container. Use this to build a caller with different roles in different folders (e.g. delete rights in a source
+     * Grant {@code role} to an existing user or group (including Guests) in {@code scope}, on top of any roles it
+     * already holds in that container. Use this to build a caller with different roles in different folders (e.g. delete rights in a source
      * folder but only read access in a target folder).
      */
-    protected void grantRole(User user, Container scope, Class<? extends Role> role) throws Exception
+    protected void grantRole(UserPrincipal principal, Container scope, Class<? extends Role> role) throws Exception
     {
         MutableSecurityPolicy policy = new MutableSecurityPolicy(scope.getPolicy());
-        policy.addRoleAssignment(user, role);
+        policy.addRoleAssignment(principal, role);
         SecurityPolicyManager.savePolicyForTests(policy, getAdmin());
     }
 
