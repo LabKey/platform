@@ -93,7 +93,7 @@ public class ContainerFilterQueryTest extends BaseWebDriverTest
         SourceQueryPage sourceQueryPage = new SourceQueryPage(getDriver());
         sourceQueryPage.setSource(invalidSql);
 
-        sourceQueryPage.clickSaveExpectingError();
+        sourceQueryPage.clickSave();
         assertThat("Wrong error message.", String.join("; ", sourceQueryPage.getParseErrors()),
             containsString("Unrecognized container filter type"));
     }
