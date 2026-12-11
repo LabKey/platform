@@ -16,6 +16,7 @@
 
 package org.labkey.api.exp.property;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -204,6 +205,30 @@ abstract public class DomainKind<T> implements Handler<String>
     public Set<String> getSystemImportAliases()
     {
         return Collections.emptySet();
+    }
+
+    /** The error field {@link #getMaxFieldCountError} reports by default. */
+    public static final String MAX_FIELD_COUNT_ERROR_FIELD = "maxFieldCount";
+
+    /**
+     * The most fields a domain of this kind can have, or null for no limit. {@link DomainUtil#validateProperties}
+     * rejects only a save that adds fields past it, so a domain already over the limit can still drop fields.
+     * @param domain null when the domain is being created or only validated
+     */
+    public @Nullable Integer getMaxFieldCount(@Nullable Domain domain)
+    {
+        return null;
+    }
+
+    /**
+     * The error for a save that would bring a domain past {@link #getMaxFieldCount}.
+     * @param fieldCount the number of fields the save would leave
+     */
+    public @NotNull ValidationException getMaxFieldCountError(@Nullable Domain domain, @NotNull GWTDomain<?> update, int maxFieldCount, int fieldCount)
+    {
+        String subject = StringUtils.isBlank(update.getName()) ? "This domain" : "'" + update.getName().trim() + "'";
+        return new ValidationException(String.format("%s can have at most %,d fields. This change would bring it to %,d.", subject, maxFieldCount, fieldCount),
+                MAX_FIELD_COUNT_ERROR_FIELD);
     }
 
     /**
