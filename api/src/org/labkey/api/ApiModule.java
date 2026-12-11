@@ -600,6 +600,7 @@ public class ApiModule extends CodeOnlyModule
             ContentSecurityPolicyFilter.TestCase.class,
             CountDistribution.TestCase.class,
             DataIteratorUtil.TableMapTestCase.class,
+            org.labkey.api.assay.transform.DataTransformService.ScriptLocationTestCase.class,
             DbSchema.DDLMethodsTestCase.class,
             DbSchema.SchemaCasingTestCase.class,
             DbSchema.TableSelectTestCase.class,
