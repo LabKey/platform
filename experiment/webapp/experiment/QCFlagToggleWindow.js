@@ -24,13 +24,6 @@ function showQCFlagToggleWindow(schemaName, runId, editable) {
 
             LABKEY.Utils.modal('Run QC Flags', null, function () {
                 var modal = $('#lk-utils-modal');
-                // The modal element is shared with other dialogs on the page, so undo the widening on close.
-                modal.find('.modal-dialog').addClass('modal-lg');
-                modal.one('hidden.bs.modal', function () {
-                    modal.find('.modal-dialog').removeClass('modal-lg');
-                });
-                modal.find('h2.modal-title').replaceWith('<h4 class="modal-title">Run QC Flags</h4>');
-
                 var html = [
                     '<table class="table table-condensed qcflag-table"><thead><tr>',
                     '<th>Enabled</th><th>Flag</th><th>Description</th><th>Comment</th>',
@@ -44,7 +37,7 @@ function showQCFlagToggleWindow(schemaName, runId, editable) {
                         '<td class="text-nowrap">', LABKEY.Utils.encodeHtml(row.FlagType), '</td>',
                         '<td>', LABKEY.Utils.encodeHtml(row.Description), '</td>',
                         '<td>', canUpdate
-                            ? '<textarea name="comment" class="form-control" rows="1" aria-label="Comment: ' + LABKEY.Utils.encodeHtml(row.FlagType) + '">' + LABKEY.Utils.encodeHtml(row.Comment) + '</textarea>'
+                            ? '<textarea name="comment" class="form-control" rows="2" style="resize: vertical;" aria-label="Comment: ' + LABKEY.Utils.encodeHtml(row.FlagType) + '">' + LABKEY.Utils.encodeHtml(row.Comment) + '</textarea>'
                             : LABKEY.Utils.encodeHtml(row.Comment), '</td>',
                         '</tr>'
                     );
