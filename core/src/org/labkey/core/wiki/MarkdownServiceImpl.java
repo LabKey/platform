@@ -26,8 +26,10 @@ import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.HtmlNodeRendererContext;
 import org.commonmark.renderer.html.HtmlRenderer;
 import org.commonmark.renderer.html.CoreHtmlNodeRenderer;
+import org.commonmark.renderer.html.HtmlWriter;
 import org.commonmark.node.HtmlInline;
 import org.commonmark.node.HtmlBlock;
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.markdown.MarkdownService;
 
 import java.util.List;
@@ -86,38 +88,76 @@ public class MarkdownServiceImpl implements MarkdownService
         {
             if (node instanceof HtmlInline inline)
             {
-                String literal = inline.getLiteral();
-                if (isComment(literal))
-                {
-                    _context.getWriter().raw(literal);
-                }
-                else
-                {
-                    _context.getWriter().text(literal);
-                }
+                writeCommentsRaw(inline.getLiteral());
             }
             else if (node instanceof HtmlBlock block)
             {
                 String literal = block.getLiteral();
-                if (isComment(literal))
+                if (isOnlyComments(literal))
                 {
                     _context.getWriter().raw(literal);
                 }
                 else
                 {
                     _context.getWriter().tag("p");
-                    _context.getWriter().text(literal);
+                    writeCommentsRaw(literal);
                     _context.getWriter().tag("/p");
                     _context.getWriter().line();
                 }
             }
         }
 
-        private boolean isComment(String literal)
+        // An HTML block runs to the end of the line holding "-->", so it can carry markup between comments
+        private void writeCommentsRaw(@Nullable String literal)
         {
-            return literal != null && literal.trim().startsWith("<!--") && literal.trim().endsWith("-->");
+            if (literal == null)
+                return;
+            HtmlWriter writer = _context.getWriter();
+            int pos = 0;
+            int start;
+            while ((start = literal.indexOf(COMMENT_OPEN, pos)) >= 0)
+            {
+                int close = literal.indexOf(COMMENT_CLOSE, start + COMMENT_OPEN.length());
+                if (close < 0)
+                    break;
+                int end = close + COMMENT_CLOSE.length();
+                writer.text(literal.substring(pos, start));
+                String comment = literal.substring(start, end);
+                if (isClosedOnlyAtEnd(literal.substring(start + COMMENT_OPEN.length(), close)))
+                    writer.raw(comment);
+                else
+                    writer.text(comment);
+                pos = end;
+            }
+            writer.text(literal.substring(pos));
+        }
+
+        private static boolean isOnlyComments(@Nullable String literal)
+        {
+            if (literal == null)
+                return false;
+            int pos = 0;
+            int start;
+            while ((start = literal.indexOf(COMMENT_OPEN, pos)) >= 0)
+            {
+                int close = literal.indexOf(COMMENT_CLOSE, start + COMMENT_OPEN.length());
+                if (close < 0 || !literal.substring(pos, start).isBlank() || !isClosedOnlyAtEnd(literal.substring(start + COMMENT_OPEN.length(), close)))
+                    return false;
+                pos = close + COMMENT_CLOSE.length();
+            }
+            return pos > 0 && literal.substring(pos).isBlank();
+        }
+
+        // Browsers also end a comment at "--!>", "<!-->" and "<!--->"; HTML spec rules for comment text
+        private static boolean isClosedOnlyAtEnd(String text)
+        {
+            return !text.startsWith(">") && !text.startsWith("->") && !text.contains("<!--") && !text.contains("--!>") && !text.endsWith("<!-");
         }
     }
+
+    // Scanned with indexOf because the regex "<!--(.*?)-->" takes quadratic time on many unclosed "<!--"
+    private static final String COMMENT_OPEN = "<!--";
+    private static final String COMMENT_CLOSE = "-->";
 
     @Override
     public String toHtml(String mdText)
@@ -130,5 +170,10 @@ public class MarkdownServiceImpl implements MarkdownService
 
         // #32468 include selector so we can have markdown-specific styling namespace
         return "<div class=\"lk-markdown-container\">" + html + "</div>";
+    }
+
+    String render(Node node)
+    {
+        return _renderer.render(node);
     }
 }

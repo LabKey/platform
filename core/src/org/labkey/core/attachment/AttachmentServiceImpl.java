@@ -77,6 +77,7 @@ import org.labkey.api.query.QuerySettings;
 import org.labkey.api.query.QueryView;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.search.SearchService;
+import org.labkey.api.security.AuthFilter;
 import org.labkey.api.security.ElevatedUser;
 import org.labkey.api.security.SecurableResource;
 import org.labkey.api.security.SecurityManager;
@@ -117,7 +118,9 @@ import org.labkey.core.query.AttachmentAuditProvider;
 import org.labkey.core.query.AttachmentAuditProvider.AttachmentAuditEvent;
 import org.labkey.core.query.CoreQuerySchema;
 import org.labkey.core.security.AuthenticationLogoAttachmentParent;
+import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.springframework.http.ContentDisposition;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.validation.BindException;
 import org.springframework.web.multipart.MultipartFile;
@@ -1045,6 +1048,7 @@ public class AttachmentServiceImpl implements AttachmentService
                 if (!file.exists())
                     throw new NotFoundException("Could not find file " + alias);
 
+                writer.setContentType(PageFlowUtil.getContentTypeFor(name));
                 if (asAttachment)
                     writer.setContentDisposition(ContentDisposition.attachment().filename(alias, StandardCharsets.UTF_8).build());
                 s = new FileInputStream(file);
@@ -1367,6 +1371,7 @@ public class AttachmentServiceImpl implements AttachmentService
         @Override
         public OutputStream getOutputStream() throws IOException
         {
+            ResponseHelper.setFileSecurityHeaders(_response);
             return _response.getOutputStream();
         }
     }
@@ -1807,7 +1812,7 @@ public class AttachmentServiceImpl implements AttachmentService
         private static final String _testDirName = "/_jUnitAttachment";
 
         @Test
-        public void testDirectories() throws IOException
+        public void testDirectories() throws Exception
         {
             User user = TestContext.get().getUser();
             assertNotNull("Should have access to a user", user);
@@ -1847,6 +1852,15 @@ public class AttachmentServiceImpl implements AttachmentService
             assertNotNull(svc.getAttachment(attachParent, newName));
             // put things back as we found them...
             svc.renameAttachment(attachParent, newName, oldName, user);
+
+            // A directory file has no stored type, so the PDF sandbox exemption relies on its name
+            String pdfType = MimeMap.MimeType.PDF.getContentType();
+            svc.addAttachments(attachParent, List.of(new ByteArrayAttachmentFile("doc.pdf", "%PDF-1.4".getBytes(), pdfType)), user);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            svc.download(response, attachParent, "doc.pdf", true);
+            assertEquals(pdfType, response.getContentType());
+            assertFalse(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+            svc.deleteAttachment(attachParent, "doc.pdf", user);
 
 
             assertTrue(FileUtil.appendName(attachDir, UPLOAD_LOG).exists());
@@ -2037,6 +2051,41 @@ public class AttachmentServiceImpl implements AttachmentService
             finally
             {
                 svc.deleteAttachments(parents);
+            }
+        }
+
+        @Test
+        public void testInlineSvgDownloadBlocksScript() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            AttachmentService svc = AttachmentService.get();
+            AttachmentParent parent = new TestAttachmentParent(JunitUtil.getTestContainer());
+            byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>document.title='XSS'</script></svg>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
+            String svgType = MimeMap.MimeType.SVG.getContentType();
+            String pdfType = MimeMap.MimeType.PDF.getContentType();
+            // Upload types are browser-declared, so xss.pdf claims SVG to try to get served as SVG without the sandbox
+            Map<String, String> declaredTypes = Map.of("xss.svg", svgType, "doc.pdf", pdfType, "xss.pdf", svgType);
+            String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
+
+            try
+            {
+                svc.addAttachments(parent, declaredTypes.entrySet().stream()
+                        .map(e -> (AttachmentFile) new ByteArrayAttachmentFile(e.getKey(), svg, e.getValue()))
+                        .toList(), user);
+
+                for (String name : declaredTypes.keySet())
+                {
+                    MockHttpServletResponse response = new MockHttpServletResponse();
+                    svc.download(response, parent, name, true);
+                    String label = name + " served as " + response.getContentType();
+                    assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
+                    boolean servedAsPdf = Strings.CI.startsWith(response.getContentType(), pdfType);
+                    assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                }
+            }
+            finally
+            {
+                svc.deleteAttachments(parent);
             }
         }
 

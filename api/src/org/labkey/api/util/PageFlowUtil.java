@@ -40,6 +40,7 @@ import org.apache.tika.parser.ParseContext;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONObject;
+import org.jsoup.Jsoup;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.action.UrlProvider;
@@ -60,6 +61,7 @@ import org.labkey.api.products.ProductMenuProvider;
 import org.labkey.api.products.ProductRegistry;
 import org.labkey.api.query.QueryParam;
 import org.labkey.api.reader.Readers;
+import org.labkey.api.security.AuthFilter;
 import org.labkey.api.security.AuthenticationManager;
 import org.labkey.api.security.SecurityLogger;
 import org.labkey.api.security.User;
@@ -81,9 +83,11 @@ import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.template.ClientDependency;
 import org.labkey.api.view.template.PageConfig;
 import org.labkey.api.writer.ContainerUser;
+import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.labkey.vfs.FileLike;
 import org.springframework.beans.PropertyValue;
 import org.springframework.beans.PropertyValues;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.multipart.MultipartFile;
@@ -952,7 +956,16 @@ public class PageFlowUtil
      */
     public static void prepareResponseForFile(HttpServletResponse response, Map<String, String> responseHeaders, @NotNull String filename, boolean asAttachment)
     {
-        _prepareResponseForFile(response, responseHeaders, getContentTypeFor(filename), filename, asAttachment);
+        _prepareResponseForFile(response, responseHeaders, getContentTypeFor(filename), filename, asAttachment, true);
+    }
+
+    /**
+     * Like {@link #prepareResponseForFile(HttpServletResponse, Map, String, boolean)}, but script in the file runs in this origin.
+     * Only for content no user can supply or replace; never for a file under a file or pipeline root.
+     */
+    public static void prepareResponseForFileNoSandbox(HttpServletResponse response, Map<String, String> responseHeaders, @NotNull String filename, boolean asAttachment)
+    {
+        _prepareResponseForFile(response, responseHeaders, getContentTypeFor(filename), filename, asAttachment, false);
     }
 
     /**
@@ -990,10 +1003,10 @@ public class PageFlowUtil
                 throw new RuntimeException(e);
             }
         }
-        _prepareResponseForFile(response, responseHeaders, contentType, fileName, asAttachment);
+        _prepareResponseForFile(response, responseHeaders, contentType, fileName, asAttachment, true);
     }
 
-    private static void _prepareResponseForFile(HttpServletResponse response, Map<String, String> responseHeaders, String fileContentType, String fileName, boolean asAttachment)
+    private static void _prepareResponseForFile(HttpServletResponse response, Map<String, String> responseHeaders, String fileContentType, String fileName, boolean asAttachment, boolean sandbox)
     {
         String contentType = responseHeaders.get("Content-Type");
         if (null == contentType && null != fileContentType)
@@ -1013,6 +1026,7 @@ public class PageFlowUtil
         }
         for (Map.Entry<String, String> entry : responseHeaders.entrySet())
             response.setHeader(entry.getKey(), entry.getValue());
+        ResponseHelper.setFileSecurityHeaders(response, sandbox);
     }
 
     public static void streamFile(HttpServletResponse response, Path file, boolean asAttachment, boolean detectContentType) throws IOException
@@ -2068,9 +2082,18 @@ public class PageFlowUtil
                 parserSetFeature(parser, "http://apache.org/xml/features/validation/dynamic", false);
                 parserSetFeature(parser, "http://apache.org/xml/features/continue-after-fatal-error", false);
 
-                parser.setContentHandler(new ValidateHandler(scriptWarnings));
+                ValidateHandler handler = new ValidateHandler(scriptWarnings);
+                parser.setContentHandler(handler);
                 // Wrap the whole value in a parent tag so that we know there's a single root element
                 parser.parse(new InputSource(new StringReader("<p>" + xml + "</p>")));
+
+                // Browsers parse as HTML, which hides different markup than XML does (e.g. CDATA, <xmp>), so check both trees
+                for (org.jsoup.nodes.Element e : Jsoup.parse(trimmedHtml).getAllElements())
+                {
+                    handler.checkElement(e.tagName());
+                    for (org.jsoup.nodes.Attribute a : e.attributes())
+                        handler.checkAttribute(e.tagName(), a.getKey(), a.getValue());
+                }
             }
             catch (IOException | SAXException e)
             {
@@ -2362,6 +2385,14 @@ public class PageFlowUtil
             _illegalElements.add("iframe");
             _illegalElements.add("embed");
             _illegalElements.add("plaintext");
+            _illegalElements.add("base");
+            // Raw text in browsers but not in one of our parse trees (jsoup parses noscript with scripting off)
+            _illegalElements.add("noscript");
+            _illegalElements.add("xmp");
+            _illegalElements.add("noembed");
+            _illegalElements.add("noframes");
+            // Browsers with customizable <select> keep markup that jsoup's HTML parser drops
+            _illegalElements.add("select");
         }
 
         private final Collection<String> _errors;
@@ -2386,41 +2417,70 @@ public class PageFlowUtil
         @Override
         public void startElement(String uri, String localName, String qName, Attributes attributes)
         {
+            checkElement(qName);
+            for (int i = 0; i < attributes.getLength(); i++)
+                checkAttribute(qName, attributes.getQName(i), attributes.getValue(i));
+        }
+
+        void checkElement(String qName)
+        {
             String e = qName.toLowerCase();
             if ((e.startsWith("?") || e.startsWith("<") || _illegalElements.contains(e)) && !_reported.contains(e))
             {
                 _reported.add(e);
                 _errors.add("Illegal element <" + qName + ">. For permissions to use this element, contact your system administrator.");
             }
+        }
 
-            for (int i = 0; i < attributes.getLength(); i++)
+        void checkAttribute(String qName, String attributeName, String attributeValue)
+        {
+            String e = qName.toLowerCase();
+            String a = attributeName.toLowerCase();
+            String value = attributeValue.toLowerCase();
+
+            if ((a.startsWith("on") || a.startsWith("behavior")) && !_reported.contains(a))
             {
-                String a = attributes.getQName(i).toLowerCase();
-                String value = attributes.getValue(i).toLowerCase();
-
-                if ((a.startsWith("on") || a.startsWith("behavior")) && !_reported.contains(a))
+                _reported.add(a);
+                _errors.add("Illegal attribute '" + attributeName + "' on element <" + qName + ">.");
+            }
+            if ("meta".equals(e) && "http-equiv".equals(a) && "refresh".equals(value.trim()) && !_reported.contains(a))
+            {
+                _reported.add(a);
+                _errors.add("Illegal attribute '" + attributeName + "' on element <" + qName + ">.");
+            }
+            if (isUrlAttribute(e, a))
+            {
+                // SVG animation values is a semicolon-separated list, so each entry is its own URL
+                String[] urls = "values".equals(a) ? value.split(";") : new String[]{value};
+                if (Arrays.stream(urls).anyMatch(ValidateHandler::isScriptUrl) && !_reported.contains("href"))
                 {
-                    _reported.add(a);
-                    _errors.add("Illegal attribute '" + attributes.getQName(i) + "' on element <" + qName + ">.");
-                }
-                if ("href".equals(a) || "src".equals(a))
-                {
-                    if (value.contains("script") && value.indexOf("script") < value.indexOf(":") && !_reported.contains("href"))
-                    {
-                        _reported.add("href");
-                        _errors.add("Script is not allowed in '" + a + "' attribute on element <" + qName + ">.");
-                    }
-                }
-                if ("style".equals(a))
-                {
-                    String valueStrippedOfComments = value.replaceAll("/\\*.*?\\*/", "");
-                    if ((valueStrippedOfComments.contains("behavior") || valueStrippedOfComments.contains("url") || valueStrippedOfComments.contains("expression")) && !_reported.contains("style"))
-                    {
-                        _reported.add("style");
-                        _errors.add("Style attribute cannot contain behaviors, expressions, or urls. Error on element <" + qName + ">.");
-                    }
+                    _reported.add("href");
+                    _errors.add("Script is not allowed in '" + a + "' attribute on element <" + qName + ">.");
                 }
             }
+            if ("style".equals(a))
+            {
+                String valueStrippedOfComments = value.replaceAll("/\\*.*?\\*/", "");
+                if ((valueStrippedOfComments.contains("behavior") || valueStrippedOfComments.contains("url") || valueStrippedOfComments.contains("expression")) && !_reported.contains("style"))
+                {
+                    _reported.add("style");
+                    _errors.add("Style attribute cannot contain behaviors, expressions, or urls. Error on element <" + qName + ">.");
+                }
+            }
+        }
+
+        // SVG animation can set an href, so its values are URLs too
+        private static boolean isUrlAttribute(String element, String attribute)
+        {
+            return "href".equals(attribute) || "src".equals(attribute) || attribute.endsWith(":href") ||
+                (("animate".equals(element) || "set".equals(element)) && ("to".equals(attribute) || "from".equals(attribute) || "values".equals(attribute)));
+        }
+
+        private static boolean isScriptUrl(String url)
+        {
+            // Browsers' URL parser drops tab, CR, and LF anywhere, so "javascr\tipt:" is still a javascript: URL
+            String u = StringUtils.remove(StringUtils.remove(StringUtils.remove(url, '\t'), '\n'), '\r');
+            return u.contains("script") && u.indexOf("script") < u.indexOf(":");
         }
 
         @Override
@@ -2779,6 +2839,32 @@ public class PageFlowUtil
 
             // Extra closed tags - not considered an error
             assertHtmlParsing("</b><script>alert('script');</script>", 0, 1);
+
+            assertHtmlParsing("<svg><a xlink:href=\"javascript:alert(1)\"><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<svg><a><animate attributeName=\"href\" values=\"javascript:alert(1)\"/><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<svg><a><animate attributeName=\"href\" values=\"https://x;javascript:alert(1)\"/><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<svg><a><animate attributeName=\"href\" values=\"https://x; javascript:alert(1)\"/><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<svg><a><animate attributeName=\"href\" values=\"#a;https://example.com/script/b\"/><text>x</text></a></svg>", 0, 0);
+            assertHtmlParsing("<a href=\"javascr&#9;ipt:alert(1)\">x</a>", 0, 1);
+            assertHtmlParsing("<a href=\"javascri&#10;pt:alert(1)\">x</a>", 0, 1);
+            assertHtmlParsing("<a href=\"javas&#13;cript:alert(1)\">x</a>", 0, 1);
+            assertHtmlParsing("<a href=\"javascr\tipt:alert(1)\">x</a>", 0, 1);
+            assertHtmlParsing("<svg><a><set attributeName=\"href\" to=\"javascript:alert(1)\"/><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<meta http-equiv=\"refresh\" content=\"0;url=https://example.com\"/>", 0, 1);
+            assertHtmlParsing("<base href=\"https://example.com/\"/>", 0, 1);
+            assertHtmlParsing("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"/><p>Transcript: from Word</p>", 0, 0);
+
+            // Markup that the XML and HTML parsers hide differently
+            assertHtmlParsing("<![CDATA[><script>alert(1)</script>]]>", 0, 1);
+            assertHtmlParsing("<![CDATA[><img src=x onerror=alert(1)>]]>", 0, 1);
+            assertHtmlParsing("<xmp><p title=\"</xmp><img src=x onerror=alert(1)>\"></xmp>", 0, 2);
+            assertHtmlParsing("<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"></noscript>", 0, 1);
+            assertHtmlParsing("<noembed><p title=\"</noembed><img src=x onerror=alert(1)>\"></noembed>", 0, 2);
+            assertHtmlParsing("<noframes><p title=\"</noframes><img src=x onerror=alert(1)>\"></noframes>", 0, 2);
+            assertHtmlParsing("<select><![CDATA[><img src=x onerror=alert(1)>]]></select>", 0, 1);
+            assertHtmlParsing("<p><img src=\"x\"/onerror=alert(1)></p>", 0, 1);
+            assertHtmlParsing("<![CDATA[><body onload=alert(1)>]]>", 0, 1);
+            assertHtmlParsing("<p><a href=\"/home/wiki-page.view?name=x\" class=\"labkey-text-link\">More info</a></p><!-- <![CDATA[ ]]> --><ul style=\"list-style-type: none;\"><li><strong>Module: </strong>Core<br/></li></ul>", 0, 0);
         }
 
         private void assertHtmlParsing(String html, int expectedErrors, int expectedScriptWarnings)
@@ -3177,6 +3263,38 @@ public class PageFlowUtil
                 assertEquals(a,c);
             else
                 assertNotEquals(b,c);
+        }
+
+        @Test
+        public void testInlineSvgBlocksScript() throws IOException
+        {
+            record Case(String filename, boolean sandboxed) {}
+            String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
+            for (Case c : List.of(
+                new Case("xss.svg", true),
+                new Case("xss.html", true),
+                new Case("xss.xml", true),
+                new Case("image.png", true),
+                new Case("doc.pdf", false)))
+            {
+                for (boolean asAttachment : new boolean[]{false, true})
+                {
+                    MockHttpServletResponse response = new MockHttpServletResponse();
+                    streamFileBytes(response, c.filename(), new byte[0], asAttachment);
+                    String label = c.filename() + (asAttachment ? " as attachment" : " inline");
+                    assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
+                    assertEquals(label, c.sandboxed(), response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                }
+            }
+        }
+
+        @Test
+        public void testPrepareResponseForFileNoSandbox()
+        {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            prepareResponseForFileNoSandbox(response, Collections.emptyMap(), "report.html", false);
+            assertEquals("nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
+            assertFalse(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
         }
 
         @Test
