@@ -584,7 +584,9 @@ public class ParameterMapStatement implements AutoCloseable
                 _debugSql = _sqlf.toDebugString();
             if (null != _debugSql)
             {
-                Table.logException(new SQLFragment(_debugSql), _conn, e, Level.ERROR);
+                SQLFragment debugSqlf = new SQLFragment();
+                debugSqlf.setSqlUnsafe(_debugSql);
+                Table.logException(debugSqlf, _conn, e, Level.ERROR);
                 ExceptionUtil.decorateException(e, ExceptionUtil.ExceptionInfo.DialectSQL, _debugSql, false);
             }
 
