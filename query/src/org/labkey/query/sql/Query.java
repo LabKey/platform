@@ -81,6 +81,8 @@ public class Query
     private final QuerySchema _schema;
     private final String _queryName;
     private final IdentityHashMap<QuerySchema, HashMap<FieldKey, Pair<QuerySchema, TableInfo>>> _resolveCache = new IdentityHashMap<>();
+    // Shared by every Query in one top-level parse, so a saved query referenced repeatedly down a chain is parsed once
+    private final Map<SavedQueryKey, SavedQueryTable> _savedQueryCache;
 
     // TableInfos handed to Query that will be used if a table isn't found.
     private Map<String, TableInfo> _tableMap;
@@ -118,10 +120,15 @@ public class Query
     /* Whenever a RelationColumn with a new unique name is created, add it should be added to this map */
     final public Map<String, AbstractQueryRelation.RelationColumn> _mapUniqueNamesToRelationColumn = new HashMap<>();
 
+    private record SavedQueryKey(Container container, SchemaKey schemaPath, String queryName, String containerFilterKey) {}
+
+    private record SavedQueryTable(Query query, TableInfo table) {}
+
     public Query(QuerySchema schema)
     {
         _schema = schema;
         _queryName = null;
+        _savedQueryCache = new HashMap<>();
         MemTracker.getInstance().put(this);
     }
 
@@ -132,6 +139,7 @@ public class Query
         _parent = parent;
         if (null != _parent)
             _depth = _parent._depth + 1;
+        _savedQueryCache = null == _parent ? new HashMap<>() : _parent._savedQueryCache;
         MemTracker.getInstance().put(this);
     }
 
@@ -140,6 +148,7 @@ public class Query
         _schema = schema;
         _queryName = queryName;
         _querySource = sql;
+        _savedQueryCache = new HashMap<>();
         MemTracker.getInstance().put(this);
     }
 
@@ -955,7 +964,12 @@ public class Query
         {
             QueryDefinitionImpl def = (QueryDefinitionImpl)t;
             queryDefOUT[0] = def;
-            Query query = def.getQuery(resolvedSchema, resolveExceptions, this, true);
+            ContainerFilter defCF = def.getContainerFilter();
+            String cfKey = null == defCF ? "~defaultCF~" : defCF.getCacheKey();
+            SavedQueryKey savedQueryKey = null == cfKey ? null : new SavedQueryKey(resolvedSchema.getContainer(), resolvedSchema.getSchemaPath(), def.getName().toLowerCase(), cfKey);
+            SavedQueryTable cached = null == savedQueryKey ? null : _savedQueryCache.get(savedQueryKey);
+            int priorErrorCount = resolveExceptions.size();
+            Query query = null != cached ? cached.query() : def.getQuery(resolvedSchema, resolveExceptions, this, true);
 
             if (!query.getParseErrors().isEmpty())
             {
@@ -981,6 +995,9 @@ public class Query
                 addDependency(QueryService.DependencyType.Query, resolvedSchema.getContainer(), resolvedSchema.getSchemaPath(), name, url);
             }
 
+            if (null != cached)
+                return new QueryTable(this, resolvedSchema, cached.table(), alias);
+
             // check for cases where we don't want to merge
             QuerySelect s = query.getQuerySelect();
             boolean simpleSelect = null != s && !s.isAggregate() && null == s._distinct;
@@ -1004,6 +1021,9 @@ public class Query
                         parseError(resolveExceptions, "Could not load table: " +  key.getName() + "' has errors", node);
                     return null;
                 }
+                // A query inlined as a simple select below can't be shared: its relations move into the referencing query
+                if (null != savedQueryKey && resolveExceptions.size() == priorErrorCount)
+                    _savedQueryCache.put(savedQueryKey, new SavedQueryTable(query, ti));
                 return new QueryTable(this, resolvedSchema, ti, alias);
             }
 

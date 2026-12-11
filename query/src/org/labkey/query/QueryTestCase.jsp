@@ -1717,6 +1717,64 @@ d,seven,twelve,day,month,date,duration,guid
         }
     }
 
+    // GH Issue 2000: each level joins the one below to itself, so without reuse the top query parses its chain 2^16 times
+    @Test
+    public void testSavedQueryChainParsedOnce() throws Exception
+    {
+        User user = TestContext.get().getUser();
+        Container c = JunitUtil.getTestContainer();
+        int levels = 16;
+
+        try
+        {
+            saveQueryDef(user, c, "QChain0", "SELECT DISTINCT Name, ID FROM core.Containers", false);
+            for (int i = 1; i <= levels; i++)
+                saveQueryDef(user, c, "QChain" + i, "SELECT DISTINCT a.Name, a.ID FROM QChain" + (i - 1) + " a INNER JOIN QChain" + (i - 1) + " b ON a.ID = b.ID", false);
+
+            // Compile only: the generated SQL still inlines each level twice, and running it exhausts the database's memory
+            QueryDefinition top = QueryService.get().getQueryDef(user, c, "core", "QChain" + levels);
+            List<QueryException> errors = new ArrayList<>();
+            TableInfo t = top.getTable(top.getSchema(), errors, true);
+            assertEquals(List.of(), errors);
+            assertNotNull(t);
+            assertNotNull(t.getColumn("ID"));
+        }
+        finally
+        {
+            for (int i = 0; i <= levels; i++)
+                deleteQueryDef(user, c, "QChain" + i);
+        }
+    }
+
+    // GH Issue 2000: references to one saved query under different container filters must not share a parse
+    @Test
+    public void testSavedQueryCacheRespectsContainerFilter() throws Exception
+    {
+        User user = TestContext.get().getUser();
+        Container c = JunitUtil.getTestContainer();
+        getSubfolder();
+        String annotated = "QCF[ContainerFilter='" + ContainerFilter.Type.CurrentAndFirstChildren.name() + "']";
+
+        try
+        {
+            saveQueryDef(user, c, "QCF", "SELECT DISTINCT Name, EntityId FROM core.Containers", false);
+            QuerySchema schema = QueryService.get().getUserSchema(user, c, "core");
+            for (String sql : List.of(
+                    "SELECT Name FROM QCF UNION ALL SELECT Name FROM " + annotated,
+                    "SELECT Name FROM " + annotated + " UNION ALL SELECT Name FROM QCF"))
+            {
+                try (Results rs = QueryService.get().getSelectBuilder(schema, sql, true).select(true))
+                {
+                    assertEquals(sql, 3, rs.getSize());
+                }
+            }
+        }
+        finally
+        {
+            deleteQueryDef(user, c, "QCF");
+        }
+    }
+
     private void saveQueryDef(User user, Container container, String name, String sql, boolean canInherit)
     {
         deleteQueryDef(user, container, name);
