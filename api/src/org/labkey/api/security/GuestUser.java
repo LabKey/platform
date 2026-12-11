@@ -23,8 +23,6 @@ import java.util.List;
 
 /**
  * A special kind of user, representing anonymous access. That is, users who have not authenticated with an account.
- * The "Allow guest access" setting on the Authentication Configuration page determines whether the guest user is
- * active or not. SecurityManger.getPermissions() grants no permissions to inactive users.
  */
 class GuestUser extends User
 {
@@ -52,7 +50,7 @@ class GuestUser extends User
         return true;
     }
 
-    // Inactive users get no permissions, so turning off guest access just deactivates the guest
+    // SecurityManager.getPermissions() grants inactive users nothing, so turning off "Allow guest access" just deactivates the guest
     @Override
     public boolean isActive()
     {

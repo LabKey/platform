@@ -3504,9 +3504,12 @@ public class SecurityManager
             assertTrue("update permission", policy.hasPermission(user, UpdatePermission.class));
 
             // Guest
-            assertTrue("read permission", policy.hasPermission(User.guest, ReadPermission.class));
-            assertFalse("no insert permission", policy.hasPermission(User.guest, InsertPermission.class));
-            assertFalse("no update permission", policy.hasPermission(User.guest, UpdatePermission.class));
+            try (var _ = JunitUtil.allowGuestAccess())
+            {
+                assertTrue("read permission", policy.hasPermission(User.guest, ReadPermission.class));
+                assertFalse("no insert permission", policy.hasPermission(User.guest, InsertPermission.class));
+                assertFalse("no update permission", policy.hasPermission(User.guest, UpdatePermission.class));
+            }
         }
 
         private void addRoleAssignment(MutableSecurityPolicy policy, UserPrincipal principal, Class<? extends Role> roleClass, User testUser)
@@ -3555,9 +3558,12 @@ public class SecurityManager
                 assertFalse("update permission", hasAllPermissions(null, testFolder, user, Set.of(UpdatePermission.class), Set.of()));
 
                 // Guest
-                assertTrue("read permission", hasAllPermissions(null, testFolder, User.guest, Set.of(ReadPermission.class), Set.of()));
-                assertFalse("no insert permission", hasAllPermissions(null, testFolder, User.guest, Set.of(InsertPermission.class), Set.of()));
-                assertFalse("no update permission", hasAllPermissions(null, testFolder, User.guest, Set.of(UpdatePermission.class), Set.of()));
+                try (var _ = JunitUtil.allowGuestAccess())
+                {
+                    assertTrue("read permission", hasAllPermissions(null, testFolder, User.guest, Set.of(ReadPermission.class), Set.of()));
+                    assertFalse("no insert permission", hasAllPermissions(null, testFolder, User.guest, Set.of(InsertPermission.class), Set.of()));
+                    assertFalse("no update permission", hasAllPermissions(null, testFolder, User.guest, Set.of(UpdatePermission.class), Set.of()));
+                }
             }
             finally
             {
