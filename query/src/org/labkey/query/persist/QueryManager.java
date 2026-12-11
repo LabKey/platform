@@ -64,6 +64,7 @@ import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.search.SearchService;
 import org.labkey.api.security.User;
+import org.labkey.api.usageMetrics.CountDistribution;
 import org.labkey.api.usageMetrics.UsageMetrics;
 import org.labkey.api.usageMetrics.UsageMetricsService;
 import org.labkey.api.view.NotFoundException;
@@ -1076,7 +1077,7 @@ public class QueryManager
                     ),
                     "Saved custom views across all containers by schema area (DataClasses, SampleTypes, Assays, Inventory): defaultOverrides (unnamed) and namedViews exclude hidden and snapshot views, inheritable likewise, shared (no owner) and identifyingFieldsViews count all"
                 );
-                metrics.put("customViewWithLineageColumn", QueryManager::getLineageCustomViewMetrics, "Custom views with lineage (input, output, ancestor) columns, hidden and snapshot views excluded: view counts, plus total and min/percentile/max/avg columns per view when any exist");
+                metrics.put("customViewWithLineageColumn", QueryManager::getLineageCustomViewMetrics, "Custom views with lineage (input, output, ancestor) columns, hidden and snapshot views excluded: view counts, plus total and min/max/avg columns per view when any exist");
                 metrics.put("queryDefWithCalculatedFieldsCounts", QueryManager::getCalculatedFieldsCountsMetric, "Query definitions whose metadata defines a calculated field, by schema (assay.* schemas grouped as assay)");
 
                 metrics.put("exportTypeCounts", QueryManager::getExportTypeCountsMetric, "Query export audit events by export type, from the audit log across all folders; \"Excel multi-tab\" approximates multi-tab Excel exports", UsageMetrics.Kind.CUMULATIVE);
@@ -1167,12 +1168,12 @@ public class QueryManager
     }
 
 
-    private static Long percentile(double percentile, List<Long> sortedCounts) {
-        if (percentile <= 0.01)
-            return sortedCounts.getFirst();
-        if (percentile >= 99.99)
-            return sortedCounts.getLast();
-        return sortedCounts.get((int) Math.round(percentile / 100.0 * (sortedCounts.size() - 1)));
+    private static void putCountDistribution(Map<String, Object> metrics, String prefix, List<Long> counts)
+    {
+        CountDistribution distribution = CountDistribution.of(counts);
+        metrics.put(prefix + "Min", distribution.min());
+        metrics.put(prefix + "Max", distribution.max());
+        metrics.put(prefix + "Avg", distribution.avg());
     }
 
     /**
@@ -1181,15 +1182,9 @@ public class QueryManager
      * totalLineageColumnsInAllViews: total number of input/output/ancestor columns defined for all saved non-hidden custom views
      * totalAncestorColumnsInAllViews: total number of ancestor columns defined for all saved non-hidden custom views
      * lineageColumnsCountMin: the minimum count of input/output/ancestor columns in any view with such column
-     * lineageColumnsCount25: the 25 percentile count of input/output/ancestor columns in all views with such column
-     * lineageColumnsCount50: the 50 percentile / median count of input/output/ancestor columns in all views with such column
-     * lineageColumnsCount75: the 75 percentile count of input/output/ancestor columns in all views with such column
      * lineageColumnsCountMax: the maximum count of input/output/ancestor columns in any view with such column
      * lineageColumnsCountAvg: the average count of input/output/ancestor columns in any view with such column
      * ancestorColumnsCountMin: the minimum count of ancestor columns in any view with ancestor columns
-     * ancestorColumnsCount25: the 25 percentile count of ancestor columns in all views with ancestor columns
-     * ancestorColumnsCount50: the 50 percentile / median count of ancestor columns in all views with ancestor columns
-     * ancestorColumnsCount75: the 75 percentile count of ancestor columns in all views with ancestor columns
      * ancestorColumnsCountMax: the maximum count of ancestor columns in any view with ancestor columns
      * ancestorColumnsCountAvg: the average count of ancestor columns in any view with ancestor columns
      */
@@ -1235,34 +1230,18 @@ public class QueryManager
                 lineageColCounts.add(lineageColCount);
         }
 
-        Collections.sort(lineageColCounts);
-        int lineageViewCount = lineageColCounts.size();
-        metrics.put("customViewsCountWithLineageColumnsCount", lineageViewCount);
-        if (lineageViewCount != 0)
+        metrics.put("customViewsCountWithLineageColumnsCount", lineageColCounts.size());
+        if (!lineageColCounts.isEmpty())
         {
-            long totalLineageCols = lineageColCounts.stream().mapToLong(Long::longValue).sum();
-            metrics.put("totalLineageColumnsInAllViews", totalLineageCols);
-            metrics.put("lineageColumnsCountMin", percentile(0, lineageColCounts));
-            metrics.put("lineageColumnsCount25", percentile(25, lineageColCounts));
-            metrics.put("lineageColumnsCount50", percentile(50, lineageColCounts));
-            metrics.put("lineageColumnsCount75", percentile(75, lineageColCounts));
-            metrics.put("lineageColumnsCountMax", percentile(100, lineageColCounts));
-            metrics.put("lineageColumnsCountAvg", Math.round((float) totalLineageCols / lineageViewCount));
+            metrics.put("totalLineageColumnsInAllViews", lineageColCounts.stream().mapToLong(Long::longValue).sum());
+            putCountDistribution(metrics, "lineageColumnsCount", lineageColCounts);
         }
 
-        Collections.sort(ancestorColCounts);
-        int ancestorViewCount = ancestorColCounts.size();
-        metrics.put("customViewsWithAncestorColumnsCounts", ancestorViewCount);
-        if (ancestorViewCount != 0)
+        metrics.put("customViewsWithAncestorColumnsCounts", ancestorColCounts.size());
+        if (!ancestorColCounts.isEmpty())
         {
-            long totalAncestorCols = ancestorColCounts.stream().mapToLong(Long::longValue).sum();
-            metrics.put("totalAncestorColumnsInAllViews", totalAncestorCols);
-            metrics.put("ancestorColumnsCountMin", percentile(0, ancestorColCounts));
-            metrics.put("ancestorColumnsCount25", percentile(25, ancestorColCounts));
-            metrics.put("ancestorColumnsCount50", percentile(50, ancestorColCounts));
-            metrics.put("ancestorColumnsCount75", percentile(75, ancestorColCounts));
-            metrics.put("ancestorColumnsCountMax", percentile(100, ancestorColCounts));
-            metrics.put("ancestorColumnsCountAvg", Math.round((float) totalAncestorCols / ancestorViewCount));
+            metrics.put("totalAncestorColumnsInAllViews", ancestorColCounts.stream().mapToLong(Long::longValue).sum());
+            putCountDistribution(metrics, "ancestorColumnsCount", ancestorColCounts);
         }
 
         return metrics;
