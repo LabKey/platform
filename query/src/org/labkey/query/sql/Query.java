@@ -40,6 +40,7 @@ import org.labkey.api.query.QuerySchema;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.UserSchema;
+import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.ExceptionUtil;
@@ -81,6 +82,8 @@ public class Query
     private final QuerySchema _schema;
     private final String _queryName;
     private final IdentityHashMap<QuerySchema, HashMap<FieldKey, Pair<QuerySchema, TableInfo>>> _resolveCache = new IdentityHashMap<>();
+    // Shared by every Query in one top-level parse, so a saved query referenced repeatedly down a chain is parsed once
+    private final Map<SavedQueryKey, SavedQueryTable> _savedQueryCache;
 
     // TableInfos handed to Query that will be used if a table isn't found.
     private Map<String, TableInfo> _tableMap;
@@ -118,10 +121,23 @@ public class Query
     /* Whenever a RelationColumn with a new unique name is created, add it should be added to this map */
     final public Map<String, AbstractQueryRelation.RelationColumn> _mapUniqueNamesToRelationColumn = new HashMap<>();
 
+    // User is part of the key because a linked schema parses its source queries as a LinkedSchemaUserWrapper with different permissions
+    private record SavedQueryKey(User user, Container container, SchemaKey schemaPath, String queryName, String containerFilterKey)
+    {
+        static @Nullable SavedQueryKey of(QuerySchema schema, QueryDefinitionImpl def)
+        {
+            String cfKey = ContainerFilter.cacheKey(def.getContainerFilter());
+            return null == cfKey ? null : new SavedQueryKey(schema.getUser(), schema.getContainer(), schema.getSchemaPath(), def.getName().toLowerCase(), cfKey);
+        }
+    }
+
+    private record SavedQueryTable(Query query, TableInfo table) {}
+
     public Query(QuerySchema schema)
     {
         _schema = schema;
         _queryName = null;
+        _savedQueryCache = new HashMap<>();
         MemTracker.getInstance().put(this);
     }
 
@@ -132,6 +148,7 @@ public class Query
         _parent = parent;
         if (null != _parent)
             _depth = _parent._depth + 1;
+        _savedQueryCache = null == _parent ? new HashMap<>() : _parent._savedQueryCache;
         MemTracker.getInstance().put(this);
     }
 
@@ -140,6 +157,7 @@ public class Query
         _schema = schema;
         _queryName = queryName;
         _querySource = sql;
+        _savedQueryCache = new HashMap<>();
         MemTracker.getInstance().put(this);
     }
 
@@ -955,7 +973,10 @@ public class Query
         {
             QueryDefinitionImpl def = (QueryDefinitionImpl)t;
             queryDefOUT[0] = def;
-            Query query = def.getQuery(resolvedSchema, resolveExceptions, this, true);
+            SavedQueryKey savedQueryKey = SavedQueryKey.of(resolvedSchema, def);
+            SavedQueryTable cached = null == savedQueryKey ? null : _savedQueryCache.get(savedQueryKey);
+            int priorErrorCount = resolveExceptions.size();
+            Query query = null != cached ? cached.query() : def.getQuery(resolvedSchema, resolveExceptions, this, true);
 
             if (!query.getParseErrors().isEmpty())
             {
@@ -981,6 +1002,9 @@ public class Query
                 addDependency(QueryService.DependencyType.Query, resolvedSchema.getContainer(), resolvedSchema.getSchemaPath(), name, url);
             }
 
+            if (null != cached)
+                return new QueryTable(this, resolvedSchema, cached.table(), alias);
+
             // check for cases where we don't want to merge
             QuerySelect s = query.getQuerySelect();
             boolean simpleSelect = null != s && !s.isAggregate() && null == s._distinct;
@@ -1004,6 +1028,9 @@ public class Query
                         parseError(resolveExceptions, "Could not load table: " +  key.getName() + "' has errors", node);
                     return null;
                 }
+                // A query inlined as a simple select below can't be shared: its relations move into the referencing query
+                if (null != savedQueryKey && resolveExceptions.size() == priorErrorCount)
+                    _savedQueryCache.put(savedQueryKey, new SavedQueryTable(query, ti));
                 return new QueryTable(this, resolvedSchema, ti, alias);
             }
 
