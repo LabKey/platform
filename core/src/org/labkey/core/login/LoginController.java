@@ -485,7 +485,7 @@ public class LoginController extends SpringActionController
                 }
             }
 
-            String expectedKatpcha = (String)getViewContext().getRequest().getSession(true).getAttribute(LabKeyKaptchaServlet.SESSION_KEY_VALUE);
+            String expectedKatpcha = LabKeyKaptchaServlet.consumeExpectedText(getViewContext().getRequestOrThrow().getSession(false));
             if (expectedKatpcha == null)
             {
                 logger.info("Captcha not initialized for self-registration attempt");

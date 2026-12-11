@@ -292,7 +292,9 @@ import org.labkey.core.query.UserAuditProvider;
 import org.labkey.core.query.UsersDomainKind;
 import org.labkey.core.reader.DataLoaderServiceImpl;
 import org.labkey.core.reader.HTMLDataLoader;
+import org.labkey.core.reports.CoreScriptEngineProviders;
 import org.labkey.core.reports.DocumentConversionServiceImpl;
+import org.labkey.core.reports.ExternalScriptEngineDefinitionImpl;
 import org.labkey.core.reports.ScriptEngineManagerImpl;
 import org.labkey.core.script.RhinoService;
 import org.labkey.core.secrets.SecretServiceImpl;
@@ -334,7 +336,6 @@ import org.labkey.core.workbook.WorkbookQueryView;
 import org.labkey.core.workbook.WorkbookSearchView;
 import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.mitre.dsmiley.httpproxy.LabKeyProxyServlet;
-import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.impl.StdSchedulerFactory;
 import org.radeox.filter.regex.RegexFilter;
@@ -500,6 +501,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         WikiRenderingService.setInstance(new WikiRenderingServiceImpl());
         VcsService.setInstance(new VcsServiceImpl());
         LabKeyScriptEngineManager.setInstance(new ScriptEngineManagerImpl());
+        CoreScriptEngineProviders.register();
         DocumentConversionService.setInstance(new DocumentConversionServiceImpl());
         DbLoginService.setInstance(new DbLoginManager());
 
@@ -1098,13 +1100,12 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             {
                 try
                 {
-                    // Halt firing of Quartz triggers
-                    Scheduler scheduler = StdSchedulerFactory.getDefaultScheduler();
-                    scheduler.standby();
+                    // In shutdownPre so running jobs finish before the DB connection closer refuses them new connections
+                    QuartzShutdown.shutdown(StdSchedulerFactory.getDefaultScheduler(), QuartzShutdown.DEFAULT_TIMEOUT);
                 }
                 catch (SchedulerException e)
                 {
-                    LOG.error("Failed to put Quartz scheduler in standby", e);
+                    LOG.error("Failed to shut down Quartz scheduler", e);
                 }
 
                 logTsv(new ActionsTsvWriter());
@@ -1127,19 +1128,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
                 }
 
                 LogManager.getLogger(writer.getClass()).info(buf.toString());
-            }
-
-            @Override
-            public void shutdownStarted()
-            {
-                try
-                {
-                    QuartzShutdown.shutdown(StdSchedulerFactory.getDefaultScheduler(), QuartzShutdown.DEFAULT_TIMEOUT);
-                }
-                catch (SchedulerException e)
-                {
-                    LOG.error("Failed to shut down Quartz scheduler", e);
-                }
             }
         });
 
@@ -1330,7 +1318,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
                 return Collections.unmodifiableMap(new SqlSelector(CoreSchema.getInstance().getSchema(), sql).getValueMap());
             }), "Size in bytes of each database schema, including indexes; temp excluded");
 
-            metrics.put("scriptEngines", () -> LabKeyScriptEngineManager.get().getScriptEngineMetrics(),"Configured script engines (R, Python, etc.) keyed by name, with factory and engine class, file extensions, whether each is external and enabled, and the server-side JavaScript language level");
+            metrics.put("scriptEngines", () -> LabKeyScriptEngineManager.get().getScriptEngineMetrics(),"Configured script engines (R, Python, etc.) keyed by name, with factory and engine class, file extensions, whether each is external and enabled, the count of folders that override the site default per engine context, and the server-side JavaScript language level");
             metrics.put("customLabels", () -> CustomLabelService.get().getCustomLabelMetrics(), "Custom noun labels by label provider: count of relabeled nouns and of projects that override labels");
             UsageMetricGroup roleAssignments = metrics.group("roleAssignments", "Direct assignments of designer roles to users or groups, by role, across all containers");
             roleAssignments.put("assayDesignerCount", () -> new SqlSelector(CoreSchema.getInstance().getSchema(), SQLFragment.unsafe("SELECT COUNT(*) FROM core.RoleAssignments WHERE userid > 0 AND role = ?", "org.labkey.assay.security.AssayDesignerRole")).getObject(Long.class));
@@ -1352,6 +1340,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         UsageMetricsService.get().registerUsageMetrics(getName(), SecurityManager.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), DisplayFormatAnalyzer.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), Portal.getMetricsProvider());
+        UsageMetricsService.get().registerUsageMetrics(getName(), AttachmentServiceImpl.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), DeploymentMetrics.getMetricsProvider());
         SystemMaintenance.addTask(new UnreferencedAttachmentsMaintenanceTask());
 
@@ -1586,6 +1575,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             ClassLoaderTestCase.class,
             CopyFileRootPipelineJob.TestCase.class,
             DeploymentMetrics.TestCase.class,
+            ExternalScriptEngineDefinitionImpl.TestCase.class,
             LabKeyProxyServlet.TestCase.class,
             MultiChoice.TestCase.class,
             OutOfRangeDisplayColumn.TestCase.class,

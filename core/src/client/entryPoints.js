@@ -70,6 +70,11 @@ module.exports = {
         permissionClasses: ['org.labkey.api.security.permissions.AdminPermission'], // used in QueryController.MetadataQueryAction
         path: './src/client/QueryMetadataEditor'
     },{
+        name: 'queryEditor',
+        title: 'Edit Query',
+        permissionClasses: ['org.labkey.api.security.permissions.ReadPermission'], // used in QueryController.SourceQueryAction
+        path: './src/client/QueryEditor'
+    },{
         name: 'datasetDesigner',
         title: 'Dataset Designer',
         permissionClasses: ['org.labkey.api.security.permissions.AdminPermission'], // used in StudyController.EditTypeAction and StudyController.DefineDatasetTypeAction
