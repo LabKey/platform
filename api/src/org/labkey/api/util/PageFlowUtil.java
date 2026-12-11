@@ -105,6 +105,7 @@ import org.xml.sax.SAXParseException;
 import org.xml.sax.XMLReader;
 import org.xml.sax.helpers.XMLReaderFactory;
 
+import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.transform.OutputKeys;
 import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerException;
@@ -113,6 +114,7 @@ import javax.xml.transform.TransformerFactoryConfigurationError;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -152,6 +154,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.labkey.api.data.DataRegion.LAST_FILTER_PARAM;
@@ -2502,6 +2506,89 @@ public class PageFlowUtil
     }
 
 
+    // foreignObject can embed HTML, so its frame and plugin elements count too
+    private static final Set<String> SVG_SCRIPT_ELEMENTS = Set.of("script", "handler", "iframe", "frame", "frameset", "object", "embed", "applet");
+
+    /** GH Issue 1972: true for the uploaded file types that must pass {@link #findScriptInFile} unless the user is a trusted browser developer */
+    public static boolean isScriptCheckedType(@Nullable String contentType)
+    {
+        String baseType = baseContentType(contentType);
+        return MimeMap.MimeType.HTML.getContentType().equals(baseType) || MimeMap.MimeType.SVG.getContentType().equals(baseType);
+    }
+
+    /** Returns a message for each kind of script found in an HTML or SVG file; unparseable content reports one too, since it can't be cleared */
+    public static @NotNull List<String> findScriptInFile(@Nullable String contentType, byte[] content)
+    {
+        String baseType = baseContentType(contentType);
+        List<String> script = new ArrayList<>();
+        if (MimeMap.MimeType.HTML.getContentType().equals(baseType))
+            validateHtml(new String(content, StringUtilsLabKey.DEFAULT_CHARSET), new ArrayList<>(), script);
+        else if (MimeMap.MimeType.SVG.getContentType().equals(baseType))
+            findSvgScript(content, script);
+        return script;
+    }
+
+    private static String baseContentType(@Nullable String contentType)
+    {
+        return StringUtils.substringBefore(StringUtils.trimToEmpty(contentType), ";").trim().toLowerCase();
+    }
+
+    private static void findSvgScript(byte[] content, Collection<String> script)
+    {
+        Set<String> found = new LinkedHashSet<>();
+        boolean gzipped = content.length > 1 && content[0] == (byte) 0x1f && content[1] == (byte) 0x8b;
+        try (InputStream in = gzipped ? new GZIPInputStream(new ByteArrayInputStream(content)) : new ByteArrayInputStream(content))
+        {
+            XmlBeansUtil.SAX_PARSER_FACTORY_ALLOWING_DOCTYPE.newSAXParser().parse(in, new SvgScriptHandler(found));
+        }
+        catch (IOException | SAXException | ParserConfigurationException e)
+        {
+            found.add("Unable to complete script check due to errors in SVG: " + e.getMessage());
+        }
+        script.addAll(found);
+    }
+
+    private static class SvgScriptHandler extends org.xml.sax.helpers.DefaultHandler
+    {
+        private final Set<String> _found;
+
+        SvgScriptHandler(Set<String> found)
+        {
+            _found = found;
+        }
+
+        @Override
+        public void processingInstruction(String target, String data)
+        {
+            // An XSLT stylesheet can generate script
+            if ("xml-stylesheet".equalsIgnoreCase(target))
+                _found.add("Illegal processing instruction <?" + target + ">.");
+        }
+
+        @Override
+        public void startElement(String uri, String localName, String qName, Attributes attributes)
+        {
+            if (SVG_SCRIPT_ELEMENTS.contains(StringUtils.defaultIfEmpty(localName, qName).toLowerCase()))
+                _found.add("Illegal element <" + qName + ">.");
+
+            for (int i = 0; i < attributes.getLength(); i++)
+            {
+                String name = StringUtils.defaultIfEmpty(attributes.getLocalName(i), attributes.getQName(i)).toLowerCase();
+                // Browsers ignore whitespace and control characters inside a URL scheme
+                String value = attributes.getValue(i).replaceAll("[\\s\\p{Cntrl}]", "").toLowerCase();
+
+                if (name.startsWith("on"))
+                    _found.add("Illegal attribute '" + attributes.getQName(i) + "' on element <" + qName + ">.");
+                // Any attribute, since animation values (values, to, from) can set an href
+                if (value.contains("javascript:") || value.contains("vbscript:"))
+                    _found.add("Script is not allowed in '" + attributes.getQName(i) + "' attribute on element <" + qName + ">.");
+                if ("attributename".equals(name) && value.startsWith("on"))
+                    _found.add("Animating event handler '" + attributes.getValue(i) + "' on element <" + qName + "> is not allowed.");
+            }
+        }
+    }
+
+
     /* This a robot taming check.  We don't want to index portal-like pages e.g. project-begin.view and wiki-page.view (embedded webparts)
      * with dataregion filters.  These pages have low search value ROI and robots can get obsessed with all the combinations of parameters
      */
@@ -3295,6 +3382,104 @@ public class PageFlowUtil
             prepareResponseForFileNoSandbox(response, Collections.emptyMap(), "report.html", false);
             assertEquals("nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
             assertFalse(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+        }
+
+        private static final String SVG_OPEN = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">";
+        private static final String SVG_TYPE = MimeMap.MimeType.SVG.getContentType();
+
+        private static List<String> svgScript(String body)
+        {
+            return findScriptInFile(SVG_TYPE, (SVG_OPEN + body + "</svg>").getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
+        }
+
+        private static byte[] gzip(String s) throws IOException
+        {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try (GZIPOutputStream gz = new GZIPOutputStream(bos))
+            {
+                gz.write(s.getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
+            }
+            return bos.toByteArray();
+        }
+
+        @Test
+        public void testIsScriptCheckedType()
+        {
+            for (String type : List.of("text/html", "TEXT/HTML; charset=UTF-8", "image/svg+xml"))
+                assertTrue(type, isScriptCheckedType(type));
+            for (String type : List.of("", "text/plain", "text/xml", "image/png", "application/pdf"))
+                assertFalse(type, isScriptCheckedType(type));
+            assertFalse(isScriptCheckedType(null));
+            assertEquals(SVG_TYPE, getContentTypeFor("drawing.SVG"));
+            assertEquals(SVG_TYPE, getContentTypeFor("drawing.svgz"));
+        }
+
+        @Test
+        public void testFindScriptInHtmlFile()
+        {
+            String html = MimeMap.MimeType.HTML.getContentType();
+            byte[] bad = "<html><body><p onclick=\"alert(1)\">x</p><script>alert(1)</script></body></html>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
+            assertFalse(findScriptInFile(html, bad).isEmpty());
+            byte[] good = "<html><body><p>Hello</p></body></html>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
+            assertEquals(List.of(), findScriptInFile(html, good));
+        }
+
+        @Test
+        public void testFindScriptInMaliciousSvg() throws IOException
+        {
+            List<String> bodies = List.of(
+                "<script>alert(1)</script>",
+                "<s:script xmlns:s=\"http://www.w3.org/2000/svg\">alert(1)</s:script>",
+                "<rect onload=\"alert(1)\"/>",
+                "<animate onbegin=\"alert(1)\" attributeName=\"x\" dur=\"1s\"/>",
+                "<a xlink:href=\"javascript:alert(1)\"><text>x</text></a>",
+                "<a href=\"java&#x09;script:alert(1)\"><text>x</text></a>",
+                "<a><animate attributeName=\"href\" values=\"#;javascript:alert(1)\"/><text>x</text></a>",
+                "<set attributeName=\"onclick\" to=\"alert(1)\"/>",
+                "<foreignObject><body xmlns=\"http://www.w3.org/1999/xhtml\"><script>alert(1)</script></body></foreignObject>",
+                "<foreignObject><iframe xmlns=\"http://www.w3.org/1999/xhtml\" src=\"https://example.com\"/></foreignObject>"
+            );
+            for (String body : bodies)
+                assertFalse(body, svgScript(body).isEmpty());
+
+            String entity = "<?xml version=\"1.0\"?><!DOCTYPE svg [<!ENTITY j \"javascript:\">]>" + SVG_OPEN + "<a href=\"&j;alert(1)\"/></svg>";
+            assertFalse(entity, findScriptInFile(SVG_TYPE, entity.getBytes(StringUtilsLabKey.DEFAULT_CHARSET)).isEmpty());
+
+            String xslt = "<?xml-stylesheet type=\"text/xsl\" href=\"x.xsl\"?>" + SVG_OPEN + "</svg>";
+            assertFalse(xslt, findScriptInFile(SVG_TYPE, xslt.getBytes(StringUtilsLabKey.DEFAULT_CHARSET)).isEmpty());
+
+            assertFalse("gzipped", findScriptInFile(SVG_TYPE, gzip(SVG_OPEN + "<script>alert(1)</script></svg>")).isEmpty());
+            assertFalse("malformed", findScriptInFile(SVG_TYPE, "<svg><script>alert(1)</svg>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET)).isEmpty());
+        }
+
+        @Test
+        public void testFindScriptInBenignSvg() throws IOException
+        {
+            String inkscape = """
+                <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+                <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+                     xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+                     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="10" height="10">
+                  <sodipodi:namedview id="base" inkscape:zoom="1"/>
+                  <defs><style>.a{fill:#f00}</style><linearGradient id="g"><stop offset="0"/></linearGradient></defs>
+                  <a href="https://www.labkey.org"><rect class="a" opacity="0.5" width="5" height="5"/></a>
+                  <use xlink:href="#g"/>
+                  <animate attributeName="opacity" values="0;1" dur="1s"/>
+                </svg>
+                """;
+            assertEquals(List.of(), findScriptInFile(SVG_TYPE, inkscape.getBytes(StringUtilsLabKey.DEFAULT_CHARSET)));
+
+            // Illustrator: external DTD (must not be fetched) and internal entities
+            String illustrator = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [
+                  <!ENTITY ns_svg "http://www.w3.org/2000/svg">
+                ]>
+                <svg version="1.1" xmlns="&ns_svg;"><style type="text/css">.st0{fill:none;}</style><path class="st0" d="M0 0L1 1"/></svg>
+                """;
+            assertEquals(List.of(), findScriptInFile(SVG_TYPE, illustrator.getBytes(StringUtilsLabKey.DEFAULT_CHARSET)));
+
+            assertEquals(List.of(), findScriptInFile(SVG_TYPE, gzip(inkscape)));
         }
 
         @Test

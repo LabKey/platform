@@ -3115,8 +3115,8 @@ public class DavController extends SpringActionController
                 boolean isBrowserDev = getUser().isTrustedBrowserDev();
                 if (range != null)
                 {
-                    if (resource.getContentType().startsWith("text/html") && !isBrowserDev)
-                        throw new DavException(WebdavStatus.SC_FORBIDDEN, "Partial writing of html files is not allowed");
+                    if (PageFlowUtil.isScriptCheckedType(resource.getContentType()) && !isBrowserDev)
+                        throw new DavException(WebdavStatus.SC_FORBIDDEN, "Partial writing of html and svg files is not allowed");
                     if (null != AntiVirusService.get())
                         throw new DavException(WebdavStatus.SC_FORBIDDEN, "Partial writing not supported with virus scanner enabled");
                     // CONSIDER: use temp file
@@ -3138,17 +3138,14 @@ public class DavController extends SpringActionController
                 else
                 {
 
-                    if (resource.getContentType().startsWith("text/html") && !isBrowserDev)
+                    if (PageFlowUtil.isScriptCheckedType(resource.getContentType()) && !isBrowserDev)
                     {
                         _ByteArrayOutputStream bos = new _ByteArrayOutputStream(4 * 1025);
                         FileUtil.copyData(getFileStream(resource.getName()).openInputStream(), bos);
                         byte[] buf = bos.toByteArray();
-                        String html = new String(buf, StringUtilsLabKey.DEFAULT_CHARSET);
-                        List<String> errors = new ArrayList<>();
-                        List<String> script = new ArrayList<>();
-                        PageFlowUtil.validateHtml(html, errors, script);
+                        List<String> script = PageFlowUtil.findScriptInFile(resource.getContentType(), buf);
                         if (!script.isEmpty())
-                            throw new DavException(WebdavStatus.SC_FORBIDDEN, "User is not allowed to save script in html files.");
+                            throw new DavException(WebdavStatus.SC_FORBIDDEN, "User is not allowed to save script in html or svg files. " + String.join(" ", script));
                         resource.copyFrom(getUser(), new FileStream.ByteArrayFileStream(buf));
                     }
                     else
@@ -3759,9 +3756,9 @@ public class DavController extends SpringActionController
                 return WebdavStatus.SC_NO_CONTENT;
             }
 
-            // Don't allow creating text/html via rename (circumventing script checking)
+            // Don't allow creating html or svg via rename (circumventing script checking)
             if (!isSafeCopy(src,dest))
-                throw new DavException(WebdavStatus.SC_FORBIDDEN, "Cannot create 'text/html' file using move.");
+                throw new DavException(WebdavStatus.SC_FORBIDDEN, "Cannot create html or svg file using move.");
 
             if (exists)
             {
@@ -3886,13 +3883,12 @@ public class DavController extends SpringActionController
 
     boolean isSafeCopy(WebdavResource src, WebdavResource dest)
     {
-        // Don't allow creating text/html via rename (circumventing script checking)
+        // Don't allow creating html or svg via rename (circumventing script checking)
         if (src.isFile() && !getUser().isTrustedBrowserDev())
         {
             String contentTypeSrc = Objects.toString(src.getContentType(),"");
             String contentTypeDest = Objects.toString(dest.getContentType(),"");
-            if (contentTypeDest.startsWith("text/html") && !contentTypeDest.equals(contentTypeSrc))
-                return false;
+            return !PageFlowUtil.isScriptCheckedType(contentTypeDest) || contentTypeDest.equals(contentTypeSrc);
         }
         return true;
     }
@@ -5938,9 +5934,9 @@ public class DavController extends SpringActionController
             }
         }
 
-        // Don't allow creating text/html via copy/rename (circumventing script checking)
+        // Don't allow creating html or svg via copy/rename (circumventing script checking)
         if (!isSafeCopy(resource,destination))
-            throw new DavException(WebdavStatus.SC_FORBIDDEN, "Cannot create 'text/html' file using copy.");
+            throw new DavException(WebdavStatus.SC_FORBIDDEN, "Cannot create html or svg file using copy.");
 
         // Copying source to destination
         LinkedHashMap<Path,WebdavStatus> errorList = new LinkedHashMap<>();
