@@ -122,6 +122,7 @@ public class SQLFragment
             this.tokens.addAll(from.tokens);
             this.sqlf = from.sqlf;
             this.recursive = from.recursive;
+            this.materialized = from.materialized;
         }
 
         public CTE copy(boolean deep)
@@ -140,6 +141,7 @@ public class SQLFragment
         private final @NotNull SqlDialect dialect;
         final String preferredName;
         boolean recursive = false;        // NOTE this is dialect dependant (getSql() does not take a dialect)
+        @Nullable Boolean materialized = null;  // null lets the database decide; honored on PostgreSQL only
         final Set<String> tokens = new TreeSet<>();
         SQLFragment sqlf = null;
     }
@@ -404,7 +406,10 @@ public class SQLFragment
             CTE cte = p.second;
             SQLFragment expr = cte.sqlf;
             String sql = expr._getOwnSql(alias, ctes);
-            ret.append(comma).append(alias).append(" AS (").append(sql).append(")");
+            ret.append(comma).append(alias).append(" AS ");
+            if (null != cte.materialized && cte.dialect.isPostgreSQL())
+                ret.append(cte.materialized ? "MATERIALIZED " : "NOT MATERIALIZED ");
+            ret.append("(").append(sql).append(")");
             comma = "\n,/*CTE*/\n\t";
         }
         ret.append("\n");
@@ -1279,6 +1284,12 @@ public class SQLFragment
 
     public void setCommonTableExpressionSql(Object key, SQLFragment sqlf, boolean recursive)
     {
+        setCommonTableExpressionSql(key, sqlf, recursive, null);
+    }
+
+    /** @param materialized null lets the database decide whether to compute the CTE once or inline it at each reference */
+    public void setCommonTableExpressionSql(Object key, SQLFragment sqlf, boolean recursive, @Nullable Boolean materialized)
+    {
         if (null == commonTableExpressionsMap)
             commonTableExpressionsMap = new LinkedHashMap<>();
 
@@ -1307,6 +1318,7 @@ public class SQLFragment
             throw new IllegalStateException("CTE not found.");
         cte.sqlf = sqlf;
         cte.recursive = recursive;
+        cte.materialized = materialized;
     }
 
 
@@ -1602,6 +1614,21 @@ public class SQLFragment
                     UNION
                     SELECT * FROM cte3 _3""",
                     union.getSQL());
+        }
+
+        @Test
+        public void cteMaterialized()
+        {
+            record Case(@Nullable Boolean materialized, String keyword) {}
+            for (Case c : List.of(new Case(null, ""), new Case(true, "MATERIALIZED "), new Case(false, "NOT MATERIALIZED ")))
+            {
+                SQLFragment sql = new SQLFragment();
+                SQLFragment ref = sql.createCommonTableExpressionRef(dialect, "KEY_A", "cte1");
+                sql.setCommonTableExpressionSql("KEY_A", SQLFragment.unsafe("SELECT * FROM a"), false, c.materialized());
+                sql.unsafeAppend("SELECT * FROM ").append(ref);
+                String keyword = dialect.isPostgreSQL() ? c.keyword() : "";
+                assertEquals(String.valueOf(c.materialized()), "WITH\n/*CTE*/\n\tcte1 AS " + keyword + "(SELECT * FROM a)\nSELECT * FROM cte1", sql.getSQL());
+            }
         }
 
         @Test

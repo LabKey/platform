@@ -16,6 +16,7 @@
 
 package org.labkey.query.sql;
 
+import org.apache.commons.lang3.mutable.MutableInt;
 import org.jetbrains.annotations.NotNull;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.data.AbstractTableInfo;
@@ -46,7 +47,17 @@ import java.util.Set;
 
 public class QueryTableInfo extends AbstractTableInfo implements ContainerFilterable, HasResolvedTables
 {
+    // The database plans an inlined CTE once per reference; once references times copies reaches this, it computes the CTE once instead
+    static final int MATERIALIZE_THRESHOLD = 32;
+
+    // Saved query copies the database would plan for the SQL being rendered on this thread
+    private static final ThreadLocal<MutableInt> RENDER_COPIES = new ThreadLocal<>();
+
     AbstractQueryRelation _relation;
+    private int _referenceCount = 1;
+    private SQLFragment _sharedSql = null;
+    private int _sharedCopies;
+    private boolean _materialized;
 
 
     public QueryTableInfo(AbstractQueryRelation relation, String name)
@@ -66,9 +77,62 @@ public class QueryTableInfo extends AbstractTableInfo implements ContainerFilter
     }
 
 
+    /** Called when one parse reuses this table at another reference, so its SQL can be written once */
+    void addReference()
+    {
+        _referenceCount++;
+    }
+
+
     @NotNull
     @Override
     public SQLFragment getFromSQL(String alias)
+    {
+        MutableInt parentCopies = RENDER_COPIES.get();
+        SQLFragment f = new SQLFragment();
+        if (_referenceCount < 2)
+        {
+            MutableInt copies = new MutableInt(1);
+            SQLFragment sql = renderCountingCopies(copies);
+            if (null != parentCopies)
+                parentCopies.add(copies);
+            f.unsafeAppend("(").append(sql).unsafeAppend(") ").appendIdentifier(alias);
+            return f;
+        }
+
+        // Every reference renders identical SQL, so write it once as a CTE keyed on this table
+        if (null == _sharedSql)
+        {
+            MutableInt copies = new MutableInt(1);
+            _sharedSql = renderCountingCopies(copies);
+            _sharedCopies = copies.intValue();
+            _materialized = _referenceCount * _sharedCopies >= MATERIALIZE_THRESHOLD;
+        }
+        if (null != parentCopies)
+            parentCopies.add(_materialized ? 1 : _sharedCopies);
+        SQLFragment ref = f.createCommonTableExpressionRef(getSqlDialect(), this, getName());
+        f.setCommonTableExpressionSql(this, _sharedSql, false, _materialized);
+        f.append(ref).unsafeAppend(" ").appendIdentifier(alias);
+        return f;
+    }
+
+
+    private SQLFragment renderCountingCopies(MutableInt copies)
+    {
+        MutableInt prev = RENDER_COPIES.get();
+        RENDER_COPIES.set(copies);
+        try
+        {
+            return getRelationSql();
+        }
+        finally
+        {
+            RENDER_COPIES.set(prev);
+        }
+    }
+
+
+    private SQLFragment getRelationSql()
     {
         try (var recursion = Query.queryRecursionCheck("Too many tables used in this query.  Query may be recursive.", null))
         {
@@ -80,9 +144,7 @@ public class QueryTableInfo extends AbstractTableInfo implements ContainerFilter
                 else
                     throw new QueryException("Error generating SQL");
             }
-            SQLFragment f = new SQLFragment();
-            f.unsafeAppend("(").append(sql).unsafeAppend(") ").appendIdentifier(alias);
-            return f;
+            return sql;
         }
     }
 

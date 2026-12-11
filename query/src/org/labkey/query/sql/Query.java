@@ -996,7 +996,11 @@ public class Query
             }
 
             if (null != cached)
+            {
+                if (cached.table() instanceof QueryTableInfo qti)
+                    qti.addReference();
                 return new QueryTable(this, resolvedSchema, cached.table(), alias);
+            }
 
             // check for cases where we don't want to merge
             QuerySelect s = query.getQuerySelect();
