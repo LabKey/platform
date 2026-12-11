@@ -15,7 +15,7 @@
     "lint-fix": "eslint --fix"
   },
   "dependencies": {
-    "@labkey/components": "7.81.3"
+    "@labkey/components": "7.82.0"
   },
   "devDependencies": {
     "@labkey/build": "10.1.6",
