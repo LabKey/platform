@@ -196,6 +196,7 @@ import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.CspCommentScanner;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.DebugInfoDumper;
+import org.labkey.api.util.DirectoryArchive;
 import org.labkey.api.util.DomTestCase;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.ExtUtil;
@@ -466,6 +467,7 @@ public class ApiModule extends CodeOnlyModule
             DbScope.DialectTestCase.class,
             DeltaTrackingMap.TestCase.class,
             DetailsURL.TestCase.class,
+            DirectoryArchive.TestCase.class,
             DiskCachingDataIterator.DiskTestCase.class,
             EmailTemplate.TestCase.class,
             EntropyPasswordValidator.TestCase.class,
