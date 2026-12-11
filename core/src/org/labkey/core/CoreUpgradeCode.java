@@ -227,6 +227,13 @@ public class CoreUpgradeCode implements UpgradeCode
         if (context.isNewInstall())
             return;
 
+        // Startup properties are applied before deferred upgrades, so a stored value is the admin's explicit choice
+        if (PropertyManager.getProperties(AuthenticationManager.AUTHENTICATION_CATEGORY).containsKey(AuthenticationManager.ALLOW_GUEST_ACCESS_KEY))
+        {
+            LOG.info("\"Allow guest access\" was set by a startup property; skipping \"No Guest Account\" migration");
+            return;
+        }
+
         boolean allowGuests = !WriteableAppProps.isOptionalFeatureEnabledUncached("disableGuestAccount");
         LOG.info("Migrating \"No Guest Account\" optional feature: guest access will be {}", allowGuests ? "allowed" : "disallowed");
         AuthenticationManager.saveAuthSetting(context.getUpgradeUser(), AuthenticationManager.ALLOW_GUEST_ACCESS_KEY, allowGuests);

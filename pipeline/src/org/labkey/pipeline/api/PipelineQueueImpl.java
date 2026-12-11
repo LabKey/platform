@@ -298,7 +298,7 @@ public class PipelineQueueImpl extends AbstractPipelineQueue
 
         TestJob(Container c, AtomicInteger counter)
         {
-            super(null, new ViewBackgroundInfo(c, null, null), PipelineService.get().findPipelineRoot(c));
+            super(null, new ViewBackgroundInfo(c, User.getAdminServiceUser(), null), PipelineService.get().findPipelineRoot(c));
             _counter = counter;
         }
 
