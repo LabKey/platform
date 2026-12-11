@@ -16,7 +16,9 @@
 
 package org.labkey.query.sql;
 
+import org.apache.commons.lang3.mutable.MutableInt;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.data.AbstractTableInfo;
 import org.labkey.api.data.ColumnInfo;
@@ -37,16 +39,29 @@ import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.util.MemTracker;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 public class QueryTableInfo extends AbstractTableInfo implements ContainerFilterable, HasResolvedTables
 {
+    // The database plans an inlined CTE once per reference; once references times copies reaches this, it computes the CTE once instead
+    static final int MATERIALIZE_THRESHOLD = 32;
+
+    // Saved query copies the database would plan for the SQL being rendered on this thread
+    private static final ThreadLocal<MutableInt> RENDER_COPIES = new ThreadLocal<>();
+
     AbstractQueryRelation _relation;
+    private final List<QueryTable> _references = new ArrayList<>();
+    private SQLFragment _sharedSql = null;
+    private @Nullable Set<FieldKey> _sharedColumns;    // null when the shared SQL has every column
+    private int _sharedCopies;
+    private boolean _materialized;
 
 
     public QueryTableInfo(AbstractQueryRelation relation, String name)
@@ -66,9 +81,95 @@ public class QueryTableInfo extends AbstractTableInfo implements ContainerFilter
     }
 
 
+    /** Called for each reference one parse makes to this table, so a table referenced more than once can be written once */
+    void addReference(QueryTable reference)
+    {
+        _references.add(reference);
+    }
+
+
+    /** Limits the SQL this table renders to these columns, or all of them when null */
+    protected void selectColumns(@Nullable Set<FieldKey> columns)
+    {
+    }
+
+
     @NotNull
     @Override
     public SQLFragment getFromSQL(String alias)
+    {
+        return getReferenceSQL(alias, null);
+    }
+
+
+    /** @param columns the columns this reference reads, or null for all of them */
+    protected @NotNull SQLFragment getReferenceSQL(String alias, @Nullable Set<FieldKey> columns)
+    {
+        // External databases may not support CTEs or their hints, and don't need this optimization
+        if (_references.size() < 2 || !getSchema().getScope().isLabKeyScope())
+            return getInlineSql(alias, columns);
+
+        if (null == _sharedSql)
+        {
+            _sharedColumns = null == columns ? null : getColumnsReadByReferences();
+            selectColumns(_sharedColumns);
+            MutableInt copies = new MutableInt(1);
+            _sharedSql = renderCountingCopies(copies);
+            _sharedCopies = copies.intValue();
+            _materialized = _references.size() * _sharedCopies >= MATERIALIZE_THRESHOLD;
+        }
+        // A column a reference adds after the shared SQL was rendered isn't in it
+        else if (null != _sharedColumns && (null == columns || !_sharedColumns.containsAll(columns)))
+            return getInlineSql(alias, columns);
+
+        MutableInt parentCopies = RENDER_COPIES.get();
+        if (null != parentCopies)
+            parentCopies.add(_materialized ? 1 : _sharedCopies);
+        SQLFragment f = new SQLFragment();
+        SQLFragment ref = f.createCommonTableExpressionRef(getSqlDialect(), this, getName());
+        f.setCommonTableExpressionSql(this, _sharedSql, false, _materialized);
+        f.append(ref).unsafeAppend(" ").appendIdentifier(alias);
+        return f;
+    }
+
+
+    private Set<FieldKey> getColumnsReadByReferences()
+    {
+        Set<FieldKey> union = new HashSet<>();
+        for (QueryTable reference : _references)
+            union.addAll(reference.getTableColumns());
+        return expandColumns(union);
+    }
+
+
+    private SQLFragment getInlineSql(String alias, @Nullable Set<FieldKey> columns)
+    {
+        selectColumns(columns);
+        MutableInt copies = new MutableInt(1);
+        SQLFragment sql = renderCountingCopies(copies);
+        MutableInt parentCopies = RENDER_COPIES.get();
+        if (null != parentCopies)
+            parentCopies.add(copies);
+        return new SQLFragment().unsafeAppend("(").append(sql).unsafeAppend(") ").appendIdentifier(alias);
+    }
+
+
+    private SQLFragment renderCountingCopies(MutableInt copies)
+    {
+        MutableInt prev = RENDER_COPIES.get();
+        RENDER_COPIES.set(copies);
+        try
+        {
+            return getRelationSql();
+        }
+        finally
+        {
+            RENDER_COPIES.set(prev);
+        }
+    }
+
+
+    private SQLFragment getRelationSql()
     {
         try (var recursion = Query.queryRecursionCheck("Too many tables used in this query.  Query may be recursive.", null))
         {
@@ -80,9 +181,7 @@ public class QueryTableInfo extends AbstractTableInfo implements ContainerFilter
                 else
                     throw new QueryException("Error generating SQL");
             }
-            SQLFragment f = new SQLFragment();
-            f.unsafeAppend("(").append(sql).unsafeAppend(") ").appendIdentifier(alias);
-            return f;
+            return sql;
         }
     }
 

@@ -358,22 +358,22 @@ public class QueryTable extends AbstractQueryRelation implements QueryRelation.C
     }
 
 
-    private SQLFragment _getSql()
+    /** Non-lookup columns this reference reads from its table */
+    Set<FieldKey> getTableColumns()
     {
-        // set of non-lookup columns
-        Set<FieldKey> tableColumns = new TreeSet<>();
+        addImplicitRefs();
+        Set<FieldKey> ret = new TreeSet<>();
+        for (TableColumn col : _selectedColumns.values())
+        {
+            if (col.ref.count() > 0 && null == col.getFieldKey().getParent())
+                ret.add(col.getFieldKey());
+        }
+        return ret;
+    }
 
-        Map<String, SQLFragment> joins = new LinkedHashMap<>();
-        SQLFragment sql = new SQLFragment();
 
-        String selectName = _tableInfo.getSelectName();
-        boolean simpleTable = null != selectName;
-
-        if (simpleTable)
-            _innerAlias = makeRelationName(selectName);
-        else
-            _innerAlias = makeRelationName(_tableInfo.getName());
-
+    private void addImplicitRefs()
+    {
         for (ColumnInfo c : _tableInfo.getColumns())
         {
             if (c.isKeyField() || _selectAllColumns)
@@ -396,6 +396,26 @@ public class QueryTable extends AbstractQueryRelation implements QueryRelation.C
                 }
             }
         }
+    }
+
+
+    private SQLFragment _getSql()
+    {
+        // set of non-lookup columns
+        Set<FieldKey> tableColumns = new TreeSet<>();
+
+        Map<String, SQLFragment> joins = new LinkedHashMap<>();
+        SQLFragment sql = new SQLFragment();
+
+        String selectName = _tableInfo.getSelectName();
+        boolean simpleTable = null != selectName;
+
+        if (simpleTable)
+            _innerAlias = makeRelationName(selectName);
+        else
+            _innerAlias = makeRelationName(_tableInfo.getName());
+
+        addImplicitRefs();
 
         if (null == _generateSelectSQL)
             _generateSelectSQL = false;
