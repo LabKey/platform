@@ -16,7 +16,7 @@
     "lint-fix": "eslint --fix"
   },
   "dependencies": {
-    "@labkey/components": "7.81.4-fb-queryEditorReact.0",
+    "@labkey/components": "7.81.4-fb-queryEditorReact.1",
     "@labkey/themes": "1.10.0"
   },
   "devDependencies": {
