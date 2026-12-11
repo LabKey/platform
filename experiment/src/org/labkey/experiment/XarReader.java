@@ -60,6 +60,7 @@ import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.labkey.api.admin.FolderImportContext;
+import org.labkey.api.assay.AbstractAssayProvider;
 import org.labkey.api.assay.AssayProvider;
 import org.labkey.api.assay.AssayService;
 import org.labkey.api.assay.security.DesignAssayPermission;
@@ -2185,16 +2186,11 @@ public class XarReader extends AbstractXarImporter
             else
             {
                 // Match the assay designer: design permission, plus platform developer for transform scripts
-                ExpProtocolImpl xarExpProtocol = new ExpProtocolImpl(xarProtocol);
-                AssayProvider provider = AssayService.get().getProvider(xarExpProtocol);
-                if (provider != null)
-                {
-                    if (!getContainer().hasPermission(getUser(), DesignAssayPermission.class))
-                        throw new XarFormatException("You must have permission to design assays to import the assay design with LSID '" + protocolLSID + "'.");
-                    if (!provider.getValidationAndAnalysisScripts(xarExpProtocol, AssayProvider.Scope.ASSAY_DEF).isEmpty() &&
-                            !getContainer().hasPermission(getUser(), PlatformDeveloperPermission.class))
-                        throw new XarFormatException("You must be a platform developer or site admin to import the assay design with LSID '" + protocolLSID + "' because it configures transform scripts.");
-                }
+                if (AssayService.get().getProvider(new ExpProtocolImpl(xarProtocol)) != null &&
+                        !getContainer().hasPermission(getUser(), DesignAssayPermission.class))
+                    throw new XarFormatException("You must have permission to design assays to import the assay design with LSID '" + protocolLSID + "'.");
+                if (hasTransformScript(xarProtocol) && !getContainer().hasPermission(getUser(), PlatformDeveloperPermission.class))
+                    throw new XarFormatException("You must be a platform developer or site admin to import the protocol with LSID '" + protocolLSID + "' because it configures transform scripts.");
                 protocol = ExperimentServiceImpl.get().saveProtocol(getUser(), xarProtocol);
             }
 
@@ -2327,6 +2323,13 @@ public class XarReader extends AbstractXarImporter
     private String trimString(String s)
     {
         return s == null ? null : s.trim();
+    }
+
+    private static boolean hasTransformScript(Protocol protocol)
+    {
+        String suffix = "#" + AbstractAssayProvider.TRANSFORM_SCRIPT_PROPERTY_NAME;
+        return protocol.retrieveObjectProperties().entrySet().stream()
+                .anyMatch(e -> e.getKey().endsWith(suffix) && StringUtils.isNotBlank(e.getValue().getStringValue()));
     }
 
     private Protocol readProtocol(ProtocolBaseType p) throws XarFormatException, SQLException
@@ -2737,6 +2740,17 @@ public class XarReader extends AbstractXarImporter
 
             importXar(c, assayXar(), editorDesigner);
             getProtocol(c, ASSAY_NAME);
+
+            String orphan = assayXar(true).replace("GeneralAssayProtocol", "NoSuchAssayProtocol").replace(ASSAY_NAME, "XarReaderTestOrphan");
+            try
+            {
+                importXar(c, orphan, editor);
+                fail("Script on an unresolved assay protocol should need platform developer");
+            }
+            catch (XarFormatException expected)
+            {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("platform developer"));
+            }
 
             Container plain = ContainerManager.createContainer(getParent(), "plainProtocol", admin);
             importXar(plain, xar(false), editor);
