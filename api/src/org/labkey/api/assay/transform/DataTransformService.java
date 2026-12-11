@@ -25,6 +25,7 @@ import org.labkey.api.assay.AssayService;
 import org.labkey.api.data.Container;
 import org.labkey.api.exp.ExperimentException;
 import org.labkey.api.exp.api.ExpData;
+import org.labkey.api.assay.AbstractAssayProvider;
 import org.labkey.api.exp.api.ExpProtocol;
 import org.labkey.api.exp.api.ExpRun;
 import org.labkey.api.exp.property.DomainProperty;
@@ -54,6 +55,7 @@ import java.nio.file.NoSuchFileException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -102,6 +104,16 @@ public class DataTransformService
         }
     }
 
+    /** Throws if an assay-design script lies outside the protocol container's @scripts directory. Module scripts are exempt. */
+    static void checkScriptLocation(Container container, FileLike scriptFile, Set<String> assayDefScripts) throws ValidationException
+    {
+        if (!assayDefScripts.contains(scriptFile.toNioPathForRead().toAbsolutePath().toString()))
+            return;
+        String error = AbstractAssayProvider.getScriptLocationError(container, scriptFile);
+        if (error != null)
+            throw new ValidationException(error + " Script: " + scriptFile.getName());
+    }
+
     /**
      * Runs the assay's transform and validation scripts and reads their output without writing to the database.
      * @param run the saved run, or null when the scripts run before the run is saved
@@ -139,6 +151,11 @@ public class DataTransformService
             throw new ValidationException(e.getMessage() == null ? e.toString() : e.getMessage());
         }
 
+        // Design-level scripts can arrive via XAR import without the designer's location check, so re-check before running
+        Set<String> assayDefScripts = new HashSet<>();
+        for (AnalysisScript s : context.getProvider().getValidationAndAnalysisScripts(context.getProtocol(), AssayProvider.Scope.ASSAY_DEF))
+            assayDefScripts.add(s.getScript().toNioPathForRead().toAbsolutePath().toString());
+
         boolean success = false;
         try
         {
@@ -149,6 +166,7 @@ public class DataTransformService
 
                 // read the contents of the script file
                 FileLike scriptFile = analysisScript.getScript();
+                checkScriptLocation(context.getProtocol().getContainer(), scriptFile, assayDefScripts);
                 if (!scriptFile.exists())
                 {
                     throw new ValidationException("The transform script, " + scriptFile + ", configured for this assay does not exist. Please check " +
@@ -394,5 +412,53 @@ public class DataTransformService
             return PageFlowUtil.getCookieValue(request.getCookies(), SecurityManager.JSESSIONID, "");
         }
         return apiKey;
+    }
+
+    public static class ScriptLocationTestCase extends org.junit.Assert
+    {
+        private static final String FLAG = AbstractAssayProvider.DEPRECATED_ARBITRARY_TRANSFORM_SCRIPT_PATHS;
+
+        private static Set<String> keys(FileLike... files)
+        {
+            Set<String> result = new HashSet<>();
+            for (FileLike f : files)
+                result.add(f.toNioPathForRead().toAbsolutePath().toString());
+            return result;
+        }
+
+        @org.junit.Test
+        public void testScriptLocation() throws Exception
+        {
+            Container c = org.labkey.api.util.JunitUtil.getTestContainer();
+            java.nio.file.Path scriptsDir = org.labkey.api.files.FileContentService.get().getFileRootPath(c, org.labkey.api.files.FileContentService.ContentType.scripts);
+            assertNotNull("No @scripts root for the test container", scriptsDir);
+
+            FileLike inside = org.labkey.vfs.FileSystemLike.wrapFile(scriptsDir.resolve("inside.R").toFile());
+            FileLike outside = FileUtil.createTempDirectoryFileLike("dataTransformOutside").resolveChild("outside.R");
+
+            OptionalFeatureService ofs = OptionalFeatureService.get();
+            boolean wasEnabled = ofs.isFeatureEnabled(FLAG);
+            org.labkey.api.security.User user = org.labkey.api.util.TestContext.get().getUser();
+            try
+            {
+                ofs.setFeatureEnabled(FLAG, false, user);
+                checkScriptLocation(c, inside, keys(inside, outside));
+                checkScriptLocation(c, outside, Set.of()); // module (ASSAY_TYPE) scripts are exempt
+                try
+                {
+                    checkScriptLocation(c, outside, keys(inside, outside));
+                    fail("Script outside @scripts should be refused");
+                }
+                catch (ValidationException expected) {}
+
+                ofs.setFeatureEnabled(FLAG, true, user);
+                checkScriptLocation(c, outside, keys(outside));
+            }
+            finally
+            {
+                ofs.setFeatureEnabled(FLAG, wasEnabled, user);
+                FileUtil.deleteDir(outside.getParent().toNioPathForWrite().toFile());
+            }
+        }
     }
 }
