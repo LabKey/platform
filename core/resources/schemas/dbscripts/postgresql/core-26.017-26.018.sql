@@ -4,32 +4,27 @@
  * Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0
  */
 
--- Set an explicit type for Python report engines that extension previously resolved.
-UPDATE core.ReportEngines SET Type = 'Python'
-WHERE Type IN ('External', 'Perl') AND Configuration IS NOT NULL
-  AND EXISTS (SELECT 1 FROM unnest(string_to_array(Configuration::jsonb->>'extensions', ',')) AS ext WHERE lower(ext) = 'py');
+-- @LongRunningScript('hashing and deduplicating all database attachments')
 
--- Transform scripts get their own engine context, starting with each folder's current pipeline engine
-INSERT INTO core.ReportEngineMap (EngineId, Container, EngineContext)
-SELECT EngineId, Container, 'transform' FROM core.ReportEngineMap WHERE EngineContext = 'pipeline';
+-- Deduplicated content can sit behind many uploads, so each pointer keeps the type its upload declared
+ALTER TABLE core.AttachmentPointers ADD Type VARCHAR(500) DEFAULT 'text/plain';
+UPDATE core.AttachmentPointers ap SET Type = a.Type FROM core.Attachments a WHERE a.RowId = ap.AttachmentId;
+ALTER TABLE core.Attachments DROP COLUMN Type;
 
--- Site defaults move from each definition's configuration to root container mappings in every context.
-INSERT INTO core.ReportEngineMap (EngineId, Container, EngineContext)
-SELECT d.RowId, root.EntityId, ctx.Name
-FROM (SELECT DISTINCT ON (Type, CASE WHEN Type = 'External' THEN RowId ELSE 0 END) RowId
-      FROM core.ReportEngines
-      WHERE Configuration IS NOT NULL AND Configuration::jsonb->>'default' = 'true'
-      ORDER BY Type, CASE WHEN Type = 'External' THEN RowId ELSE 0 END, RowId) d
-         CROSS JOIN (SELECT EntityId FROM core.Containers WHERE Parent IS NULL) root
-         CROSS JOIN (VALUES ('report'), ('transform'), ('pipeline')) AS ctx(Name)
-ON CONFLICT DO NOTHING;
+-- Unreferenced content would be hashed only for the cleanup task to delete it
+DELETE FROM core.Attachments a WHERE NOT EXISTS (SELECT 1 FROM core.AttachmentPointers ap WHERE ap.AttachmentId = a.RowId);
 
--- The engine kind replaces the remote and docker flags in each definition's configuration; default is now a root mapping
-UPDATE core.ReportEngines
-SET Configuration = ((Configuration::jsonb - 'remote' - 'docker' - 'default') ||jsonb_build_object('kind',
-    CASE WHEN Configuration::jsonb ? 'kind' THEN Configuration::jsonb->>'kind'
-         WHEN Type = 'R' AND Configuration::jsonb->>'docker' = 'true' THEN 'DOCKER'
-         WHEN Type = 'R' AND Configuration::jsonb->>'remote' = 'true' THEN 'RSERVE'
-         WHEN Type = 'Jupyter' THEN 'REMOTE'
-         ELSE 'LOCAL' END))::text
-WHERE Configuration IS NOT NULL;
+-- Duplicates can't be hashed under the unique constraint; nothing else writes during the upgrade
+ALTER TABLE core.Attachments DROP CONSTRAINT UQ_Attachments_Hash;
+UPDATE core.Attachments SET Hash = encode(sha256(Document), 'hex') WHERE Hash IS NULL AND Document IS NOT NULL;
+
+CREATE TEMPORARY TABLE AttachmentDuplicates AS
+    SELECT RowId, KeepId FROM (SELECT RowId, MIN(RowId) OVER (PARTITION BY Hash) AS KeepId FROM core.Attachments) d
+    WHERE RowId <> KeepId;
+
+UPDATE core.AttachmentPointers ap SET AttachmentId = d.KeepId FROM AttachmentDuplicates d WHERE ap.AttachmentId = d.RowId;
+DELETE FROM core.Attachments a USING AttachmentDuplicates d WHERE a.RowId = d.RowId;
+DROP TABLE AttachmentDuplicates;
+
+ALTER TABLE core.Attachments ALTER COLUMN Hash SET NOT NULL;
+ALTER TABLE core.Attachments ADD CONSTRAINT UQ_Attachments_Hash UNIQUE (Hash);
