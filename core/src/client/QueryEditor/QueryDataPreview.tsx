@@ -34,8 +34,6 @@ export const QueryDataPreview: FC<DataPreviewRendererProps> = ({
     runId,
 }) => {
     const hostRef = useRef<HTMLDivElement>(null);
-    const latestRunIdRef = useRef(runId);
-    latestRunIdRef.current = runId;
 
     useEffect(() => {
         const host = hostRef.current;
@@ -48,6 +46,7 @@ export const QueryDataPreview: FC<DataPreviewRendererProps> = ({
         target.id = `${RENDER_TO_PREFIX}-${++nextTargetId}`;
         host.appendChild(target);
 
+        let superseded = false;
         const config: Record<string, unknown> = {
             allowChooseQuery: false,
             allowChooseView: false,
@@ -63,7 +62,7 @@ export const QueryDataPreview: FC<DataPreviewRendererProps> = ({
             failure: (response: { parseErrors?: QueryParseError[] }) => {
                 // Hiding a superseded run's node stops its grid landing, but its failure callback still fires and
                 // would report errors for SQL the editor has already moved on from.
-                if (latestRunIdRef.current !== runId) return;
+                if (superseded) return;
                 onErrors(response?.parseErrors ?? []);
             },
         };
@@ -81,6 +80,7 @@ export const QueryDataPreview: FC<DataPreviewRendererProps> = ({
         new window['LABKEY'].QueryWebPart(config);
 
         return () => {
+            superseded = true;
             // Leave the node in the DOM: a request still in flight resolves it by id, and removing it would make
             // QueryWebPart alert that its render target is gone. React drops it with the host on unmount.
             target.style.display = 'none';
