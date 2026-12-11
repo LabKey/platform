@@ -40,6 +40,7 @@ import org.labkey.api.query.QuerySchema;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.UserSchema;
+import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.ExceptionUtil;
@@ -120,7 +121,15 @@ public class Query
     /* Whenever a RelationColumn with a new unique name is created, add it should be added to this map */
     final public Map<String, AbstractQueryRelation.RelationColumn> _mapUniqueNamesToRelationColumn = new HashMap<>();
 
-    private record SavedQueryKey(Container container, SchemaKey schemaPath, String queryName, String containerFilterKey) {}
+    // User is part of the key because a linked schema parses its source queries as a LinkedSchemaUserWrapper with different permissions
+    private record SavedQueryKey(User user, Container container, SchemaKey schemaPath, String queryName, String containerFilterKey)
+    {
+        static @Nullable SavedQueryKey of(QuerySchema schema, QueryDefinitionImpl def)
+        {
+            String cfKey = ContainerFilter.cacheKey(def.getContainerFilter());
+            return null == cfKey ? null : new SavedQueryKey(schema.getUser(), schema.getContainer(), schema.getSchemaPath(), def.getName().toLowerCase(), cfKey);
+        }
+    }
 
     private record SavedQueryTable(Query query, TableInfo table) {}
 
@@ -964,9 +973,7 @@ public class Query
         {
             QueryDefinitionImpl def = (QueryDefinitionImpl)t;
             queryDefOUT[0] = def;
-            ContainerFilter defCF = def.getContainerFilter();
-            String cfKey = null == defCF ? "~defaultCF~" : defCF.getCacheKey();
-            SavedQueryKey savedQueryKey = null == cfKey ? null : new SavedQueryKey(resolvedSchema.getContainer(), resolvedSchema.getSchemaPath(), def.getName().toLowerCase(), cfKey);
+            SavedQueryKey savedQueryKey = SavedQueryKey.of(resolvedSchema, def);
             SavedQueryTable cached = null == savedQueryKey ? null : _savedQueryCache.get(savedQueryKey);
             int priorErrorCount = resolveExceptions.size();
             Query query = null != cached ? cached.query() : def.getQuery(resolvedSchema, resolveExceptions, this, true);
