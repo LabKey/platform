@@ -104,6 +104,7 @@ import java.nio.charset.CharacterCodingException;
 import java.security.Principal;
 import java.sql.BatchUpdateException;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -931,7 +932,6 @@ public class ExceptionUtil
             try {response.flushBuffer();} catch (Exception ignored) {}
         }
 
-        // Do redirects before response.reset() otherwise we'll lose cookies (e.g., login page)
         if (ex instanceof RedirectException rex)
         {
             String url = rex.getURL();
@@ -943,24 +943,8 @@ public class ExceptionUtil
         {
             try
             {
-                // Capture security-related headers to re-apply after reset()
-                Map<String, String> securityHeaders = new HashMap<>();
-                for (String headerName : Arrays.asList(
-                        ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName(),
-                        ContentSecurityPolicyFilter.ContentSecurityPolicyType.Report.getHeaderName(),
-                        AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME,
-                        AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME,
-                        AuthFilter.REFERRER_POLICY_HEADER_NAME,
-                        AuthFilter.SERVER_HEADER_NAME))
-                {
-                    String value = response.getHeader(headerName);
-                    if (value != null)
-                        securityHeaders.put(headerName, value);
-                }
-
-                response.reset();
-
-                securityHeaders.forEach(response::setHeader);
+                ResponseHelper.resetContent(response, ResponseHelper.CACHE_HEADERS);
+                ResponseHelper.setNoCache(response);
             }
             catch (IllegalStateException x)
             {
@@ -1802,8 +1786,9 @@ public class ExceptionUtil
             final MockServletResponse res = new MockServletResponse();
             res.setHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Report.getHeaderName(), "default-src 'self'");
             res.setHeader(AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME, "max-age=31536000");
-            final String otherHeader = "Some-Other-Header";
-            res.setHeader(otherHeader, "should-be-gone");
+            final String contentHeader = "Content-Disposition";
+            res.setHeader(contentHeader, "attachment");
+            ResponseHelper.setPublicStatic(res, Duration.ofDays(1));
 
             HttpServletRequestWrapper req = new HttpServletRequestWrapper(TestContext.get().getRequest())
             {
@@ -1824,7 +1809,8 @@ public class ExceptionUtil
 
             assertEquals("default-src 'self'", res.getHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Report.getHeaderName()));
             assertEquals("max-age=31536000", res.getHeader(AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME));
-            assertNull(res.getHeader(otherHeader));
+            assertNull(res.getHeader(contentHeader));
+            assertTrue(res.getHeader("Cache-Control"), res.getHeader("Cache-Control").contains("no-store"));
         }
     }
 
@@ -2076,7 +2062,8 @@ public class ExceptionUtil
         @Override
         public Collection<String> getHeaders(String s)
         {
-            return null; // TODO
+            String value = headers.get(s);
+            return null == value ? List.of() : List.of(value);
         }
 
         @Override

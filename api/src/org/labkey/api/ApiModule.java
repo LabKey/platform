@@ -189,12 +189,14 @@ import org.labkey.api.settings.OptionalFeatureFlag;
 import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.settings.OptionalFeatureService.FeatureType;
 import org.labkey.api.settings.WriteableLookAndFeelProperties;
+import org.labkey.api.usageMetrics.CountDistribution;
 import org.labkey.api.usageMetrics.UsageMetrics;
 import org.labkey.api.util.ChecksumUtil;
 import org.labkey.api.util.Compress;
 import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.CspCommentScanner;
 import org.labkey.api.util.DateUtil;
+import org.labkey.api.util.DebugInfoDumper;
 import org.labkey.api.util.DomTestCase;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.ExtUtil;
@@ -220,6 +222,7 @@ import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.Path;
 import org.labkey.api.util.RateLimiter;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.SessionHelper;
 import org.labkey.api.util.SmtpTransportProvider;
 import org.labkey.api.util.StringExpressionFactory;
@@ -230,6 +233,7 @@ import org.labkey.api.util.SystemMaintenanceStartupListener;
 import org.labkey.api.util.TracedOperation;
 import org.labkey.api.util.URIUtil;
 import org.labkey.api.util.URLHelper;
+import org.labkey.api.util.ValueUtil;
 import org.labkey.api.util.VersionNumber;
 import org.labkey.api.util.XmlBeansUtil;
 import org.labkey.api.util.emailTemplate.EmailTemplate;
@@ -436,6 +440,7 @@ public class ApiModule extends CodeOnlyModule
             ApiXmlWriter.TestCase.class,
             ArrayListMap.TestCase.class,
             AssayResultsFileWriter.TestCase.class,
+            AuthenticationManager.ParsePositiveTest.class,
             AuthenticationManager.ReauthTokenTest.class,
             BaseServerProperties.TestCase.class,
             BatchSize.TestCase.class,
@@ -490,6 +495,7 @@ public class ApiModule extends CodeOnlyModule
             JsonTest.class,
             JsonUtil.TestCase.class,
             KeySharingJSONTokener.TestCase.class,
+            LabKeyKaptchaServlet.TestCase.class,
             LabKeySQLFragment.TestCase.class,
             LimitedUser.TestCase.class,
             LookAheadDataIterator.TestCase.class,
@@ -520,6 +526,7 @@ public class ApiModule extends CodeOnlyModule
             RemoveDuplicatesDataIterator.DeDuplicateTestCase.class,
             RepeatedCommitTaskMonitor.TestCase.class,
             ReplacedRunFilter.TestCase.class,
+            ResponseHelper.TestCase.class,
             Sets.TestCase.class,
             SQLFragment.UnitTestCase.class,
             Sampler.TestCase.class,
@@ -550,6 +557,7 @@ public class ApiModule extends CodeOnlyModule
             URIUtil.TestCase.class,
             UsageMetrics.TestCase.class,
             ValidEmail.TestCase.class,
+            ValueUtil.TestCase.class,
             VersionNumber.TestCase.class,
             ViewContext.TestCase.class,
             XmlBeansUtil.TestCase.class
@@ -590,6 +598,7 @@ public class ApiModule extends CodeOnlyModule
             ContainerKeySimpleCache.TestCase.class,
             ContainerManager.TestCase.class,
             ContentSecurityPolicyFilter.TestCase.class,
+            CountDistribution.TestCase.class,
             DataIteratorUtil.TableMapTestCase.class,
             org.labkey.api.assay.transform.DataTransformService.ScriptLocationTestCase.class,
             DbSchema.DDLMethodsTestCase.class,
@@ -601,6 +610,7 @@ public class ApiModule extends CodeOnlyModule
             DbScope.PoolStatisticsTestCase.class,
             DbScope.TransactionTestCase.class,
             DbSequenceManager.TestCase.class,
+            DebugInfoDumper.TestCase.class,
             DisplayColumn.TestCase.class,
             DomTestCase.class,
             DomainTemplateGroup.TestCase.class,

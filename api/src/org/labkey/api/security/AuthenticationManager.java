@@ -295,11 +295,16 @@ public class AuthenticationManager
     // Convenience method that returns the default value on missing or bad value
     private static int getAuthenticationProperty(@NotNull String key, int defaultValue)
     {
-        Map<String, String> props = PropertyManager.getProperties(AUTHENTICATION_CATEGORY);
-        String value = props.get(key);
+        return parsePositive(PropertyManager.getProperties(AUTHENTICATION_CATEGORY).get(key), defaultValue);
+    }
+
+    // The compliance-to-core upgrade copied stored zeros, which saveLoginAttemptSettings() rejects
+    private static int parsePositive(@Nullable String value, int defaultValue)
+    {
         try
         {
-            return value == null ? defaultValue : Integer.parseInt(value);
+            int parsed = value == null ? defaultValue : Integer.parseInt(value);
+            return parsed < 1 ? defaultValue : parsed;
         }
         catch (NumberFormatException e)
         {
@@ -2082,6 +2087,23 @@ public class AuthenticationManager
         synchronized (tokenMap)
         {
             tokenMap.entrySet().removeIf(e -> e.getValue().isExpired());
+        }
+    }
+
+    public static class ParsePositiveTest extends Assert
+    {
+        @Test
+        public void testParsePositive()
+        {
+            record Case(String value, int expected) {}
+            for (Case c : List.of(
+                new Case(null, 7),
+                new Case("abc", 7),
+                new Case("0", 7),
+                new Case("-3", 7),
+                new Case("1", 1),
+                new Case("30", 30)))
+                assertEquals(c.value(), c.expected(), parsePositive(c.value(), 7));
         }
     }
 

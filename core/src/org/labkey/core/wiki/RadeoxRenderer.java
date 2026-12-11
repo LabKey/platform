@@ -70,6 +70,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -955,6 +956,19 @@ public class RadeoxRenderer extends BaseRenderEngine implements WikiRenderEngine
             assertNotNull(dependencies);
             assertEquals(3, dependencies.size());
             assertTrue(dependencies.containsAll(Arrays.asList("this", "that", "tother")));
+        }
+
+        @Test
+        public void testTreeMacroIsVolatile()
+        {
+            record Case(String wiki, boolean expectedVolatile) {}
+
+            for (Case c : List.of(
+                new Case("**plain** [link] {code}x{code}", false),
+                new Case("{labkey:tree|core.siteAdmin}", true),
+                new Case("before {labkey:tree|core.currentProject} after", true),
+                new Case("{labkey:tree|no.such.menu}", true)))
+                assertEquals(c.wiki(), c.expectedVolatile(), _r.format(c.wiki()).isVolatile());
         }
     }
 }

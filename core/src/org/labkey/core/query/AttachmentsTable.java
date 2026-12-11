@@ -48,7 +48,6 @@ public class AttachmentsTable extends FilteredTable<CoreQuerySchema>
         BaseColumnInfo size = new BaseColumnInfo("Size", this, JdbcType.INTEGER);
         size.setFormat("#,##0");
         addColumn(size);
-        addColumn(new BaseColumnInfo("Type", this, JdbcType.VARCHAR));
         addColumn(new BaseColumnInfo("ParentDescription", this, JdbcType.VARCHAR));
         addColumn(new BaseColumnInfo("Orphaned", this, JdbcType.BOOLEAN));
         // Lookups filter on the parent's container, so these attachments exist but can't be found through their parent
@@ -76,7 +75,7 @@ public class AttachmentsTable extends FilteredTable<CoreQuerySchema>
             .filter(Objects::nonNull)
             .collect(LabKeyCollectors.joining(SQLFragment.unsafe("\nUNION\n")));
 
-        return SQLFragment.unsafe("(SELECT ap.*, a.Size, a.Type, p.Description AS ParentDescription, ")
+        return SQLFragment.unsafe("(SELECT ap.*, a.Size, p.Description AS ParentDescription, ")
             .append(dialect.wrapBooleanExpression(SQLFragment.unsafe("EntityId IS NULL")))
             .unsafeAppend(" AS Orphaned, ")
             .append(dialect.wrapBooleanExpression(SQLFragment.unsafe("p.Container IS NOT NULL AND p.Container <> ap.Container")))
