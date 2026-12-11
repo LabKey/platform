@@ -92,8 +92,6 @@ import org.labkey.api.module.ModuleProperty;
 import org.labkey.api.module.Summary;
 import org.labkey.api.pipeline.PipeRoot;
 import org.labkey.api.pipeline.PipelineService;
-import org.labkey.api.pipeline.file.PathMapper;
-import org.labkey.api.premium.PremiumService;
 import org.labkey.api.qc.AbstractDeleteDataStateAction;
 import org.labkey.api.qc.AbstractManageDataStatesForm;
 import org.labkey.api.qc.AbstractManageQCStatesAction;
@@ -104,11 +102,11 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.UserSchema;
-import org.labkey.api.query.ValidationError;
-import org.labkey.api.query.ValidationException;
 import org.labkey.api.reports.ExternalScriptEngineDefinition;
 import org.labkey.api.reports.ExternalScriptEngineFactory;
 import org.labkey.api.reports.LabKeyScriptEngineManager;
+import org.labkey.api.reports.ScriptEngineProvider;
+import org.labkey.api.reports.ScriptEngineProviderRegistry;
 import org.labkey.api.script.ScriptService;
 import org.labkey.api.security.AdminConsoleAction;
 import org.labkey.api.security.IgnoresTermsOfUse;
@@ -209,8 +207,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.MalformedURLException;
-import java.net.URL;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -222,6 +218,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
@@ -2208,6 +2205,32 @@ public class CoreController extends SpringActionController
         }
     }
 
+    /** The engine kinds the admin page can add, in Add menu order */
+    @AdminConsoleAction(AdminOperationsPermission.class)
+    public static class ScriptEngineKindsAction extends ReadOnlyApiAction<Object>
+    {
+        @Override
+        public ApiResponse execute(Object o, BindException errors)
+        {
+            List<Map<String, Object>> kinds = ScriptEngineProviderRegistry.get().getRegistrations().stream()
+                    .map(registration -> {
+                        ScriptEngineProvider.Description description = registration.provider().describe();
+                        Map<String, Object> kind = new LinkedHashMap<>();
+                        kind.put("type", registration.type().name());
+                        kind.put("kind", registration.kind().name());
+                        kind.put("menuLabel", description.menuLabel());
+                        kind.put("runsOn", description.runsOn());
+                        kind.put("editor", description.editor());
+                        kind.put("available", description.available());
+                        kind.put("template", description.template());
+                        return kind;
+                    })
+                    .toList();
+
+            return new ApiSimpleResponse("kinds", kinds);
+        }
+    }
+
     @AdminConsoleAction(AdminOperationsPermission.class)
     public static class ScriptEnginesSummaryAction extends ReadOnlyApiAction<Object>
     {
@@ -2222,49 +2245,37 @@ public class CoreController extends SpringActionController
             {
                 Map<String, Object> record = getScriptEngineBaseProperties(factory);
 
-                if (factory instanceof ExternalScriptEngineFactory)
+                if (factory instanceof ExternalScriptEngineFactory externalFactory)
                 {
-                    // extra metadata for external engines
-                    ExternalScriptEngineDefinition def = ((ExternalScriptEngineFactory)factory).getDefinition();
-
-                    //Skip remote engines if Premium module isn't available.   //TODO: should this be further qualified with engine type?
-                    if (def.isRemote() && !PremiumService.get().isRemoteREnabled())
-                        continue;
+                    ExternalScriptEngineDefinition def = externalFactory.getDefinition();
+                    ScriptEngineProvider provider = ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind());
 
                     record.put("rowId", def.getRowId());
-                    if (def.getType() != null)
-                        record.put("type", def.getType().name());
-                    record.put("remote", def.isRemote());
+                    record.put("type", def.getType().name());
+                    record.put("kind", def.getKind().name());
+                    ScriptEngineProvider.Description description = provider != null ? provider.describe() : null;
+                    record.put("runsOn", description != null ? description.runsOn() : def.getKind().name());
+                    record.put("editor", description != null ? description.editor() : null);
+                    record.put("available", provider != null && provider.isAvailable());
+
+                    record.put("remote", def.getKind() != ExternalScriptEngineDefinition.EngineKind.LOCAL);
 
                     record.put("exePath", def.getExePath());
                     record.put("exeCommand", def.getExeCommand());
                     record.put("outputFileName", def.getOutputFileName());
                     record.put("pandocEnabled", String.valueOf(def.isPandocEnabled()));
-                    record.put("docker", String.valueOf(def.isDocker()));
-                    record.put("dockerImageRowId", def.getDockerImageRowId());
-                    record.put("dockerImageConfig", def.getDockerImageConfig());
-                    record.put("default", String.valueOf(def.isDefault()));
                     record.put("sandboxed", String.valueOf(def.isSandboxed()));
+                    record.put("defaultContexts", Arrays.stream(LabKeyScriptEngineManager.EngineContext.values())
+                            .filter(context -> ScriptEngineManagerImpl.isSiteDefault(def, context))
+                            .map(Enum::name)
+                            .toList());
+                    record.put("supportedContexts", Arrays.stream(LabKeyScriptEngineManager.EngineContext.values())
+                            .filter(context -> ScriptEngineManagerImpl.supportsContext(def, context))
+                            .map(Enum::name)
+                            .toList());
 
-                    if (def.isRemote())
-                    {
-                        record.put("machine", def.getMachine());
-                        record.put("port", String.valueOf(def.getPort()));
-                        record.put("fileExchange", def.getFileExchange());
-
-                        PathMapper pathMap = def.getPathMap();
-                        if (pathMap != null)
-                            record.put("pathMap", pathMap.toJSON());
-                        else
-                            record.put("pathMap", null);
-
-                        record.put("user", def.getUser());
-
-                        if (def.getRemoteUrl() != null)
-                            record.put("remoteUrl", def.getRemoteUrl());
-                        // don't send down password
-                        //record.put("password", def.getPassword());
-                    }
+                    if (provider != null)
+                        provider.toJSON(def, record);
                 }
                 views.add(record);
             }
@@ -2309,45 +2320,12 @@ public class CoreController extends SpringActionController
 
             if (def.isExternal())
             {
-                //
-                // If the engine is remote then don't validate the exe and command line values
-                //
-                if (!def.isRemote())
-                {
-                    File rexe = new File(def.getExePath());
-                    if (!rexe.exists())
-                        errors.rejectValue("exePath", ERROR_MSG, "The program location: '" + def.getExePath() + "' does not exist");
-                    if (rexe.isDirectory())
-                        errors.rejectValue("exePath", ERROR_MSG, "Please specify the entire path to the program, not just the directory (e.g., 'c:/Program Files/R/R-2.7.1/bin/R.exe')");
-                }
+                ScriptEngineManagerImpl.applyPythonType(def);
+                ScriptEngineProvider provider = def.getType() != null ? ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind()) : null;
+                if (provider != null)
+                    provider.validate(def, errors);
                 else
-                {
-                    // see if we had any bind errors (currently only filled in from the remote path mapper)
-                    if (def.getPathMap() != null )
-                    {
-                        ValidationException validationException = def.getPathMap().getValidationErrors();
-                        if (validationException != null && validationException.hasErrors())
-                        {
-                            List<ValidationError> validationErrors = validationException.getErrors();
-                            for (ValidationError v : validationErrors)
-                            {
-                                errors.rejectValue("pathMap", ERROR_MSG, v.getMessage());
-                            }
-                        }
-                    }
-                }
-
-                if (def.getRemoteUrl() != null)
-                {
-                    try
-                    {
-                        new URL(def.getRemoteUrl());
-                    }
-                    catch (MalformedURLException e)
-                    {
-                        errors.rejectValue("remoteUrl", ERROR_MSG, e.getMessage());
-                    }
-                }
+                    errors.reject(ERROR_MSG, "Unsupported script engine: " + def.getType() + " " + def.getKind());
 
                 SimpleFilter filter = new SimpleFilter();
                 filter.addCondition(FieldKey.fromParts("name"), def.getName());
@@ -2357,6 +2335,11 @@ public class CoreController extends SpringActionController
                 {
                     errors.rejectValue("Name", ERROR_MSG, "Unable to save duplicate engine name: " + def.getName());
                 }
+
+                if (provider != null && def.getDefaultContextsInput() != null)
+                    validateSiteDefaults(def, def.getDefaultContextsInput(), errors);
+                if (provider != null && def.getRowId() != null)
+                    validateExistingMappings(def, errors);
             }
             else if (ScriptEngineManagerImpl.isRhino(def) && StringUtils.isNotBlank(def.getLanguageVersion()) && RhinoLanguageVersion.fromVersion(def.getLanguageVersion()) == null)
             {
@@ -2368,26 +2351,56 @@ public class CoreController extends SpringActionController
         public ApiResponse execute(ExternalScriptEngineDefinitionImpl def, BindException errors) throws Exception
         {
             LabKeyScriptEngineManager svc = LabKeyScriptEngineManager.get();
-            if (def.isDocker())
-                def.saveDockerImageConfig(getUser());
-            svc.saveDefinition(getUser(), def);
+            if (def.isExternal())
+                Objects.requireNonNull(ScriptEngineProviderRegistry.get().get(def.getType(), def.getKind())).beforeSave(def, getUser());
 
-            // update default R engine
-            if (def.getType() == ExternalScriptEngineDefinition.Type.R && def.isDefault())
-            {
-                List<ExternalScriptEngineDefinition> rDefs = svc.getEngineDefinitions(ExternalScriptEngineDefinition.Type.R);
-                for (ExternalScriptEngineDefinition rDef : rDefs)
-                {
-                    if ((!rDef.getName().equals(def.getName())) && rDef.isDefault())
-                    {
-                        ExternalScriptEngineDefinitionImpl newDef = (ExternalScriptEngineDefinitionImpl) rDef;
-                        newDef.setDefault(false);
-                        newDef.updateConfiguration(); // update config json
-                        svc.saveDefinition(getUser(), newDef);
-                    }
-                }
-            }
+            // Saving a site default replaces the language's previous default in that context
+            svc.saveDefinition(getUser(), def);
             return new ApiSimpleResponse("success", true);
+        }
+
+        private static void validateSiteDefaults(ExternalScriptEngineDefinitionImpl def, Set<LabKeyScriptEngineManager.EngineContext> contexts, Errors errors)
+        {
+            ScriptEngineManagerImpl mgr = (ScriptEngineManagerImpl) LabKeyScriptEngineManager.get();
+            if (!contexts.isEmpty() && !def.isEnabled())
+                errors.reject(ERROR_MSG, "A site default engine must be enabled.");
+
+            for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
+            {
+                boolean current = def.getRowId() != null && ScriptEngineManagerImpl.isSiteDefault(def, context);
+                if (contexts.contains(context) && !current && !ScriptEngineManagerImpl.supportsContext(def, context))
+                    errors.reject(ERROR_MSG, "'" + def.getName() + "' can't be the site default for " + contextLabel(context) + ".");
+                else if (!contexts.contains(context) && current && mgr.hasOtherEngineOfLanguage(def))
+                    errors.reject(ERROR_MSG, "'" + def.getName() + "' is the site default for " + contextLabel(context) + ". Make another engine the site default first.");
+            }
+        }
+
+        // Reject edits that stop the engine running where a folder or the site default already uses it
+        private static void validateExistingMappings(ExternalScriptEngineDefinitionImpl def, Errors errors)
+        {
+            ExternalScriptEngineDefinition stored = LabKeyScriptEngineManager.get().getEngineDefinitions().stream()
+                    .filter(e -> Objects.equals(e.getRowId(), def.getRowId()))
+                    .findFirst().orElse(null);
+            if (stored == null)
+                return;
+
+            Set<LabKeyScriptEngineManager.EngineContext> defaults = def.getDefaultContextsInput();
+            for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
+            {
+                boolean keepsSiteDefault = defaults == null || defaults.contains(context);
+                if (ScriptEngineManagerImpl.supportsContext(stored, context) && !ScriptEngineManagerImpl.supportsContext(def, context) && ScriptEngineManagerImpl.isMapped(def, context, keepsSiteDefault))
+                    errors.reject(ERROR_MSG, "'" + def.getName() + "' is used for " + contextLabel(context) + " and can't run them with these settings.");
+            }
+        }
+
+        private static String contextLabel(LabKeyScriptEngineManager.EngineContext context)
+        {
+            return switch (context)
+            {
+                case report -> "reports";
+                case transform -> "transform scripts";
+                case pipeline -> "pipelines";
+            };
         }
     }
 
@@ -2406,7 +2419,8 @@ public class CoreController extends SpringActionController
                 if (extension.startsWith("."))
                     extension = extension.substring(1);
 
-                ScriptEngine engine = LabKeyScriptEngineManager.get().getEngineByExtension(getContainer(), extension, LabKeyScriptEngineManager.EngineContext.pipeline);
+                // called by the assay designer UI
+                ScriptEngine engine = LabKeyScriptEngineManager.get().getEngineByExtension(getContainer(), extension, LabKeyScriptEngineManager.EngineContext.transform);
                 if (engine != null)
                     return getScriptEngineBaseProperties(engine.getFactory());
                 throw new NotFoundException("Script engine for the extension '" + form.getExetension() + "' has not been registered.");
@@ -2512,6 +2526,11 @@ public class CoreController extends SpringActionController
             ExternalScriptEngineDefinition savedDef = svc.getEngineDefinition(def.getRowId(), def.getType());
             if (savedDef != null)
             {
+                if (svc instanceof ScriptEngineManagerImpl impl && impl.isProtectedSiteDefault(savedDef))
+                {
+                    errors.reject(ERROR_MSG, "The engine '" + savedDef.getName() + "' is a site default; make another engine the default before deleting it");
+                    return null;
+                }
                 svc.deleteDefinition(getUser(), savedDef);
                 response.put("success", true);
             }
