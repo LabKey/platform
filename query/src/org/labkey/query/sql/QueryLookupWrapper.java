@@ -271,18 +271,20 @@ public class QueryLookupWrapper extends AbstractQueryRelation implements QueryRe
 
 
         @Override
-        public @NotNull SQLFragment getFromSQL(String alias)
+        protected @NotNull SQLFragment getFromSQLExpanded(String alias, Set<FieldKey> fieldKeys)
         {
-            for (var lkCol : _selectedColumns)
-                lkCol.addRef(this);
-            return super.getFromSQL(alias);
+            return getReferenceSQL(alias, fieldKeys);
         }
 
         @Override
-        public @NotNull SQLFragment getFromSQLExpanded(String alias, Set<FieldKey> fieldKeys)
+        protected void selectColumns(@Nullable Set<FieldKey> fieldKeys)
         {
             if (null == fieldKeys)
-                getFromSQL(alias);
+            {
+                for (var lkCol : _selectedColumns)
+                    lkCol.addRef(this);
+                return;
+            }
             for (var lkCol : _selectedColumns)
                 lkCol.releaseRef(this);
             for (var lkCol : _selectedColumns)
@@ -292,7 +294,6 @@ public class QueryLookupWrapper extends AbstractQueryRelation implements QueryRe
             }
             // column 0 should still have a reference because it has a reference from _query (see constructor)
             assert _selectedColumns.get(0).ref.count() > 0;
-            return super.getFromSQL(alias);
         }
     }
 

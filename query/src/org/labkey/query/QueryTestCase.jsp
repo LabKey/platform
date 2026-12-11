@@ -1792,6 +1792,37 @@ d,seven,twelve,day,month,date,duration,guid
         }
     }
 
+    // GH Issue 2006: a saved query renders only the columns it's asked for, so its CTE must hold every reference's columns
+    @Test
+    public void testSharedSavedQueryCteColumns() throws Exception
+    {
+        User user = TestContext.get().getUser();
+        Container c = JunitUtil.getTestContainer();
+        String metadata = "<tables xmlns=\"http://labkey.org/data/xml\"><table tableName=\"QCteCols\" tableDbType=\"NOT_IN_DB\"><columns>" +
+                "<column columnName=\"Name\"><columnTitle>Folder Name</columnTitle></column></columns></table></tables>";
+
+        try
+        {
+            QuerySchema schema = QueryService.get().getUserSchema(user, c, "core");
+            record Case(String savedSql, @Nullable String metadata) {}
+            for (Case k : List.of(
+                    new Case("SELECT Parent, MIN(Name) AS Name, COUNT(*) AS X FROM core.Containers GROUP BY Parent", null),
+                    new Case("SELECT Parent, Name, RowId AS X FROM core.Containers", metadata)))    // metadata keeps a simple select from being merged
+            {
+                saveQueryDef(user, c, "QCteCols", k.savedSql(), false, k.metadata());
+                String sql = "SELECT a.Name, b.X FROM QCteCols a INNER JOIN QCteCols b ON a.Parent = b.Parent";
+                String generated = QueryService.get().getSelectBuilder(schema, sql, true).buildSqlFragment().getSQL();
+                assertEquals(k.savedSql(), 1, StringUtils.countMatches(generated, " MATERIALIZED ("));
+                String inlined = "SELECT a.Name, b.X FROM (" + k.savedSql() + ") a INNER JOIN (" + k.savedSql() + ") b ON a.Parent = b.Parent";
+                assertEquals(k.savedSql(), countRows(schema, inlined), countRows(schema, sql));
+            }
+        }
+        finally
+        {
+            deleteQueryDef(user, c, "QCteCols");
+        }
+    }
+
     private int countRows(QuerySchema schema, String sql) throws Exception
     {
         try (Results rs = QueryService.get().getSelectBuilder(schema, sql, true).select(true))
@@ -1859,9 +1890,16 @@ d,seven,twelve,day,month,date,duration,guid
 
     private void saveQueryDef(User user, Container container, String name, String sql, boolean canInherit)
     {
+        saveQueryDef(user, container, name, sql, canInherit, null);
+    }
+
+    private void saveQueryDef(User user, Container container, String name, String sql, boolean canInherit, @Nullable String metadataXml)
+    {
         deleteQueryDef(user, container, name);
         QueryDefinition q = QueryService.get().createQueryDef(user, container, SchemaKey.fromString("core"), name);
         q.setSql(sql);
+        if (null != metadataXml)
+            q.setMetadataXml(metadataXml);
         q.setCanInherit(canInherit);
         q.save(user, container);
     }

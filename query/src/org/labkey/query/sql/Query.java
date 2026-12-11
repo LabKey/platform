@@ -133,6 +133,15 @@ public class Query
 
     private record SavedQueryTable(Query query, TableInfo table) {}
 
+
+    private QueryTable newSavedQueryTable(QuerySchema schema, TableInfo table, String alias)
+    {
+        QueryTable ret = new QueryTable(this, schema, table, alias);
+        if (table instanceof QueryTableInfo qti)
+            qti.addReference(ret);
+        return ret;
+    }
+
     public Query(QuerySchema schema)
     {
         _schema = schema;
@@ -1003,11 +1012,7 @@ public class Query
             }
 
             if (null != cached)
-            {
-                if (cached.table() instanceof QueryTableInfo qti)
-                    qti.addReference();
-                return new QueryTable(this, resolvedSchema, cached.table(), alias);
-            }
+                return newSavedQueryTable(resolvedSchema, cached.table(), alias);
 
             // check for cases where we don't want to merge
             QuerySelect s = query.getQuerySelect();
@@ -1035,7 +1040,7 @@ public class Query
                 // A query inlined as a simple select below can't be shared: its relations move into the referencing query
                 if (null != savedQueryKey && resolveExceptions.size() == priorErrorCount)
                     _savedQueryCache.put(savedQueryKey, new SavedQueryTable(query, ti));
-                return new QueryTable(this, resolvedSchema, ti, alias);
+                return newSavedQueryTable(resolvedSchema, ti, alias);
             }
 
             // move relation to new outer query
