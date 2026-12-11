@@ -1455,7 +1455,6 @@ public class QueryController extends SpringActionController
             if (queryDef instanceof ModuleCustomQueryDefinition mcqd && canEdit)
             {
                 response.put("moduleName", mcqd.getModuleName());
-                response.put("moduleSqlDirectory", mcqd.getSqlFile().getParent());
             }
 
             // Parsing is the one step here that runs the query's own SQL. A query broken badly enough to
