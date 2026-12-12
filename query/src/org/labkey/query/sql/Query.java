@@ -682,16 +682,43 @@ public class Query
     // is handled as well.
     static private final ThreadLocal<AtomicInteger> resolveDepth = ThreadLocal.withInitial(() -> new AtomicInteger(0));
 
-    static final int MAX_TABLES_IN_QUERY = 200;
+    public static final int MAX_TABLES_IN_QUERY = 200;
     static final int MAX_RESOLVE_DEPTH = 40;
 
-    int _countResolvedTables = 0;
+    private static final String TOO_MANY_TABLES = "Too many tables used in this query (recursive?)";
+
+    // Real tables in the FROM clauses of this query and the queries nested in it, counted once per use
+    private int _countResolvedTables = 0;
     int _depth = 1;
+
+
+    int getCountResolvedTables()
+    {
+        return _countResolvedTables;
+    }
 
 
     private int getTotalCountResolved()
     {
         return _countResolvedTables + (null == _parent ? 0 : _parent.getTotalCountResolved());
+    }
+
+
+    /** A saved query counts the real tables it was compiled from, including when its TableInfo comes from a cache */
+    private static int countResolvedTables(TableInfo table)
+    {
+        return table instanceof QueryTableInfo queryTable ? queryTable.getCountResolvedTables() : 1;
+    }
+
+
+    /** @return false, having reported the error, if the query being compiled now uses too many tables */
+    private boolean addResolvedTables(int count, List<QueryException> resolveExceptions, QNode node)
+    {
+        _countResolvedTables += count;
+        if (getTotalCountResolved() <= MAX_TABLES_IN_QUERY)
+            return true;
+        parseError(resolveExceptions, TOO_MANY_TABLES, node);
+        return false;
     }
 
 
@@ -826,11 +853,9 @@ public class Query
 	    FieldKey cacheKey = null==cfType ? key : key.append(" ~cf~ ", cfType.name());
         boolean trackDependency = true;
 
-        ++_countResolvedTables;
-        if (getTotalCountResolved() > MAX_TABLES_IN_QUERY || _depth > MAX_RESOLVE_DEPTH)
+        if (_depth > MAX_RESOLVE_DEPTH)
         {
-            // recursive query?
-            parseError(resolveExceptions, "Too many tables used in this query (recursive?)", node);
+            parseError(resolveExceptions, TOO_MANY_TABLES, node);
             return null;
         }
 
@@ -848,12 +873,12 @@ public class Query
                 {
                     // explicit containerfilter e.g. due to SQL table annotation TABLE[ContainerFilter='Current']
                     if (cfType == cachedTableCF.getType())
-                        return new QueryTable(this, found.first, found.second, alias);
+                        return addResolvedTables(countResolvedTables(ti), resolveExceptions, node) ? new QueryTable(this, found.first, found.second, alias) : null;
                 }
                 // compare against default container filter for this query
                 else if (cachedTableCF.equals(getContainerFilter()))
                 {
-                    return new QueryTable(this, found.first, found.second, alias);
+                    return addResolvedTables(countResolvedTables(ti), resolveExceptions, node) ? new QueryTable(this, found.first, found.second, alias) : null;
                 }
             }
         }
@@ -931,6 +956,9 @@ public class Query
 
         if (t instanceof TableInfo tableInfo)
         {
+            if (!addResolvedTables(countResolvedTables(tableInfo), resolveExceptions, node))
+                return null;
+
             // I don't see why Query is being roped into helping with this??? Can't this be handled on the LinkedSchema side?
             TableType tableType = lookupMetadataTable(tableInfo.getName());
             if (null != tableType && tableInfo.isMetadataOverrideable() && resolvedSchema instanceof UserSchema userSchema)
@@ -962,6 +990,9 @@ public class Query
                 resolveExceptions.addAll(query.getParseErrors());
                 return null;
             }
+
+            // the nested query checked the limit including this query's count, so its total can't exceed it here
+            _countResolvedTables += query.getCountResolvedTables();
 
             // merge list of QueryTable objects
             //_qtables.putAll(query._qtables);
