@@ -57,6 +57,7 @@ import org.springframework.beans.TypeMismatchException;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.convert.TypeDescriptor;
 import org.springframework.lang.Nullable;
+import org.springframework.util.PatternMatchUtils;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.BindException;
 import org.springframework.validation.BindingErrorProcessor;
@@ -71,10 +72,7 @@ import org.springframework.web.servlet.ModelAndView;
 
 import java.beans.PropertyDescriptor;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -394,14 +392,18 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
         }
     }
 
+    private static final String[] DISALLOWED_FIELD_PATTERNS = {"class.*", "*.class.*"};
+
     public static @NotNull BindException springBindParameters(Object command, String commandName, PropertyValues params)
     {
-        ServletRequestDataBinder binder = new ServletRequestDataBinder(command, commandName);
-
-        String[] fields = binder.getDisallowedFields();
-        List<String> fieldList = new ArrayList<>(fields != null ? Arrays.asList(fields) : Collections.emptyList());
-        fieldList.addAll(Arrays.asList("class.*", "Class.*", "*.class.*", "*.Class.*"));
-        binder.setDisallowedFields(fieldList.toArray(new String[] {}));
+        ServletRequestDataBinder binder = new ServletRequestDataBinder(command, commandName)
+        {
+            @Override
+            protected boolean isAllowed(@NotNull String field)
+            {
+                return !PatternMatchUtils.simpleMatchIgnoreCase(DISALLOWED_FIELD_PATTERNS, field) && super.isAllowed(field);
+            }
+        };
 
         ConvertHelper.getPropertyEditorRegistrar().registerCustomEditors(binder);
         BindingErrorProcessor defaultBEP = binder.getBindingErrorProcessor();
