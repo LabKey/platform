@@ -28,6 +28,7 @@ import org.labkey.api.collections.NamedObject;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DataRegion;
 import org.labkey.api.data.ForeignKey;
 import org.labkey.api.data.MultiValuedForeignKey;
@@ -35,12 +36,15 @@ import org.labkey.api.data.RenderContext;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
+import org.labkey.api.exp.PropertyDescriptor;
+import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.issues.Issue;
 import org.labkey.api.issues.IssuesListDefService;
 import org.labkey.api.issues.IssuesSchema;
 import org.labkey.api.issues.RestrictedIssueProvider;
 import org.labkey.api.query.FieldKey;
+import org.labkey.api.query.PdLookupForeignKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.AuthenticationManager;
@@ -291,10 +295,15 @@ public class ChangeSummary
             return Map.of();
 
         Map<String, String> displayValues = new HashMap<>();
+        boolean containerPaths = fk instanceof PdLookupForeignKey pdFk && pdFk.isContainerLookup();
         List<ColumnInfo> columns = keyColumn.equals(titleColumn) ? List.of(keyColumn) : List.of(keyColumn, titleColumn);
         int titleIndex = columns.size();
         new TableSelector(lookupTable, columns, new SimpleFilter(keyColumn.getFieldKey(), keys, CompareType.IN), null)
-                .forEach(rs -> displayValues.put(rs.getString(1), rs.getString(titleIndex)));
+                .forEach(rs -> {
+                    String key = rs.getString(1);
+                    Container folder = containerPaths ? ContainerManager.getForId(key) : null;
+                    displayValues.put(key, folder != null ? folder.getPath() : rs.getString(titleIndex));
+                });
         return displayValues;
     }
 
@@ -586,6 +595,18 @@ public class ChangeSummary
             ColumnInfo createdBy = table.getColumn("CreatedBy");
             assertNotNull(createdBy);
             assertEquals("Unconvertible keys should be skipped", Map.of(), getLookupDisplayValues(createdBy.getFk(), "not a key", null));
+        }
+
+        @Test
+        public void testContainerLookupDisplaysPath()
+        {
+            User user = TestContext.get().getUser();
+            Container c = JunitUtil.getTestContainer();
+            PropertyDescriptor pd = new PropertyDescriptor("urn:test:FolderLookup", PropertyType.STRING, "FolderLookup", c);
+            pd.setLookupSchema("core");
+            pd.setLookupQuery("Containers");
+            ForeignKey fk = PdLookupForeignKey.create(QueryService.get().getUserSchema(user, c, IssuesSchema.SCHEMA_NAME), pd);
+            assertEquals(c.getPath(), getLookupDisplayValues(fk, c.getId(), null).get(c.getId()));
         }
     }
 }

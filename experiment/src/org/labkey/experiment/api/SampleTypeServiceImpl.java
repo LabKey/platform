@@ -504,7 +504,7 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         {
             for (MaterialSource source : getMaterialSourceCache().get(scopeContainer))
             {
-                result.add(new ExpSampleTypeImpl(source));
+                result.add(lockedWrapper(source));
             }
         }
 
@@ -549,11 +549,26 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
             for (MaterialSource materialSource : sampleTypes)
             {
                 if (predicate.test(materialSource))
-                    return new ExpSampleTypeImpl(materialSource);
+                    return lockedWrapper(materialSource);
             }
         }
 
         return null;
+    }
+
+    /** Wraps a MaterialSource shared across requests by the cache; callers that edit must use getSampleTypeForUpdate */
+    private static ExpSampleTypeImpl lockedWrapper(MaterialSource source)
+    {
+        ExpSampleTypeImpl st = new ExpSampleTypeImpl(source);
+        st.lock();
+        return st;
+    }
+
+    @Override
+    public @Nullable ExpSampleTypeImpl getSampleTypeForUpdate(long rowId)
+    {
+        MaterialSource ms = new TableSelector(getTinfoMaterialSource()).getObject(rowId, MaterialSource.class);
+        return null == ms ? null : new ExpSampleTypeImpl(ms);
     }
 
     @Nullable
@@ -591,14 +606,12 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         {
             MaterialSource ms = fromDatabase.get();
             if (null != ms)
-                st = new ExpSampleTypeImpl(ms);
+                st = lockedWrapper(ms);
         }
         if (null == st)
             return null;
         if (null == id)
             cacheContainerIds(st.getContainer());
-        // Wraps the cached MaterialSource shared across requests; callers that edit must read a fresh copy
-        st.lock();
         return st;
     }
 
@@ -2665,16 +2678,15 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
                 assertNotNull(fromIndex);
                 assertEquals(sibling.getLSID(), fromIndex.getLSID());
 
-                try
-                {
-                    first.setDescription("unsaved");
-                    fail("Cached rowId lookup should return a locked sample type");
-                }
-                catch (IllegalStateException expected)
-                {
-                }
+                assertThrows("Cached rowId lookup should return a locked sample type", IllegalStateException.class, () -> first.setDescription("unsaved"));
+                ExpSampleTypeImpl byName = svc.getSampleType(c, st.getName());
+                assertNotNull(byName);
+                assertThrows("Container lookup should return a locked sample type", IllegalStateException.class, () -> byName.setDescription("unsaved"));
+                ExpSampleTypeImpl listed = svc.getSampleTypes(c, false).getFirst();
+                assertThrows("Container listing should return locked sample types", IllegalStateException.class, () -> listed.setDescription("unsaved"));
 
-                ExpSampleTypeImpl editable = new ExpSampleTypeImpl(svc.getMaterialSource(st.getLSID()));
+                ExpSampleTypeImpl editable = svc.getSampleTypeForUpdate(st.getRowId());
+                assertNotNull(editable);
                 editable.setDescription("updated");
                 editable.save(user);
                 assertNotEquals("Saving should not change an earlier lookup's cached bean", "updated", first.getDescription());
