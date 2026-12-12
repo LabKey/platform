@@ -264,22 +264,21 @@ public class PdLookupForeignKey extends AbstractForeignKey
         }
     }
 
-    /** Lookups to core.Containers display folders by path */
-    public boolean isContainerLookup()
+    /** Lookups to core.Containers span every folder the user can read and display them by path; null for other lookups */
+    public @Nullable ContainerTable getContainerLookupTable()
     {
-        return "core".equalsIgnoreCase(_pd.getLookupSchema()) && "Containers".equalsIgnoreCase(_pd.getLookupQuery());
+        if (!"core".equalsIgnoreCase(_pd.getLookupSchema()) || !"Containers".equalsIgnoreCase(_pd.getLookupQuery()))
+            return null;
+        UserSchema schema = QueryService.get().getUserSchema(_user, _currentContainer, "core");
+        return (ContainerTable) schema.getTable("Containers", new ContainerFilter.AllFolders(_user));
     }
 
     @Override
     public @NotNull NamedObjectList getSelectList(RenderContext ctx)
     {
-        // if the lookup table is core.containers, list all of the containers the user has access to
-        if (isContainerLookup())
-        {
-            UserSchema schema = QueryService.get().getUserSchema(_user, _currentContainer, "core");
-            TableInfo lookupTable = schema.getTable("Containers", new ContainerFilter.AllFolders(_user));
-            return ((ContainerTable) lookupTable).getPathSelectList();
-        }
+        ContainerTable containers = getContainerLookupTable();
+        if (containers != null)
+            return containers.getPathSelectList();
 
         return super.getSelectList(ctx);
     }

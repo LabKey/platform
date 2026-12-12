@@ -20,6 +20,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
+import org.labkey.api.action.NullSafeBindException;
 import org.labkey.api.admin.notification.Notification;
 import org.labkey.api.admin.notification.NotificationService;
 import org.labkey.api.attachments.AttachmentFile;
@@ -36,16 +37,20 @@ import org.labkey.api.data.RenderContext;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
-import org.labkey.api.exp.PropertyDescriptor;
 import org.labkey.api.exp.PropertyType;
+import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
+import org.labkey.api.exp.property.DomainUtil;
+import org.labkey.api.exp.property.Lookup;
 import org.labkey.api.issues.Issue;
+import org.labkey.api.issues.IssueService;
 import org.labkey.api.issues.IssuesListDefService;
 import org.labkey.api.issues.IssuesSchema;
 import org.labkey.api.issues.RestrictedIssueProvider;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.PdLookupForeignKey;
 import org.labkey.api.query.QueryService;
+import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.AuthenticationManager;
 import org.labkey.api.security.User;
@@ -74,7 +79,9 @@ import org.labkey.issue.model.CustomColumn;
 import org.labkey.issue.model.IssueListDef;
 import org.labkey.issue.model.IssueManager;
 import org.labkey.issue.model.IssueObject;
+import org.labkey.issue.query.IssueDefDomainKind;
 
+import org.junit.AfterClass;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -94,6 +101,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Created by klum on 5/10/2016.
@@ -264,7 +272,8 @@ public class ChangeSummary
     /** Reads only the given keys: the lookup's full select list can be thousands of rows, sorted, on every save */
     static Map<String, String> getLookupDisplayValues(ForeignKey fk, Object... values)
     {
-        TableInfo lookupTable = fk.getLookupTableInfo();
+        TableInfo containerTable = fk instanceof PdLookupForeignKey pdFk ? pdFk.getContainerLookupTable() : null;
+        TableInfo lookupTable = containerTable != null ? containerTable : fk.getLookupTableInfo();
         if (lookupTable == null)
             return Map.of();
 
@@ -295,13 +304,12 @@ public class ChangeSummary
             return Map.of();
 
         Map<String, String> displayValues = new HashMap<>();
-        boolean containerPaths = fk instanceof PdLookupForeignKey pdFk && pdFk.isContainerLookup();
         List<ColumnInfo> columns = keyColumn.equals(titleColumn) ? List.of(keyColumn) : List.of(keyColumn, titleColumn);
         int titleIndex = columns.size();
         new TableSelector(lookupTable, columns, new SimpleFilter(keyColumn.getFieldKey(), keys, CompareType.IN), null)
                 .forEach(rs -> {
                     String key = rs.getString(1);
-                    Container folder = containerPaths ? ContainerManager.getForId(key) : null;
+                    Container folder = containerTable != null ? ContainerManager.getForId(key) : null;
                     displayValues.put(key, folder != null ? folder.getPath() : rs.getString(titleIndex));
                 });
         return displayValues;
@@ -562,10 +570,81 @@ public class ChangeSummary
 
     public static class TestCase extends Assert
     {
+        private static final String LOOKUP_LIST_NAME = "changesummarylookups";
+        private static final String FOLDER_LOOKUP_FIELD = "LinkedFolder";
+
         @BeforeClass
-        public static void setUp()
+        public static void setUp() throws Exception
         {
             IssueManager.TestCase.setUp();
+            deleteLookupList();
+
+            User user = TestContext.get().getUser();
+            IssueListDef def = new IssueListDef();
+            def.setName(LOOKUP_LIST_NAME);
+            def.setLabel(LOOKUP_LIST_NAME);
+            def.setKind(IssueDefDomainKind.NAME);
+            def.beforeInsert(user, JunitUtil.getTestContainer().getId());
+            def = def.save(user);
+
+            Domain domain = def.getDomain(user, true);
+            assertNotNull(domain);
+            DomainProperty prop = domain.addProperty();
+            prop.setName(FOLDER_LOOKUP_FIELD);
+            prop.setPropertyURI(DomainUtil.createUniquePropertyURI(domain.getTypeURI()));
+            prop.setRangeURI(PropertyType.STRING.getTypeUri());
+            prop.setLookup(new Lookup(null, SchemaKey.fromParts("core"), "Containers"));
+            domain.save(user);
+        }
+
+        @AfterClass
+        public static void tearDown()
+        {
+            deleteLookupList();
+        }
+
+        private static void deleteLookupList()
+        {
+            Container c = JunitUtil.getTestContainer();
+            IssueListDef def = IssueManager.getIssueListDef(c, LOOKUP_LIST_NAME);
+            if (def != null)
+                IssueManager.deleteIssueListDef(def.getRowId(), c, TestContext.get().getUser());
+        }
+
+        @Test
+        public void testSavedChangeShowsLookupDisplayValues()
+        {
+            User user = TestContext.get().getUser();
+            Container c = JunitUtil.getTestContainer();
+            Container home = ContainerManager.getHomeContainer();
+            ViewContext context = new ViewContext(new ViewBackgroundInfo(c, user, null));
+
+            IssueObject issue = new IssueObject();
+            issue.setIssueDefName(LOOKUP_LIST_NAME);
+            issue.setTitle("Lookup change summary");
+            issue.setAssignedTo(user.getUserId());
+            issue.setProperty(IssueObject.Prop.priority.name(), "3");
+            issue.setProperty(FOLDER_LOOKUP_FIELD, c.getId());
+            NullSafeBindException errors = new NullSafeBindException(issue, "issue");
+            Issue inserted = IssueService.get().saveIssue(context, issue, Issue.action.insert, errors);
+            assertFalse(errors.toString(), errors.hasErrors());
+            assertNotNull(inserted);
+
+            IssueObject update = IssueManager.getIssue(c, user, inserted.getIssueId());
+            assertNotNull(update);
+            update.setProperty(FOLDER_LOOKUP_FIELD, home.getId());
+            update.setComment("Moved to home");
+            assertNotNull(IssueService.get().saveIssue(context, update, Issue.action.update, errors));
+            assertFalse(errors.toString(), errors.hasErrors());
+
+            IssueObject saved = IssueManager.getIssue(c, user, inserted.getIssueId());
+            assertNotNull(saved);
+            String comments = saved.getCommentObjects().stream()
+                    .map(comment -> comment.getHtmlComment().toString())
+                    .collect(Collectors.joining("\n"));
+            assertTrue(comments, comments.contains(c.getPath()));
+            assertTrue(comments, comments.contains(home.getPath()));
+            assertFalse("Change summary should show folder paths, not entity ids: " + comments, comments.contains(home.getId()));
         }
 
         @Test
@@ -595,18 +674,6 @@ public class ChangeSummary
             ColumnInfo createdBy = table.getColumn("CreatedBy");
             assertNotNull(createdBy);
             assertEquals("Unconvertible keys should be skipped", Map.of(), getLookupDisplayValues(createdBy.getFk(), "not a key", null));
-        }
-
-        @Test
-        public void testContainerLookupDisplaysPath()
-        {
-            User user = TestContext.get().getUser();
-            Container c = JunitUtil.getTestContainer();
-            PropertyDescriptor pd = new PropertyDescriptor("urn:test:FolderLookup", PropertyType.STRING, "FolderLookup", c);
-            pd.setLookupSchema("core");
-            pd.setLookupQuery("Containers");
-            ForeignKey fk = PdLookupForeignKey.create(QueryService.get().getUserSchema(user, c, IssuesSchema.SCHEMA_NAME), pd);
-            assertEquals(c.getPath(), getLookupDisplayValues(fk, c.getId(), null).get(c.getId()));
         }
     }
 }
