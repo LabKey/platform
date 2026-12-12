@@ -101,8 +101,6 @@ import org.labkey.api.gwt.client.model.GWTDomain;
 import org.labkey.api.gwt.client.model.GWTIndex;
 import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
 import org.labkey.api.inventory.InventoryService;
-import org.labkey.api.miniprofiler.MiniProfiler;
-import org.labkey.api.miniprofiler.Timing;
 import org.labkey.api.ontology.KindOfQuantity;
 import org.labkey.api.ontology.Quantity;
 import org.labkey.api.ontology.Unit;
@@ -114,7 +112,6 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.MetadataUnavailableException;
 import org.labkey.api.query.QueryChangeListener;
 import org.labkey.api.query.QueryService;
-import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.SimpleValidationError;
 import org.labkey.api.query.UserSchema;
@@ -128,6 +125,7 @@ import org.labkey.api.study.publish.StudyPublishService;
 import org.labkey.api.util.CPUTimer;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.TestContext;
@@ -162,6 +160,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static java.util.Collections.singleton;
@@ -199,14 +198,6 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         SUPPORTED_UNITS.addAll(KindOfQuantity.Count.getCommonUnits());
     }
 
-    // columns that may appear in a row when only the sample status is updating.
-    public static final Set<String> statusUpdateColumns = Set.of(
-            ExpMaterialTable.Column.Modified.name().toLowerCase(),
-            ExpMaterialTable.Column.ModifiedBy.name().toLowerCase(),
-            ExpMaterialTable.Column.SampleState.name().toLowerCase(),
-            ExpMaterialTable.Column.Folder.name().toLowerCase()
-    );
-
     public static SampleTypeServiceImpl get()
     {
         return (SampleTypeServiceImpl) SampleTypeService.get();
@@ -228,9 +219,12 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
     private static final Logger LOG = LogHelper.getLogger(SampleTypeServiceImpl.class, "Info about sample type operations");
 
     /** SampleType LSID -> Container cache */
-    private final Cache<String, String> sampleTypeCache = CacheManager.getCache(String.class, CacheManager.UNLIMITED, CacheManager.DAY, "SampleType to container");
+    private final Cache<String, GUID> sampleTypeLsidCache = CacheManager.getCache(String.class, CacheManager.UNLIMITED, CacheManager.DAY, "SampleType LSID to container");
 
-    private final Cache<Container, SortedSet<MaterialSource>> materialSourceCache = DatabaseCache.get(Container.class, ExperimentServiceImpl.get().getSchema().getScope(), CacheManager.UNLIMITED, CacheManager.DAY, "Material sources", (c, argument) ->
+    /** SampleType RowId -> Container cache */
+    private final Cache<Long, GUID> sampleTypeRowIdCache = CacheManager.getCache(Long.class, CacheManager.UNLIMITED, CacheManager.DAY, "SampleType RowId to container");
+
+    private final Cache<Container, SortedSet<MaterialSource>> materialSourceCache = DatabaseCache.get(Container.class, ExperimentServiceImpl.get().getSchema().getScope(), CacheManager.UNLIMITED, CacheManager.DAY, "Material sources", (c, _) ->
     {
         SimpleFilter filter = SimpleFilter.createContainerFilter(c);
         return Collections.unmodifiableSortedSet(new TreeSet<>(new TableSelector(getTinfoMaterialSource(), filter, null).getCollection(MaterialSource.class)));
@@ -566,12 +560,8 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
     @Override
     public ExpSampleTypeImpl getSampleType(long rowId)
     {
-        // TODO: Cache
-        MaterialSource materialSource = new TableSelector(getTinfoMaterialSource()).getObject(rowId, MaterialSource.class);
-        if (materialSource == null)
-            return null;
-
-        return new ExpSampleTypeImpl(materialSource);
+        return getSampleTypeViaContainerCache(sampleTypeRowIdCache, rowId, null, ms -> ms.getRowId() == rowId,
+                () -> new TableSelector(getTinfoMaterialSource()).getObject(rowId, MaterialSource.class));
     }
 
     @Nullable
@@ -584,18 +574,43 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
     @Override
     public ExpSampleTypeImpl getSampleTypeByType(@NotNull String lsid, Container hint)
     {
+        return getSampleTypeViaContainerCache(sampleTypeLsidCache, lsid, hint, ms -> lsid.equals(ms.getLSID()), () -> getMaterialSource(lsid));
+    }
+
+    /** Resolves through the owning container's material source cache, reading the database only when the container is unknown or stale */
+    private <K> @Nullable ExpSampleTypeImpl getSampleTypeViaContainerCache(Cache<K, GUID> containerIds, K key, @Nullable Container hint, Predicate<MaterialSource> predicate, Supplier<MaterialSource> fromDatabase)
+    {
         Container c = hint;
-        String id = sampleTypeCache.get(lsid);
-        if (null != id && (null == hint || !id.equals(hint.getId())))
+        GUID id = containerIds.get(key);
+        if (null != id && (null == hint || !id.equals(hint.getEntityId())))
             c = ContainerManager.getForId(id);
         ExpSampleTypeImpl st = null;
         if (null != c)
-            st = getSampleType(c, false, ms -> lsid.equals(ms.getLSID()) );
+            st = getSampleType(c, false, predicate);
         if (null == st)
-            st = _getSampleType(lsid);
-        if (null != st && null==id)
-            sampleTypeCache.put(lsid,st.getContainer().getId());
+        {
+            MaterialSource ms = fromDatabase.get();
+            if (null != ms)
+                st = new ExpSampleTypeImpl(ms);
+        }
+        if (null == st)
+            return null;
+        if (null == id)
+            cacheContainerIds(st.getContainer());
+        // Wraps the cached MaterialSource shared across requests; callers that edit must read a fresh copy
+        st.lock();
         return st;
+    }
+
+    /** One miss records every sample type in the container, so a list of sample types costs one database read per container */
+    private void cacheContainerIds(Container c)
+    {
+        GUID id = c.getEntityId();
+        for (MaterialSource ms : getMaterialSourceCache().get(c))
+        {
+            sampleTypeLsidCache.put(ms.getLSID(), id);
+            sampleTypeRowIdCache.put(ms.getRowId(), id);
+        }
     }
 
     @Nullable
@@ -603,15 +618,6 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
     public DataState getSampleState(Container container, Long stateRowId)
     {
         return SampleStatusService.get().getStateForRowId(container, stateRowId);
-    }
-
-    private ExpSampleTypeImpl _getSampleType(String lsid)
-    {
-        MaterialSource ms = getMaterialSource(lsid);
-        if (ms == null)
-            return null;
-
-        return new ExpSampleTypeImpl(ms);
     }
 
     public MaterialSource getMaterialSource(String lsid)
@@ -1544,25 +1550,19 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         Pair<Collection<Long>, Collection<Long>> parentsGroup = getAliquotParentsForRecalc(sampleType.getLSID(), container);
         Collection<Long> allParents = parentsGroup.first;
         Collection<Long> withAmountsParents = parentsGroup.second;
-        return recomputeSamplesRollup(allParents, withAmountsParents, sampleType.getMetricUnit(), container);
+        return recomputeSamplesRollup(allParents, withAmountsParents, sampleType.getMetricUnit(), container).size();
     }
 
     /** This method updates exp.material, caller should call {@link SampleTypeServiceImpl#refreshSampleTypeMaterializedView} as appropriate. */
     @Override
     public int recomputeSamplesRollup(Collection<Long> sampleIds, String sampleTypeMetricUnit, Container container) throws IllegalStateException, SQLException
     {
-        return recomputeSamplesRollup(sampleIds, sampleIds, sampleTypeMetricUnit, container);
+        return recomputeSamplesRollup(sampleIds, sampleIds, sampleTypeMetricUnit, container).size();
     }
 
     public record AliquotAmountUnitResult(Double amount, String unit, boolean isAvailable) {}
 
     public record AliquotAvailableAmountUnit(Double amount, String unit, Double availableAmount) {}
-
-    /** This method updates exp.material, caller should call {@link SampleTypeServiceImpl#refreshSampleTypeMaterializedView} as appropriate. */
-    private int recomputeSamplesRollup(Collection<Long> parents, Collection<Long> withAmountsParents, String sampleTypeUnit, Container container) throws IllegalStateException, SQLException
-    {
-        return recomputeSamplesRollup(parents, null, withAmountsParents, sampleTypeUnit, container).size();
-    }
 
     /**
      * This method updates exp.material, caller should call {@link SampleTypeServiceImpl#refreshSampleTypeMaterializedViewAfterRollup} as appropriate.
@@ -1570,7 +1570,6 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
      */
     private Set<Long> recomputeSamplesRollup(
         Collection<Long> parents,
-        @Nullable Collection<Long> availableParents,
         Collection<Long> withAmountsParents,
         String sampleTypeUnit,
         Container container
@@ -1626,9 +1625,9 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
             }
         }
 
-        if (!parents.isEmpty() || (availableParents != null && !availableParents.isEmpty()))
+        if (!parents.isEmpty())
         {
-            Map<Long, Pair<Integer, String>> sampleAliquotCounts = getSampleAvailableAliquotCounts(availableParents == null ? parents : availableParents, availableSampleStates);
+            Map<Long, Pair<Integer, String>> sampleAliquotCounts = getSampleAvailableAliquotCounts(parents, availableSampleStates);
             try (Connection c = scope.getConnection())
             {
                 Parameter rowid = new Parameter("rowid", JdbcType.INTEGER);
@@ -1695,9 +1694,7 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
                             .unsafeAppend(" AND im.rowid != im.rootmaterialrowid\n")
                             .unsafeAppend(" GROUP BY im.rootmaterialrowid\n");
 
-                    SQLFragment quickRollUpSql = null;
-
-                    quickRollUpSql = SQLFragment.unsafe("UPDATE exp.material AS m SET \n")
+                    SQLFragment quickRollUpSql = SQLFragment.unsafe("UPDATE exp.material AS m SET \n")
                             .unsafeAppend("aliquotvolume = ROUND(COALESCE(stats.total_volume, 0)::NUMERIC, ?),\n").add(precisionScale)
                             .unsafeAppend("aliquotunit = stats.common_unit,\n")
                             .unsafeAppend("availablealiquotvolume = ROUND(COALESCE(stats.avail_volume, 0)::NUMERIC, ?)\n").add(precisionScale)
@@ -1763,8 +1760,6 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         }
 
         Set<Long> recomputed = new LongHashSet(parents);
-        if (availableParents != null)
-            recomputed.addAll(availableParents);
         recomputed.addAll(withAmountsParents);
         return recomputed;
     }
@@ -1787,7 +1782,7 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         if (parentNames != null)
             rootSamplesToRecalc.addAll(getRootSampleIdsFromParentNames(sampleType.getLSID(), parentNames));
 
-        return recomputeSamplesRollup(rootSamplesToRecalc, null, rootSamplesToRecalc, sampleType.getMetricUnit(), container);
+        return recomputeSamplesRollup(rootSamplesToRecalc, rootSamplesToRecalc, sampleType.getMetricUnit(), container);
     }
 
     private Set<Long> getRootSampleIdsFromParentNames(String sampleTypeLsid, Set<String> parentNames)
@@ -2063,7 +2058,7 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
 
         Map<ExpSampleType, List<ExpMaterial>> sampleTypesMap = new HashMap<>();
         samples.forEach(sample ->
-            sampleTypesMap.computeIfAbsent(sample.getSampleType(), t -> new ArrayList<>()).add(sample));
+            sampleTypesMap.computeIfAbsent(sample.getSampleType(), _ -> new ArrayList<>()).add(sample));
         Map<String, Integer> updateCounts = new HashMap<>();
         updateCounts.put("samples", 0);
         updateCounts.put("sampleAliases", 0);
@@ -2107,7 +2102,7 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
                 if (inventoryService != null)
                 {
                     Map<String, Integer> inventoryCounts = inventoryService.moveSamples(sampleIds, targetContainer, user);
-                    inventoryCounts.forEach((key, count) -> updateCounts.compute(key, (k, c) -> c == null ? count : c + count));
+                    inventoryCounts.forEach((key, count) -> updateCounts.compute(key, (_, c) -> c == null ? count : c + count));
                 }
 
                 // create summary audit entries for the source and target containers
@@ -2120,7 +2115,7 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
                 // move the events associated with the samples that have moved
                 SampleTimelineAuditProvider auditProvider = new SampleTimelineAuditProvider();
                 int auditEventCount = auditProvider.moveEvents(targetContainer, sampleIds);
-                updateCounts.compute("sampleAuditEvents", (k, c) -> c == null ? auditEventCount : c + auditEventCount);
+                updateCounts.compute("sampleAuditEvents", (_, c) -> c == null ? auditEventCount : c + auditEventCount);
 
                 AuditBehaviorType stAuditBehavior = samplesTable.getEffectiveAuditBehavior(auditBehavior);
                 // create new events for each sample that was moved.
@@ -2191,7 +2186,7 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         Map<Long, Set<ExpMaterial>> runIdSamples = new LongHashMap<>();
         samples.forEach(sample -> {
             if (sample.getRunId() != null)
-                runIdSamples.computeIfAbsent(sample.getRunId(), t -> new HashSet<>()).add(sample);
+                runIdSamples.computeIfAbsent(sample.getRunId(), _ -> new HashSet<>()).add(sample);
         });
         ExperimentService expService = ExperimentService.get();
         // find the set of runs associated with samples that are moving
@@ -2645,6 +2640,60 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
             }
         }
 
+        @Test
+        public void testUnscopedRowIdLookupSeesUpdatesAndDeletes() throws Exception
+        {
+            final User user = TestContext.get().getUser();
+            final SampleTypeServiceImpl svc = get();
+            final Container c = JunitUtil.getTestContainer();
+            ExpSampleType st = SampleTypeTestHelper.create(c, user, "RowIdCache" + GUID.makeHash());
+            ExpSampleType sibling = SampleTypeTestHelper.create(c, user, "RowIdCacheSibling" + GUID.makeHash());
+            boolean deleted = false;
+            try
+            {
+                for (ExpSampleType type : List.of(st, sibling))
+                {
+                    svc.sampleTypeLsidCache.remove(type.getLSID());
+                    svc.sampleTypeRowIdCache.remove(type.getRowId());
+                }
+                ExpSampleTypeImpl first = svc.getSampleType(st.getRowId());
+                assertNotNull(first);
+                assertEquals(st.getLSID(), first.getLSID());
+                assertEquals("A miss should record the sibling's rowId", c.getEntityId(), svc.sampleTypeRowIdCache.get(sibling.getRowId()));
+                assertEquals("A miss should record the sibling's LSID", c.getEntityId(), svc.sampleTypeLsidCache.get(sibling.getLSID()));
+                ExpSampleTypeImpl fromIndex = svc.getSampleType(sibling.getRowId());
+                assertNotNull(fromIndex);
+                assertEquals(sibling.getLSID(), fromIndex.getLSID());
+
+                try
+                {
+                    first.setDescription("unsaved");
+                    fail("Cached rowId lookup should return a locked sample type");
+                }
+                catch (IllegalStateException expected)
+                {
+                }
+
+                ExpSampleTypeImpl editable = new ExpSampleTypeImpl(svc.getMaterialSource(st.getLSID()));
+                editable.setDescription("updated");
+                editable.save(user);
+                assertNotEquals("Saving should not change an earlier lookup's cached bean", "updated", first.getDescription());
+                ExpSampleTypeImpl second = svc.getSampleType(st.getRowId());
+                assertNotNull(second);
+                assertEquals("Cached rowId lookup should see the saved change", "updated", second.getDescription());
+
+                st.delete(user);
+                deleted = true;
+                assertNull("Deleted sample type should not resolve by rowId", svc.getSampleType(st.getRowId()));
+            }
+            finally
+            {
+                if (!deleted)
+                    st.delete(user);
+                sibling.delete(user);
+            }
+        }
+
         /**
          * GH Issue 1585: the container column is surfaced as "Folder", so "Container" is left to a framework import
          * alias, which must outrank a user field's own alias or label. Built through Domain.save(), which runs no
@@ -2677,11 +2726,11 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
                 ExpSampleType st = createTypeStealingContainerToken(c, user, "ContainerTokenTheft");
 
                 TableInfo table = SampleTypeTestHelper.getTable(c, user, st);
-                Object rowId = SampleTypeTestHelper.insert(c, user, st, List.of(CaseInsensitiveHashMap.<Object>of(
-                    "name", "S1", "AliasStealer", "keepAlias", "LabelStealer", "keepLabel"))).get(0).get("rowId");
+                Object rowId = SampleTypeTestHelper.insert(c, user, st, List.of(CaseInsensitiveHashMap.of(
+                    "name", "S1", "AliasStealer", "keepAlias", "LabelStealer", "keepLabel"))).getFirst().get("rowId");
 
                 // An edit that touches neither field: the update pipeline supplies a Container column of its own here
-                SampleTypeTestHelper.update(c, user, st, List.of(CaseInsensitiveHashMap.<Object>of("rowId", rowId, "description", "touched")));
+                SampleTypeTestHelper.update(c, user, st, List.of(CaseInsensitiveHashMap.of("rowId", rowId, "description", "touched")));
 
                 Map<String, Object> stored = new TableSelector(table, new SimpleFilter(FieldKey.fromParts("RowId"), rowId), null).getMap();
                 assertEquals("A field aliased Container kept its own value", "keepAlias", stored.get("AliasStealer"));
