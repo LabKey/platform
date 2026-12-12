@@ -141,8 +141,7 @@ public class SearchUtils
             }
             else
             {
-                HtmlStringBuilder html = HtmlStringBuilder.of();
-                html.append("Can't parse '");
+                HtmlStringBuilder html = HtmlStringBuilder.of("Can't parse '");
 
                 for (int i = 0; i < queryString.length(); i++)
                 {
