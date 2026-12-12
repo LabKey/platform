@@ -24,12 +24,17 @@ import org.labkey.api.admin.notification.Notification;
 import org.labkey.api.admin.notification.NotificationService;
 import org.labkey.api.attachments.AttachmentFile;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
-import org.labkey.api.collections.NamedObjectList;
+import org.labkey.api.collections.NamedObject;
 import org.labkey.api.data.ColumnInfo;
+import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.DataRegion;
+import org.labkey.api.data.ForeignKey;
+import org.labkey.api.data.MultiValuedForeignKey;
 import org.labkey.api.data.RenderContext;
+import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.data.TableSelector;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.issues.Issue;
 import org.labkey.api.issues.IssuesListDefService;
@@ -48,10 +53,13 @@ import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.HtmlString;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.MailHelper;
 import org.labkey.api.util.PageFlowUtil;
+import org.labkey.api.util.TestContext;
 import org.labkey.api.util.emailTemplate.EmailTemplateService;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.ViewBackgroundInfo;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.wiki.WikiRendererType;
 import org.labkey.api.wiki.WikiRenderingService;
@@ -63,12 +71,16 @@ import org.labkey.issue.model.IssueListDef;
 import org.labkey.issue.model.IssueManager;
 import org.labkey.issue.model.IssueObject;
 
+import org.junit.Assert;
+import org.junit.BeforeClass;
+import org.junit.Test;
 import jakarta.mail.Address;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.AddressException;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -140,7 +152,7 @@ public class ChangeSummary
         return _summary;
     }
 
-    static public ChangeSummary createChangeSummary(ViewContext context, IssueListDef issueListDef, IssueObject issue, IssueObject previous, @Nullable IssueObject duplicateOf,
+    static public ChangeSummary createChangeSummary(IssueListDef issueListDef, IssueObject issue, IssueObject previous, @Nullable IssueObject duplicateOf,
                                                     Container container,
                                                     User user,
                                                     Issue.action action,
@@ -202,9 +214,6 @@ public class ChangeSummary
             TableInfo table = schema.getTable(issueListDef.getName());
             if (table != null)
             {
-                RenderContext ctx = new RenderContext(context);
-                ctx.setMode(DataRegion.MODE_DETAILS);
-
                 for (Map.Entry<String, Object> entry : issue.getProperties().entrySet())
                 {
                     if (!_standardFields.contains(entry.getKey()))
@@ -217,17 +226,14 @@ public class ChangeSummary
                         if (col != null && col.getFk() != null)
                         {
                             // if the column is a lookup, render the display column name versus the key : issue 27525
-                            NamedObjectList nol = col.getFk().getSelectList(ctx);
-                            if (nol != null)
-                            {
-                                Object ov = nol.get(String.valueOf(oldValue));
-                                Object nv = nol.get(String.valueOf(newValue));
+                            Map<String, String> displayValues = getLookupDisplayValues(col.getFk(), oldValue, newValue);
+                            String ov = displayValues.get(String.valueOf(oldValue));
+                            String nv = displayValues.get(String.valueOf(newValue));
 
-                                oldValue = ov != null ? ov : oldValue;
-                                newValue = nv != null ? nv : newValue;
+                            oldValue = ov != null ? ov : oldValue;
+                            newValue = nv != null ? nv : newValue;
 
-                                issueProperties.put(entry.getKey(), newValue);
-                            }
+                            issueProperties.put(entry.getKey(), newValue);
                         }
 
                         _appendCustomColumnChange(sbHTMLChanges, sbTextChanges, entry.getKey(), oldValue, newValue, ccc, newIssue, container);
@@ -249,6 +255,47 @@ public class ChangeSummary
 
         return new ChangeSummary(issueListDef, issue, previous, issue.addComment(user, HtmlString.unsafe(formattedComment.toString())),
                 sbTextChanges.toString(), summary, action, issueProperties);
+    }
+
+    /** Reads only the given keys: the lookup's full select list can be thousands of rows, sorted, on every save */
+    static Map<String, String> getLookupDisplayValues(ForeignKey fk, Object... values)
+    {
+        TableInfo lookupTable = fk.getLookupTableInfo();
+        if (lookupTable == null)
+            return Map.of();
+
+        // A multi-valued FK reports the junction table's key and display names, not the target's
+        boolean multiValued = fk instanceof MultiValuedForeignKey;
+        String keyName = multiValued ? null : fk.getLookupColumnName();
+        List<ColumnInfo> pkColumns = lookupTable.getPkColumns();
+        ColumnInfo keyColumn = keyName != null ? lookupTable.getColumn(keyName) : pkColumns.size() == 1 ? pkColumns.getFirst() : null;
+        String displayName = multiValued ? null : fk.getLookupDisplayName();
+        ColumnInfo titleColumn = lookupTable.getColumn(displayName != null ? displayName : lookupTable.getTitleColumn());
+        if (keyColumn == null || titleColumn == null)
+            return Map.of();
+
+        Set<Object> keys = new HashSet<>();
+        for (Object value : values)
+        {
+            if (value == null || value instanceof Collection)
+                continue;
+            try
+            {
+                keys.add(keyColumn.getJdbcType().convert(value));
+            }
+            catch (ConversionException ignored)
+            {
+            }
+        }
+        if (keys.isEmpty())
+            return Map.of();
+
+        Map<String, String> displayValues = new HashMap<>();
+        List<ColumnInfo> columns = keyColumn.equals(titleColumn) ? List.of(keyColumn) : List.of(keyColumn, titleColumn);
+        int titleIndex = columns.size();
+        new TableSelector(lookupTable, columns, new SimpleFilter(keyColumn.getFieldKey(), keys, CompareType.IN), null)
+                .forEach(rs -> displayValues.put(rs.getString(1), rs.getString(titleIndex)));
+        return displayValues;
     }
 
     private static void _appendCustomColumnChange(StringBuilder sbHtml, StringBuilder sbText, String internalFieldName, Object from, Object to, CustomColumnConfiguration ccc, boolean newIssue, Container container)
@@ -502,5 +549,43 @@ public class ChangeSummary
     {
         if (user != null && user.isActive())
             users.add(user);
+    }
+
+    public static class TestCase extends Assert
+    {
+        @BeforeClass
+        public static void setUp()
+        {
+            IssueManager.TestCase.setUp();
+        }
+
+        @Test
+        public void testLookupDisplayValuesMatchSelectList()
+        {
+            User user = TestContext.get().getUser();
+            Container c = JunitUtil.getTestContainer();
+            TableInfo table = QueryService.get().getUserSchema(user, c, IssuesSchema.SCHEMA_NAME).getTable(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
+            assertNotNull(table);
+            RenderContext ctx = new RenderContext(new ViewContext(new ViewBackgroundInfo(c, user, null)));
+            ctx.setMode(DataRegion.MODE_DETAILS);
+
+            int checked = 0;
+            for (ColumnInfo col : table.getColumns())
+            {
+                ForeignKey fk = col.getFk();
+                if (fk == null || _standardFields.contains(col.getName()))
+                    continue;
+                for (NamedObject option : fk.getSelectList(ctx).stream().limit(20).toList())
+                {
+                    Map<String, String> displayValues = getLookupDisplayValues(fk, option.getName(), null);
+                    assertEquals(col.getName() + " " + option.getName(), Objects.toString(option.getObject(), null), displayValues.get(option.getName()));
+                    checked++;
+                }
+            }
+            assertTrue("Expected lookup options to compare", checked > 0);
+            ColumnInfo createdBy = table.getColumn("CreatedBy");
+            assertNotNull(createdBy);
+            assertEquals("Unconvertible keys should be skipped", Map.of(), getLookupDisplayValues(createdBy.getFk(), "not a key", null));
+        }
     }
 }
