@@ -2175,7 +2175,7 @@ public class PageFlowUtil
         // Note: If you update this set of flags please update enum on client in @labkey/api
         JSONObject experimental = new JSONObject();
         experimental.put("containerRelativeURL", true);
-        experimental.put(AppProps.OPTIONAL_NO_GUESTS, OptionalFeatureService.get().isFeatureEnabled(AppProps.OPTIONAL_NO_GUESTS));
+        experimental.put("disableGuestAccount", !AuthenticationManager.isGuestAccessAllowed());
         experimental.put(RequestCancellation.CLIENT_FLAG_CANCEL_ABANDONED_REQUESTS, RequestCancellation.isCancelAbandonedRequestsEnabled());
         json.put("experimental", experimental);
 

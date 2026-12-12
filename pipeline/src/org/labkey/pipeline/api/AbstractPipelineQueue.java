@@ -51,7 +51,6 @@ public abstract class AbstractPipelineQueue implements PipelineQueue
             throw new PipelineValidationException("The account for user " + user + " is not active");
         }
         // Treat the guest user like a system account.
-        // Important for some unit tests, like PipelineQueueImpl.TestCase.testPipeline()
         if (!user.isGuest() && !job.getContainer().hasPermission(user, ReadPermission.class))
         {
             throw new PipelineValidationException("User " + user + " does not have access to " + job.getContainer());

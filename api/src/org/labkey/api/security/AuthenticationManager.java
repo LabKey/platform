@@ -260,6 +260,11 @@ public class AuthenticationManager
             .anyMatch(domain->Strings.CI.endsWith(emailAddress, "@" + domain));
     }
 
+    public static boolean isGuestAccessAllowed()
+    {
+        return getAuthSetting(ALLOW_GUEST_ACCESS_KEY, false);
+    }
+
     public static boolean isRegistrationEnabled()
     {
         return getAuthSetting(SELF_REGISTRATION_KEY, false);
@@ -782,6 +787,7 @@ public class AuthenticationManager
     // Used by start-up properties and upgrade code
     public static final String AUTHENTICATION_CATEGORY = "Authentication";
 
+    public static final String ALLOW_GUEST_ACCESS_KEY = "AllowGuestAccess";
     public static final String SELF_REGISTRATION_KEY = "SelfRegistration";
     public static final String AUTO_CREATE_ACCOUNTS_KEY = "AutoCreateAccounts";
     public static final String DEFAULT_DOMAIN = "DefaultDomain";
@@ -795,6 +801,7 @@ public class AuthenticationManager
 
     public enum AuthenticationSettings implements StartupProperty
     {
+        AllowGuestAccess("Allow guest access"),
         SelfRegistration("Allow self sign up"),
         SelfServiceEmailChanges("Allow users to edit their own email addresses"),
         AutoCreateAccounts("Auto-create authenticated users"),
@@ -1904,6 +1911,7 @@ public class AuthenticationManager
             metrics.put("authenticationConfigurations", supplier, "Enabled authentication configurations by provider (Database, LDAP, SAML, CAS, etc.)");
 
             Supplier<Map<String, Object>> settings = () -> Map.of(
+                "allowGuestAccess", isGuestAccessAllowed(),
                 "selfRegistration", isRegistrationEnabled(),
                 "autoCreateAccounts", isAutoCreateAccountsEnabled(),
                 "selfServiceEmailChanges", isSelfServiceEmailChangesEnabled(),

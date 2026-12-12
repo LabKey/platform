@@ -36,6 +36,7 @@ export interface AuthConfigProvider {
 }
 
 export interface GlobalSettingsOptions {
+    AllowGuestAccess?: boolean;
     AutoCreateAccounts?: boolean;
     DefaultDomain?: string;
     LoginAttemptEnabled?: boolean;
