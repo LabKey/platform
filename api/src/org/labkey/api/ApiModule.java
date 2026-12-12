@@ -25,6 +25,7 @@ import org.json.JSONObject;
 import org.labkey.api.action.ApiQueryResponse;
 import org.labkey.api.action.ApiResponseWriter;
 import org.labkey.api.action.ApiXmlWriter;
+import org.labkey.api.action.BaseViewAction;
 import org.labkey.api.action.ConcurrencyLimiter;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.SubfolderWriter;
@@ -443,6 +444,7 @@ public class ApiModule extends CodeOnlyModule
             AuthenticationManager.ParsePositiveTest.class,
             AuthenticationManager.ReauthTokenTest.class,
             BaseServerProperties.TestCase.class,
+            BaseViewAction.TestCase.class,
             BatchSize.TestCase.class,
             BooleanFormat.TestCase.class,
             BoundMap.TestCase.class,
