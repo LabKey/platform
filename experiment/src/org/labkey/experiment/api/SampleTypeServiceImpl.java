@@ -463,7 +463,13 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(getTinfoMaterialSource())
                 .unsafeAppend(" SET autolinkTargetContainer = NULL WHERE autolinkTargetContainer = ?")
                 .add(studyContainer.getId());
-        new SqlExecutor(ExperimentService.get().getSchema()).execute(sql);
+        DbScope scope = getExpSchema().getScope();
+        new SqlExecutor(scope).execute(sql);
+        // Sample types in any container may target the study
+        if (scope.isTransactionActive())
+            scope.getCurrentTransaction().addCommitTask(new ClearMaterialSourceCacheTask(null), DbScope.CommitTaskOption.IMMEDIATE, POSTCOMMIT, POSTROLLBACK);
+        else
+            clearMaterialSourceCache(null);
     }
 
     public ExpSampleTypeImpl getSampleTypeByObjectId(Long objectId)

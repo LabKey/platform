@@ -26,17 +26,16 @@ import org.labkey.api.admin.notification.NotificationService;
 import org.labkey.api.attachments.AttachmentFile;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.NamedObject;
+import org.labkey.api.collections.NamedObjectList;
+import org.labkey.api.data.AbstractTableInfo;
 import org.labkey.api.data.ColumnInfo;
-import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DataRegion;
 import org.labkey.api.data.ForeignKey;
 import org.labkey.api.data.MultiValuedForeignKey;
 import org.labkey.api.data.RenderContext;
-import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.TableInfo;
-import org.labkey.api.data.TableSelector;
 import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
@@ -91,6 +90,7 @@ import jakarta.mail.MessagingException;
 import jakarta.mail.internet.AddressException;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
@@ -274,44 +274,24 @@ public class ChangeSummary
     {
         TableInfo containerTable = fk instanceof PdLookupForeignKey pdFk ? pdFk.getContainerLookupTable() : null;
         TableInfo lookupTable = containerTable != null ? containerTable : fk.getLookupTableInfo();
-        if (lookupTable == null)
+        if (!(lookupTable instanceof AbstractTableInfo table))
+            return Map.of();
+
+        List<Object> keys = Arrays.stream(values).filter(value -> value != null && !(value instanceof Collection)).toList();
+        if (keys.isEmpty())
             return Map.of();
 
         // A multi-valued FK reports the junction table's key and display names, not the target's
         boolean multiValued = fk instanceof MultiValuedForeignKey;
-        String keyName = multiValued ? null : fk.getLookupColumnName();
-        List<ColumnInfo> pkColumns = lookupTable.getPkColumns();
-        ColumnInfo keyColumn = keyName != null ? lookupTable.getColumn(keyName) : pkColumns.size() == 1 ? pkColumns.getFirst() : null;
-        String displayName = multiValued ? null : fk.getLookupDisplayName();
-        ColumnInfo titleColumn = lookupTable.getColumn(displayName != null ? displayName : lookupTable.getTitleColumn());
-        if (keyColumn == null || titleColumn == null)
-            return Map.of();
-
-        Set<Object> keys = new HashSet<>();
-        for (Object value : values)
-        {
-            if (value == null || value instanceof Collection)
-                continue;
-            try
-            {
-                keys.add(keyColumn.getJdbcType().convert(value));
-            }
-            catch (ConversionException ignored)
-            {
-            }
-        }
-        if (keys.isEmpty())
-            return Map.of();
+        NamedObjectList selectList = table.getSelectList(multiValued ? null : fk.getLookupColumnName(), multiValued ? null : fk.getLookupDisplayName(), keys);
 
         Map<String, String> displayValues = new HashMap<>();
-        List<ColumnInfo> columns = keyColumn.equals(titleColumn) ? List.of(keyColumn) : List.of(keyColumn, titleColumn);
-        int titleIndex = columns.size();
-        new TableSelector(lookupTable, columns, new SimpleFilter(keyColumn.getFieldKey(), keys, CompareType.IN), null)
-                .forEach(rs -> {
-                    String key = rs.getString(1);
-                    Container folder = containerTable != null ? ContainerManager.getForId(key) : null;
-                    displayValues.put(key, folder != null ? folder.getPath() : rs.getString(titleIndex));
-                });
+        for (NamedObject entry : selectList)
+        {
+            String key = entry.getName();
+            Container folder = containerTable != null ? ContainerManager.getForId(key) : null;
+            displayValues.put(key, folder != null ? folder.getPath() : Objects.toString(entry.getObject(), null));
+        }
         return displayValues;
     }
 
@@ -580,12 +560,7 @@ public class ChangeSummary
             deleteLookupList();
 
             User user = TestContext.get().getUser();
-            IssueListDef def = new IssueListDef();
-            def.setName(LOOKUP_LIST_NAME);
-            def.setLabel(LOOKUP_LIST_NAME);
-            def.setKind(IssueDefDomainKind.NAME);
-            def.beforeInsert(user, JunitUtil.getTestContainer().getId());
-            def = def.save(user);
+            IssueListDef def = IssueManager.createIssueListDef(JunitUtil.getTestContainer(), user, IssueDefDomainKind.NAME, LOOKUP_LIST_NAME);
 
             Domain domain = def.getDomain(user, true);
             assertNotNull(domain);
