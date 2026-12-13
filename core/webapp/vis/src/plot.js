@@ -525,7 +525,7 @@ boxPlot.render();
                 min = min / 2;
             }
             else {
-                max = max + 1;
+                max = +max + 1;
                 min = min - 1;
             }
         }
@@ -543,7 +543,8 @@ boxPlot.render();
                 var range = (max - min) * PADDING;
                 // Don't push a non-negative min below zero (zero-anchored data reads better flush)
                 if (!minFromUser) min = (min >= 0) ? Math.max(0, min - range) : min - range;
-                if (!maxFromUser) max = max + range;
+                // Unary + so a Date bound adds numerically instead of string-concatenating
+                if (!maxFromUser) max = +max + range;
             }
         }
 
