@@ -518,15 +518,18 @@ boxPlot.render();
             max = d3.max(data, maxAcc);
         }
 
-        if (min == max ) {
+        // Unary + so equal Dates match; == compares Date objects by reference
+        if (+min === +max) {
             // use *2 and /2 so that we won't end up with <= 0 value for log scale
             if (userScale && userScale.trans && userScale.trans === 'log') {
                 max = max * 2;
                 min = min / 2;
             }
             else {
-                max = +max + 1;
-                min = min - 1;
+                // Date bounds widen by a day; ±1 would be ±1 ms, repeating one date on every tick
+                var singlePad = max instanceof Date ? 86400000 : 1;
+                max = +max + singlePad;
+                min = min - singlePad;
             }
         }
         else if (isAxisAes(aesName) && LABKEY.vis.isValid(min) && LABKEY.vis.isValid(max)
@@ -541,8 +544,8 @@ boxPlot.render();
             }
             else {
                 var range = (max - min) * PADDING;
-                // Don't push a non-negative min below zero (zero-anchored data reads better flush)
-                if (!minFromUser) min = (min >= 0) ? Math.max(0, min - range) : min - range;
+                // Don't push a non-negative min below zero (zero-anchored data reads better flush); a Date's zero is 1970, so skip Dates
+                if (!minFromUser) min = (min >= 0 && !(min instanceof Date)) ? Math.max(0, min - range) : min - range;
                 // Unary + so a Date bound adds numerically instead of string-concatenating
                 if (!maxFromUser) max = +max + range;
             }
