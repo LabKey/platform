@@ -12300,9 +12300,8 @@ public class AdminController extends SpringActionController
             if (limiter.getDelay() > MAX_LOG_DELAY_MS)
                 return null;
             String s = text.get();
-            if (s.length() > MAX_REPORT_CHARS)
+            if (s.length() > MAX_REPORT_CHARS || !limiter.tryAddIfDelayAtMost(s.length(), MAX_LOG_DELAY_MS))
                 return null;
-            limiter.tryAdd(s.length());
             return s;
         }
 
