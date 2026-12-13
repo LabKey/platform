@@ -417,6 +417,7 @@ import java.util.StringTokenizer;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -12288,12 +12289,37 @@ public class AdminController extends SpringActionController
         private static final long MAX_LOG_DELAY_MS = TimeUnit.SECONDS.toMillis(30);
         private static final int MAX_REPORT_CHARS = 64 * 1024;
 
-        static boolean tryReserveLogBudget(RateLimiter limiter, int chars)
+        private static final long DROPPED_SUMMARY_INTERVAL_MS = TimeUnit.MINUTES.toMillis(1);
+        private static final AtomicInteger droppedReports = new AtomicInteger();
+        private static final AtomicLong lastDroppedSummary = new AtomicLong();
+
+        /** Returns the text to log, or null if it's over the size cap or the budget is spent */
+        static @Nullable String reserveLogBudget(RateLimiter limiter, Supplier<String> text)
         {
+            // Check the budget before formatting: pretty-printing deeply nested input expands it many times over
             if (limiter.getDelay() > MAX_LOG_DELAY_MS)
-                return false;
-            limiter.tryAdd(chars);
-            return true;
+                return null;
+            String s = text.get();
+            if (s.length() > MAX_REPORT_CHARS)
+                return null;
+            limiter.tryAdd(s.length());
+            return s;
+        }
+
+        private static void recordDroppedReport()
+        {
+            droppedReports.incrementAndGet();
+            long now = System.currentTimeMillis();
+            long last = lastDroppedSummary.get();
+            if (now - last >= DROPPED_SUMMARY_INTERVAL_MS && lastDroppedSummary.compareAndSet(last, now))
+                logDroppedSummary();
+        }
+
+        private static void logDroppedSummary()
+        {
+            int dropped = droppedReports.getAndSet(0);
+            if (dropped > 0)
+                _log.warn("Dropped {} ContentSecurityPolicy report(s) that exceeded the size cap or logging rate limit", dropped);
         }
 
         @Override
@@ -12367,7 +12393,8 @@ public class AdminController extends SpringActionController
                         // Used to make sure that tests of CSP logging are deterministic and convenient
                         boolean bypassCspDedupe = "true".equals(documentUrlHelper.getParameter("bypassCspDedupe"));
                         String path = documentUrlHelper.deleteParameters().getURIString();
-                        if (null == reports.put(path, Boolean.TRUE) || _log.isDebugEnabled() || bypassCspDedupe)
+                        boolean firstSeen = null == reports.put(path, Boolean.TRUE);
+                        if (firstSeen || _log.isDebugEnabled() || bypassCspDedupe)
                         {
                             // Don't modify forwarded reports; they already have user, ip, user_agent, etc. from the forwarding server.
                             boolean forwarded = jsonObj.optBoolean("forwarded", false);
@@ -12391,10 +12418,17 @@ public class AdminController extends SpringActionController
                                     jsonObj.put("user_agent", userAgent);
                             }
 
-                            var jsonStr = jsonObj.toString(2);
-                            if (!tryReserveLogBudget(LOG_LIMITER, jsonStr.length()))
+                            String jsonStr = reserveLogBudget(LOG_LIMITER, () -> jsonObj.toString(2));
+                            if (null == jsonStr)
+                            {
+                                // Let the next report from this page through once the budget recovers
+                                if (firstSeen)
+                                    reports.remove(path);
+                                recordDroppedReport();
                                 return false;
+                            }
 
+                            logDroppedSummary();
                             _log.warn("ContentSecurityPolicy warning on page: {}\n{}", documentUrl, jsonStr);
 
                             boolean shouldForward = !forwarded && OptionalFeatureService.get().isFeatureEnabled(ContentSecurityPolicyFilter.FEATURE_FLAG_FORWARD_CSP_REPORTS);
@@ -12683,13 +12717,23 @@ public class AdminController extends SpringActionController
         {
             RateLimiter limiter = new RateLimiter("CSP report test", BaseContentSecurityPolicyReportAction.LOG_RATE);
             int chars = 2_000;
+            String report = "a".repeat(chars);
             int allowed = 0;
             for (int i = 0; i < 1_000; i++)
-                if (BaseContentSecurityPolicyReportAction.tryReserveLogBudget(limiter, chars))
+                if (null != BaseContentSecurityPolicyReportAction.reserveLogBudget(limiter, () -> report))
                     allowed++;
 
             long expected = (long) (BaseContentSecurityPolicyReportAction.MAX_LOG_DELAY_MS * BaseContentSecurityPolicyReportAction.LOG_RATE.getRate() / chars) + 1;
             assertTrue("Allowed " + allowed + ", expected about " + expected, Math.abs(allowed - expected) <= 2);
+        }
+
+        @Test
+        public void testOversizedFormattedReportDropped()
+        {
+            RateLimiter limiter = new RateLimiter("CSP report test", BaseContentSecurityPolicyReportAction.LOG_RATE);
+            String oversized = "a".repeat(BaseContentSecurityPolicyReportAction.MAX_REPORT_CHARS + 1);
+            assertNull(BaseContentSecurityPolicyReportAction.reserveLogBudget(limiter, () -> oversized));
+            assertEquals("Dropped report consumed budget", 0, limiter.getCount());
         }
     }
 
