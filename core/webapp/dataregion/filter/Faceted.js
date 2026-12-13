@@ -40,7 +40,7 @@ Ext4.define('LABKEY.dataregion.filter.Faceted', {
     getOriginalFilters : function() {
         var clonedFilters = [];
 
-        Ext.each(this.filters, function(filter) {
+        Ext4.each(this.filters, function(filter) {
             clonedFilters.push(LABKEY.Filter.create(filter.getColumnName(), filter.getValue(), filter.getFilterType()));
         });
 
@@ -129,7 +129,7 @@ Ext4.define('LABKEY.dataregion.filter.Faceted', {
                 gridConfig['features'] = [{
                     ftype: 'grouping',
                     collapsible: false,
-                    groupHeaderTpl: new Ext.XTemplate(
+                    groupHeaderTpl: new Ext4.XTemplate(
                         '{name:this.renderHeader}', // 'name' is actually the value of the groupField
                         {
                             renderHeader: function(v) {
