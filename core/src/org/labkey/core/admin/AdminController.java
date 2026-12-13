@@ -50,6 +50,7 @@ import org.jfree.data.category.DefaultCategoryDataset;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 import org.labkey.api.Constants;
 import org.labkey.api.action.ApiResponse;
@@ -12707,6 +12708,7 @@ public class AdminController extends SpringActionController
         @Test
         public void testMalformedDocumentUri() throws Exception
         {
+            Assume.assumeTrue("CSP logger must be warn-enabled to reach report parsing", BaseContentSecurityPolicyReportAction._log.isWarnEnabled());
             String body = new JSONObject().put("csp-report", new JSONObject().put("document-uri", "http://[")).toString();
             assertEquals(HttpServletResponse.SC_OK, postReport(ContentSecurityPolicyReportAction.class, body).getStatus());
         }
