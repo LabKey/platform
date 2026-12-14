@@ -212,7 +212,7 @@ public class ContentSecurityPolicyFilter implements Filter
 
             if (csp != null)
             {
-                if ("https".equals(req.getScheme()) && resp.getHeader(REPORTING_ENDPOINTS_HEADER) == null)
+                if (resp.getHeader(REPORTING_ENDPOINTS_HEADER) == null)
                 {
                     resp.addHeader(REPORTING_ENDPOINTS_HEADER, _reportingEndpointsHeaderValue);
                 }
@@ -229,15 +229,7 @@ public class ContentSecurityPolicyFilter implements Filter
 
         if (getType() != ContentSecurityPolicyType.Enforce || !OptionalFeatureService.get().isFeatureEnabled(FEATURE_FLAG_DISABLE_ENFORCE_CSP))
         {
-            Map<String, String> map = Map.of(NONCE_SUBST, getScriptNonceHeader(req));
-            String csp = expression.eval(map);
-
-            if ("https".equals(req.getScheme()))
-            {
-                csp = csp + " report-to csp-report ;";
-            }
-
-            return csp;
+            return expression.eval(Map.of(NONCE_SUBST, getScriptNonceHeader(req)));
         }
 
         return null;
@@ -483,7 +475,7 @@ public class ContentSecurityPolicyFilter implements Filter
                             multiple lines
                             for testing purposes
                             */
-                        report-uri /* Whoa! */ /admin-contentsecuritypolicyreport.api?${CSP.REPORT.PARAMS} https://*;
+                        report-to /* Whoa! */ csp-report https://*;
                     """;
 
             // Multi-line for readability, but notice that newlines are replaced when constructing the expected string
@@ -497,7 +489,7 @@ public class ContentSecurityPolicyFilter implements Filter
                     script-src 'unsafe-eval' 'strict-dynamic' 'nonce-${REQUEST.SCRIPT.NONCE}' ;
                     base-uri 'self' ;
                     frame-ancestors 'self' ;
-                    report-uri /admin-contentsecuritypolicyreport.api?${CSP.REPORT.PARAMS} https://*;""".replace('\n', ' ');
+                    report-to csp-report https://*;""".replace('\n', ' ');
 
             Assert.assertEquals(expected, filterPolicy(fakePolicyForTesting));
         }
@@ -525,9 +517,6 @@ public class ContentSecurityPolicyFilter implements Filter
                     verifySubstitutionMapSize(0);
                     // All "allowed sources" substitutions should be replaced with empty string or 'none' (object-src)
                     verifySubstitutionInPolicyExpressions(".SOURCES}", 0);
-                    // Should have been substitution in init()
-                    verifySubstitutionInPolicyExpressions("${CSP.REPORT.PARAMS}", 0);
-                    verifySubstitutionInPolicyExpressions("${", 0);
 
                     // Now unregister and register sources for each Directive, testing expectations along the way
                     unregisterAllowedSources("foo", Directive.Connection);
