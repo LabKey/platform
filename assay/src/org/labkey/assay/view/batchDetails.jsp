@@ -44,8 +44,4 @@ LABKEY.page.batch.batchProtocolId = <%= protocol.getRowId() %>;
 LABKEY.page.batch.loaded = true;
 </script>
 <p>
-<%
-    if (me.getView("nested") == null)
-        throw new IllegalStateException("expected nested view");
-    me.include(me.getView("nested"), out);
-%>
+<% ModuleAssayProvider.includeNestedView(me, out); %>
