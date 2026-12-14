@@ -1650,8 +1650,21 @@ public class DomainUtil
 
         Set<String> systemFieldNames = null != domainKind ? getNamesAndLabels(domainKind.getSystemImportAliases()) : Set.of();
 
-        return validateProperties(updates, reservedNames, reservedPrefixes, systemFieldNames, allowMultiChoice, supportsNamingPattern,
-                getOriginalFieldPropertyIdNameMap(orig), null);
+        Map<Integer, String> propertyIdNameMap = getOriginalFieldPropertyIdNameMap(orig);
+        ValidationException ve = validateProperties(updates, reservedNames, reservedPrefixes, systemFieldNames, allowMultiChoice, supportsNamingPattern,
+                propertyIdNameMap, null);
+        if (ve.hasErrors() || domainKind == null)
+            return ve;
+
+        Integer maxFieldCount = domainKind.getMaxFieldCount(domain);
+        if (maxFieldCount == null)
+            return ve;
+        List<? extends GWTPropertyDescriptor> fields = updates.getFields();
+        // a field whose property id isn't in the original domain is new, including one posted with an id on create
+        boolean addsFields = fields.stream().anyMatch(field -> propertyIdNameMap == null || !propertyIdNameMap.containsKey(field.getPropertyId()));
+        if (addsFields && fields.size() > maxFieldCount)
+            return domainKind.getMaxFieldCountError(domain, updates, maxFieldCount, fields.size());
+        return ve;
     }
 
     /**

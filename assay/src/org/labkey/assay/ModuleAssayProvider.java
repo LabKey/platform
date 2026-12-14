@@ -76,6 +76,7 @@ import org.springframework.validation.BindException;
 import org.springframework.web.servlet.ModelAndView;
 
 import java.io.IOException;
+import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -104,6 +105,16 @@ public class ModuleAssayProvider extends TsvAssayProvider
         {
             super(message, cause);
         }
+    }
+
+    private static final String NESTED_VIEW_NAME = "nested";
+
+    public static void includeNestedView(HttpView<?> wrapper, Writer out) throws Exception
+    {
+        ModelAndView nested = wrapper.getView(NESTED_VIEW_NAME);
+        if (nested == null)
+            throw new IllegalStateException("expected nested view");
+        wrapper.include(nested, out);
     }
 
     private static final String UPLOAD_VIEW_FILENAME = "upload.html";
@@ -499,7 +510,7 @@ public class ModuleAssayProvider extends TsvAssayProvider
         bean.expProtocol = protocol;
 
         JspView<AssayPageBean> view = new JspView<>("/org/labkey/assay/view/moduleAssayListView.jsp", bean);
-        view.setView("nested", nestedView);
+        view.setView(NESTED_VIEW_NAME, nestedView);
         return view;
     }
 
@@ -515,7 +526,7 @@ public class ModuleAssayProvider extends TsvAssayProvider
         bean.expProtocol = protocol;
 
         JspView<BatchDetailsBean> view = new JspView<>("/org/labkey/assay/view/begin.jsp", bean);
-        view.setView("nested", beginView);
+        view.setView(NESTED_VIEW_NAME, beginView);
         return view;
     }
 
@@ -543,7 +554,7 @@ public class ModuleAssayProvider extends TsvAssayProvider
         bean.expExperiment = batch;
 
         JspView<BatchDetailsBean> view = new JspView<>("/org/labkey/assay/view/batchDetails.jsp", bean);
-        view.setView("nested", batchDetailsView);
+        view.setView(NESTED_VIEW_NAME, batchDetailsView);
         return view;
     }
 
@@ -571,7 +582,7 @@ public class ModuleAssayProvider extends TsvAssayProvider
         bean.expRun = run;
 
         JspView<RunDetailsBean> view = new JspView<>("/org/labkey/assay/view/runDetails.jsp", bean);
-        view.setView("nested", runDetailsView);
+        view.setView(NESTED_VIEW_NAME, runDetailsView);
         return view;
     }
 
@@ -619,7 +630,7 @@ public class ModuleAssayProvider extends TsvAssayProvider
         }
 
         JspView<ResultDetailsBean> view = new JspView<>("/org/labkey/assay/view/resultDetails.jsp", bean);
-        view.setView("nested", resultDetailsView);
+        view.setView(NESTED_VIEW_NAME, resultDetailsView);
         return view;
     }
 
@@ -652,7 +663,7 @@ public class ModuleAssayProvider extends TsvAssayProvider
         }
 
         JspView<AssayRunUploadForm> view = new JspView<>("/org/labkey/assay/view/moduleAssayUpload.jsp", form);
-        view.setView("nested", uploadView);
+        view.setView(NESTED_VIEW_NAME, uploadView);
         return view;
     }
 

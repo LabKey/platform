@@ -26,7 +26,6 @@
     @Override
     public void addClientDependencies(ClientDependencies dependencies)
     {
-        dependencies.add("clientapi/ext3"); // nested query webpart
         dependencies.add("clientapi/ext4");
         dependencies.add("study/ParticipantGroup.js");
     }
