@@ -192,6 +192,7 @@ import org.labkey.api.study.security.permissions.ManageStudyPermission;
 import org.labkey.api.studydesign.StudyDesignManager;
 import org.labkey.api.util.ContainerContext;
 import org.labkey.api.util.CsrfInput;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.DemoMode;
 import org.labkey.api.util.FileStream;
@@ -308,6 +309,17 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static org.labkey.api.util.DOM.Attribute.id;
+import static org.labkey.api.util.DOM.Attribute.name;
+import static org.labkey.api.util.DOM.Attribute.selected;
+import static org.labkey.api.util.DOM.Attribute.value;
+import static org.labkey.api.util.DOM.BR;
+import static org.labkey.api.util.DOM.OPTION;
+import static org.labkey.api.util.DOM.SELECT;
+import static org.labkey.api.util.DOM.TABLE;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TR;
+import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.IntegerUtils.asInteger;
 import static org.labkey.study.model.QCStateSet.PUBLIC_STATES_LABEL;
 import static org.labkey.study.model.QCStateSet.getQCStateFilteredURL;
@@ -2275,32 +2287,15 @@ public class StudyController extends BaseStudyController
             redirectToSharedVisitStudy(study, getViewContext().getActionURL());
 
             Collection<VisitImpl> visits = getUnusedVisits();
-            HtmlStringBuilder sb = HtmlStringBuilder.of();
-
             if (visits.isEmpty())
-            {
-                sb.unsafeAppend("No unused visits found.<br>");
-            }
-            else
-            {
-                // Put them in a table to help with StudyTest verification
-                sb.unsafeAppend("<table id=\"visitsToDelete\">\n");
-                sb.unsafeAppend("<tr><td>Are you sure you want to delete the unused visits listed below?</td></tr>\n<tr><td>&nbsp;</td></tr>\n");
+                return new HtmlView(DOM.createHtmlFragment("No unused visits found.", BR()));
 
-                for (VisitImpl visit : visits)
-                {
-                    sb.unsafeAppend("<tr><td>")
-                        .append(visit.getLabel())
-                        .append(" (")
-                        .append(visit.getSequenceString())
-                        .append(")")
-                        .unsafeAppend("</td></tr>\n");
-                }
-
-                sb.unsafeAppend("</table>\n");
-            }
-
-            return new HtmlView(sb);
+            // Put them in a table to help with StudyTest verification
+            return new HtmlView(TABLE(at(id, "visitsToDelete"),
+                TR(TD("Are you sure you want to delete the unused visits listed below?")),
+                TR(TD(HtmlString.NBSP)),
+                visits.stream().map(visit -> TR(TD(visit.getLabel(), " (", visit.getSequenceString(), ")")))
+            ));
         }
 
         @Override
@@ -3652,27 +3647,15 @@ public class StudyController extends BaseStudyController
         {
             _study = StudyController.getStudyThrowIfNull(container);
 
-            HtmlStringBuilder panelHtml = HtmlStringBuilder.of();
-            panelHtml.unsafeAppend("  <table class=\"lk-fields-table\">");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <td colspan=\"2\">These settings allow different default QC states depending on data source.");
-            panelHtml.unsafeAppend("              If set, all imported data without an explicit QC state will have the selected state automatically assigned.</td>");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <th align=\"right\" width=\"300px\">Pipeline imported datasets:</th>");
-            panelHtml.append(getQcStateHtml(container, qcStateHandler, "defaultPipelineQCState", _study.getDefaultPipelineQCState()));
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <th align=\"right\" width=\"300px\">Data linked to this study:</th>");
-            panelHtml.append(getQcStateHtml(container, qcStateHandler, "defaultPublishDataQCState", _study.getDefaultPublishDataQCState()));
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <th align=\"right\" width=\"300px\">Directly inserted/updated dataset data:</th>");
-            panelHtml.append(getQcStateHtml(container, qcStateHandler, "defaultDirectEntryQCState", _study.getDefaultDirectEntryQCState()));
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("  </table>");
-
-            return panelHtml.getHtmlString();
+            return fieldsPanel("These settings allow different default QC states depending on data source. " +
+                    "If set, all imported data without an explicit QC state will have the selected state automatically assigned.",
+                labeledRow("Pipeline imported datasets:",
+                    getQcStateHtml(container, qcStateHandler, "defaultPipelineQCState", _study.getDefaultPipelineQCState())),
+                labeledRow("Data linked to this study:",
+                    getQcStateHtml(container, qcStateHandler, "defaultPublishDataQCState", _study.getDefaultPublishDataQCState())),
+                labeledRow("Directly inserted/updated dataset data:",
+                    getQcStateHtml(container, qcStateHandler, "defaultDirectEntryQCState", _study.getDefaultDirectEntryQCState()))
+            );
         }
 
         @Override
@@ -3684,25 +3667,13 @@ public class StudyController extends BaseStudyController
         @Override
         public HtmlString getDataVisibilityPanel(Container container, DataStateHandler<ManageQCStatesForm> qcStateHandler)
         {
-            HtmlStringBuilder panelHtml = HtmlStringBuilder.of();
-            panelHtml.unsafeAppend("  <table class=\"lk-fields-table\">");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <td colspan=\"2\">This setting determines whether users see non-public data by default.");
-            panelHtml.unsafeAppend("              Users can always explicitly choose to see data in any QC state.</td>");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <th align=\"right\" width=\"300px\">Default visibility:</th>");
-            panelHtml.unsafeAppend("          <td>");
-            panelHtml.unsafeAppend("              <select name=\"showPrivateDataByDefault\">");
-            panelHtml.unsafeAppend("                  <option value=\"false\">Public data</option>");
-            String selectedText = (_study.isShowPrivateDataByDefault()) ? " selected" : "";
-            panelHtml.unsafeAppend("                  <option value=\"true\"").append(selectedText).unsafeAppend(">All data</option>");
-            panelHtml.unsafeAppend("              </select>");
-            panelHtml.unsafeAppend("          </td>");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("  </table>");
-
-            return panelHtml.getHtmlString();
+            return fieldsPanel("This setting determines whether users see non-public data by default. " +
+                    "Users can always explicitly choose to see data in any QC state.",
+                labeledRow("Default visibility:",
+                    TD(SELECT(at(name, "showPrivateDataByDefault"),
+                        OPTION(at(value, "false"), "Public data"),
+                        OPTION(at(value, "true").at(_study.isShowPrivateDataByDefault(), selected, true), "All data"))))
+            );
         }
 
         @Override

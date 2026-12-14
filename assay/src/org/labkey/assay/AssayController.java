@@ -560,8 +560,8 @@ public class AssayController extends SpringActionController
                 }
             };
             ActionURL copyHereURL = urlProvider(AssayUrls.class).getDesignerURL(form.getContainer(), _protocol, true, null);
-            HtmlView fileTree = new HtmlView(HtmlStringBuilder.of()
-                .unsafeAppend("<table><tr><td><b>Select destination folder:</b></td></tr>")
+            HtmlView fileTree = new HtmlView(HtmlStringBuilder
+                .unsafe("<table><tr><td><b>Select destination folder:</b></td></tr>")
                 .append(tree.getHtmlString())
                 .unsafeAppend("</table>")
                 .getHtmlString()

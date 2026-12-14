@@ -71,7 +71,7 @@
 
         try
         {
-            HtmlStringBuilder sb = HtmlStringBuilder.of().unsafeAppend("<span style='color:#808080;'>");
+            HtmlStringBuilder sb = HtmlStringBuilder.unsafe("<span style='color:#808080;'>");
             for (NavTree n : list)
             {
                 sb.append(" - ");

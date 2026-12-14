@@ -7793,8 +7793,7 @@ public class ExperimentController extends SpringActionController
                 List<? extends ExpSampleType> sampleTypes = SampleTypeService.get()
                     .getSampleTypes(container, true);
 
-                HtmlStringBuilder builder = HtmlStringBuilder.of();
-                builder.unsafeAppend("<table class=\"DataRegion\"><tr><th>Sample Type</th><th>#Recomputed</th></tr>");
+                HtmlStringBuilder builder = HtmlStringBuilder.unsafe("<table class=\"DataRegion\"><tr><th>Sample Type</th><th>#Recomputed</th></tr>");
 
                 SampleTypeService service = SampleTypeService.get();
                 for (ExpSampleType sampleType : sampleTypes)
