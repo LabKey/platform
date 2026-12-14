@@ -402,6 +402,7 @@ public class QueryModule extends DefaultModule
             OlapController.ContainerScopingTestCase.class,
             ImportRowsTestCase.class,
             QueryController.SaveRowsTestCase.class,
+            QueryController.QueryEditorApiTestCase.class,
             QueryController.TestCase.class,
             QueryController.UpdateRowFormTestCase.class,
             QueryServiceImpl.TestCase.class,
