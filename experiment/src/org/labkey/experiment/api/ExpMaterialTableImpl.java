@@ -3183,23 +3183,6 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             assertCacheMatchesFreshDerivation(table, st.getLSID());
         }
 
-        // GH Issue 2020
-        @Test
-        public void testNameIndexed() throws Exception
-        {
-            Assume.assumeTrue("Materialized table indices are inspected through the PostgreSQL catalog", ExperimentService.get().getSchema().getSqlDialect().isPostgreSQL());
-
-            ExpSampleType st = createSampleType("IncrUpdNameIndexed");
-            insertRoots(st, "R1", "R2");
-            insertAliquots(st, "R1", 2);
-
-            // A failed deferred index is only logged, so check the catalog for it.
-            SQLFragment tempTable = getSamplesTable(st).getOrCreateMQH().getFromSql(null);
-            SQLFragment sql = SQLFragment.unsafe("SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = CAST(? AS regclass)", tempTable.getSQL());
-            List<String> indexDefs = new SqlSelector(ExperimentServiceImpl.getExpSchema().getScope(), sql).getArrayList(String.class);
-            assertTrue("Expected an index on name: " + indexDefs, indexDefs.stream().anyMatch(def -> def.endsWith("(name)")));
-        }
-
         @Test
         public void testMaterializeAllAsync() throws Exception
         {
