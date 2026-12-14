@@ -19,6 +19,7 @@ package org.labkey.api.security;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
+import jakarta.servlet.SessionCookieConfig;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -589,8 +590,12 @@ public class SecurityManager
                         // A URL can be planted in a victim's browser, so a URL parameter key must not set the session cookie
                         if (basicCredentials.shouldSetSessionCookie())
                         {
+                            // Match Tomcat's session cookie so this replaces any session cookie the client holds instead of shadowing it
+                            SessionCookieConfig cookieConfig = request.getServletContext().getSessionCookieConfig();
                             Cookie sessionCookie = new Cookie(JSESSIONID, session.getId());
-                            sessionCookie.setPath("/");
+                            sessionCookie.setPath(StringUtils.firstNonEmpty(cookieConfig.getPath(), request.getContextPath(), "/"));
+                            if (StringUtils.isNotEmpty(cookieConfig.getDomain()))
+                                sessionCookie.setDomain(cookieConfig.getDomain());
                             sessionCookie.setHttpOnly(true);
                             if (AppProps.getInstance().isSSLRequired() || request.isSecure())
                                 sessionCookie.setSecure(true);
