@@ -18,6 +18,7 @@ package org.labkey.api.util;
 import com.google.errorprone.annotations.CompileTimeConstant;
 import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.util.DOM.Renderable;
@@ -53,22 +54,22 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
         return new HtmlStringBuilder();
     }
 
-    public static HtmlStringBuilder of(String s)
+    public static HtmlStringBuilder of(@Nullable String s)
     {
         return new HtmlStringBuilder().append(s);
     }
 
-    public static HtmlStringBuilder of(HtmlString hs)
+    public static HtmlStringBuilder of(@Nullable HtmlString hs)
     {
         return new HtmlStringBuilder().append(hs);
     }
 
-    public static HtmlStringBuilder of(HasHtmlString hhs)
+    public static HtmlStringBuilder of(@Nullable HasHtmlString hhs)
     {
         return new HtmlStringBuilder().append(hhs);
     }
 
-    public static HtmlStringBuilder of(Renderable renderable)
+    public static HtmlStringBuilder of(@Nullable Renderable renderable)
     {
         return new HtmlStringBuilder().append(renderable);
     }
@@ -92,7 +93,7 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
         return this;
     }
 
-    public HtmlStringBuilder append(String s)
+    public HtmlStringBuilder append(@Nullable String s)
     {
         _sb.append(h(s));
         return this;
@@ -114,25 +115,28 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
         return append(Long.toString(l));
     }
 
-    public HtmlStringBuilder append(HtmlString hs)
+    public HtmlStringBuilder append(@Nullable HtmlString hs)
     {
-        _sb.append(hs.toString());
+        if (hs != null)
+            _sb.append(hs);
         return this;
     }
 
-    public HtmlStringBuilder append(HasHtmlString hhs)
+    public HtmlStringBuilder append(@Nullable HasHtmlString hhs)
     {
-        _sb.append(hhs.getHtmlString());
+        if (hhs != null)
+            _sb.append(hhs.getHtmlString());
         return this;
     }
 
-    public HtmlStringBuilder append(HtmlStringBuilder hsb)
+    public HtmlStringBuilder append(@Nullable HtmlStringBuilder hsb)
     {
-        _sb.append(hsb._sb);
+        if (hsb != null)
+            _sb.append(hsb._sb);
         return this;
     }
 
-    public HtmlStringBuilder append(Renderable renderable)
+    public HtmlStringBuilder append(@Nullable Renderable renderable)
     {
         if (renderable != null)
             renderable.appendTo(_sb);
@@ -210,11 +214,16 @@ public class HtmlStringBuilder implements HasHtmlString, SafeToRender
                 new Case("of(HasHtmlString)", of(unsafe(RAW)), RAW),
                 new Case("of(Renderable)", of(SPAN(cl("c"), RAW)), "<span class=\"c\">" + ENCODED + "</span>"),
                 new Case("of(null Renderable)", of((Renderable) null), ""),
+                new Case("of(null HtmlString)", of((HtmlString) null), ""),
+                new Case("of(null HasHtmlString)", of((HasHtmlString) null), ""),
                 new Case("append(String)", unsafe("<p>").append(RAW).unsafeAppend("</p>"), "<p>" + ENCODED + "</p>"),
                 new Case("append(null String)", of().append((String) null), ""),
                 new Case("append(char, int, long)", of().append('<').append(-1).append(2L), "&lt;-12"),
                 new Case("append(Renderable)", unsafe("<p>").append(BR()).append(HtmlString.NBSP), "<p><br />&nbsp;"),
                 new Case("append(null Renderable)", unsafe("<p>").append((Renderable) null), "<p>"),
+                new Case("append(null HtmlString)", unsafe("<p>").append((HtmlString) null), "<p>"),
+                new Case("append(null HasHtmlString)", unsafe("<p>").append((HasHtmlString) null), "<p>"),
+                new Case("append(null HtmlStringBuilder)", unsafe("<p>").append((HtmlStringBuilder) null), "<p>"),
                 new Case("append(HtmlStringBuilder)", of("&").append(unsafe("<hr>")), "&amp;<hr>"),
                 new Case("repeat", repeat(HtmlString.NBSP, 3), "&nbsp;&nbsp;&nbsp;"),
                 new Case("startTag/endTag", of().startTag("b").append(RAW).endTag("b"), "<b>" + ENCODED + "</b>"),
