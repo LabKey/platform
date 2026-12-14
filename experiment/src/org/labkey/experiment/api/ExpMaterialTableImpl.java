@@ -1700,7 +1700,8 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 .addIndex("CREATE INDEX idx_${NAME}_container ON temp.${NAME} (container)")
                 .addDeferredIndex("CREATE INDEX idx_${NAME}_root ON temp.${NAME} (rootmaterialrowid)")
                 // Deferred despite being UNIQUE. Source data guarantees uniqueness, and this is very expensive to build
-                .addDeferredIndex("CREATE UNIQUE INDEX uq_${NAME}_lsid ON temp.${NAME} (lsid)");
+                .addDeferredIndex("CREATE UNIQUE INDEX uq_${NAME}_lsid ON temp.${NAME} (lsid)")
+                .addDeferredIndex("CREATE INDEX idx_${NAME}_name ON temp.${NAME} (name)");
 
             getDomainIndexDdl().forEach(builder::addDeferredIndex);
 
@@ -3180,6 +3181,23 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
 
             // All four rows share the root's rootProp, so mirroring the domain's unique index as-is would fail the build.
             assertCacheMatchesFreshDerivation(table, st.getLSID());
+        }
+
+        // GH Issue 2020
+        @Test
+        public void testNameIndexed() throws Exception
+        {
+            Assume.assumeTrue("Materialized table indices are inspected through the PostgreSQL catalog", ExperimentService.get().getSchema().getSqlDialect().isPostgreSQL());
+
+            ExpSampleType st = createSampleType("IncrUpdNameIndexed");
+            insertRoots(st, "R1", "R2");
+            insertAliquots(st, "R1", 2);
+
+            // A failed deferred index is only logged, so check the catalog for it.
+            SQLFragment tempTable = getSamplesTable(st).getOrCreateMQH().getFromSql(null);
+            SQLFragment sql = SQLFragment.unsafe("SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = CAST(? AS regclass)", tempTable.getSQL());
+            List<String> indexDefs = new SqlSelector(ExperimentServiceImpl.getExpSchema().getScope(), sql).getArrayList(String.class);
+            assertTrue("Expected an index on name: " + indexDefs, indexDefs.stream().anyMatch(def -> def.endsWith("(name)")));
         }
 
         @Test
