@@ -309,22 +309,17 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import static org.labkey.api.util.DOM.Attribute.align;
-import static org.labkey.api.util.DOM.Attribute.colspan;
 import static org.labkey.api.util.DOM.Attribute.id;
 import static org.labkey.api.util.DOM.Attribute.name;
 import static org.labkey.api.util.DOM.Attribute.selected;
 import static org.labkey.api.util.DOM.Attribute.value;
-import static org.labkey.api.util.DOM.Attribute.width;
 import static org.labkey.api.util.DOM.BR;
 import static org.labkey.api.util.DOM.OPTION;
 import static org.labkey.api.util.DOM.SELECT;
 import static org.labkey.api.util.DOM.TABLE;
 import static org.labkey.api.util.DOM.TD;
-import static org.labkey.api.util.DOM.TH;
 import static org.labkey.api.util.DOM.TR;
 import static org.labkey.api.util.DOM.at;
-import static org.labkey.api.util.DOM.cl;
 import static org.labkey.api.util.IntegerUtils.asInteger;
 import static org.labkey.study.model.QCStateSet.PUBLIC_STATES_LABEL;
 import static org.labkey.study.model.QCStateSet.getQCStateFilteredURL;
@@ -3652,16 +3647,15 @@ public class StudyController extends BaseStudyController
         {
             _study = StudyController.getStudyThrowIfNull(container);
 
-            return DOM.createHtml(TABLE(cl("lk-fields-table"),
-                TR(TD(at(colspan, 2), "These settings allow different default QC states depending on data source. " +
-                    "If set, all imported data without an explicit QC state will have the selected state automatically assigned.")),
-                TR(TH(at(align, "right", width, "300px"), "Pipeline imported datasets:"),
+            return fieldsPanel("These settings allow different default QC states depending on data source. " +
+                    "If set, all imported data without an explicit QC state will have the selected state automatically assigned.",
+                labeledRow("Pipeline imported datasets:",
                     getQcStateHtml(container, qcStateHandler, "defaultPipelineQCState", _study.getDefaultPipelineQCState())),
-                TR(TH(at(align, "right", width, "300px"), "Data linked to this study:"),
+                labeledRow("Data linked to this study:",
                     getQcStateHtml(container, qcStateHandler, "defaultPublishDataQCState", _study.getDefaultPublishDataQCState())),
-                TR(TH(at(align, "right", width, "300px"), "Directly inserted/updated dataset data:"),
+                labeledRow("Directly inserted/updated dataset data:",
                     getQcStateHtml(container, qcStateHandler, "defaultDirectEntryQCState", _study.getDefaultDirectEntryQCState()))
-            ));
+            );
         }
 
         @Override
@@ -3673,14 +3667,13 @@ public class StudyController extends BaseStudyController
         @Override
         public HtmlString getDataVisibilityPanel(Container container, DataStateHandler<ManageQCStatesForm> qcStateHandler)
         {
-            return DOM.createHtml(TABLE(cl("lk-fields-table"),
-                TR(TD(at(colspan, 2), "This setting determines whether users see non-public data by default. " +
-                    "Users can always explicitly choose to see data in any QC state.")),
-                TR(TH(at(align, "right", width, "300px"), "Default visibility:"),
+            return fieldsPanel("This setting determines whether users see non-public data by default. " +
+                    "Users can always explicitly choose to see data in any QC state.",
+                labeledRow("Default visibility:",
                     TD(SELECT(at(name, "showPrivateDataByDefault"),
                         OPTION(at(value, "false"), "Public data"),
                         OPTION(at(value, "true").at(_study.isShowPrivateDataByDefault(), selected, true), "All data"))))
-            ));
+            );
         }
 
         @Override

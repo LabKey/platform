@@ -32,13 +32,20 @@ import org.springframework.validation.Errors;
 import java.util.HashSet;
 import java.util.Set;
 
+import static org.labkey.api.util.DOM.Attribute.align;
+import static org.labkey.api.util.DOM.Attribute.colspan;
 import static org.labkey.api.util.DOM.Attribute.name;
 import static org.labkey.api.util.DOM.Attribute.selected;
 import static org.labkey.api.util.DOM.Attribute.value;
+import static org.labkey.api.util.DOM.Attribute.width;
 import static org.labkey.api.util.DOM.OPTION;
 import static org.labkey.api.util.DOM.SELECT;
+import static org.labkey.api.util.DOM.TABLE;
 import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TH;
+import static org.labkey.api.util.DOM.TR;
 import static org.labkey.api.util.DOM.at;
+import static org.labkey.api.util.DOM.cl;
 
 @RequiresPermission(AdminPermission.class)
 public abstract class AbstractManageQCStatesAction<FORM extends AbstractManageDataStatesForm> extends FormViewAction<FORM>
@@ -191,5 +198,15 @@ public abstract class AbstractManageQCStatesAction<FORM extends AbstractManageDa
                 at(value, state.getRowId()).at(qcStateId != null && qcStateId == state.getRowId(), selected, true),
                 state.getLabel()))
         )));
+    }
+
+    protected static HtmlString fieldsPanel(String description, DOM.Renderable... rows)
+    {
+        return DOM.createHtml(TABLE(cl("lk-fields-table"), TR(TD(at(colspan, 2), description)), rows));
+    }
+
+    protected static DOM.Renderable labeledRow(String label, DOM.Renderable cell)
+    {
+        return TR(TH(at(align, "right", width, "300px"), label), cell);
     }
 }
