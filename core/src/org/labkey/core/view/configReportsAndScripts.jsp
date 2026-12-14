@@ -849,9 +849,6 @@
                                 countR++;
                             }
                         });
-
-                        // Availability can depend on the configured engines, such as the single Perl engine
-                        loadEngineKinds();
                     }
                 },
                 sorters: [{property: 'languageName', direction: "ASC"},
@@ -898,6 +895,7 @@
                 buttonAlign:'left'
             });
             grid.render();
+            loadEngineKinds();
         };
 
         // Builds the Add menu from the engine kinds the server offers
