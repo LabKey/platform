@@ -649,7 +649,7 @@ public class CoreController extends SpringActionController
             else
             {
                 CacheableWriter writer = new CacheableWriter();
-                AttachmentService.get().writeDocument(writer, parent, cssAttachment.getName(), false);
+                AttachmentService.get().writeDocument(writer, parent, cssAttachment.getName());
                 content = new Content(new String(writer.getBytes()));
                 content.dependencies = dependsOn;
                 content.compressed = compressCSS(content.content);

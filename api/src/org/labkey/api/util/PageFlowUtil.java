@@ -151,6 +151,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
+import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1020,7 +1021,8 @@ public class PageFlowUtil
         else
             ResponseHelper.resetContent(response);
         response.setContentType(contentType);
-        if (asAttachment)
+        // GH Issue 1972: whatever the caller asks for, only inline-safe types open in the browser
+        if (asAttachment || !MimeMap.canInline(contentType))
         {
             ResponseHelper.setContentDisposition(response, ResponseHelper.ContentDispositionType.attachment, fileName);
         }
@@ -2094,9 +2096,10 @@ public class PageFlowUtil
                 // Browsers parse as HTML, which hides different markup than XML does (e.g. CDATA, <xmp>), so check both trees
                 for (org.jsoup.nodes.Element e : Jsoup.parse(trimmedHtml).getAllElements())
                 {
-                    handler.checkElement(e.tagName());
+                    boolean inSvg = null != e.closest("svg");
+                    handler.checkElement(e.tagName(), inSvg);
                     for (org.jsoup.nodes.Attribute a : e.attributes())
-                        handler.checkAttribute(e.tagName(), a.getKey(), a.getValue());
+                        handler.checkAttribute(e.tagName(), a.getKey(), a.getValue(), inSvg);
                 }
             }
             catch (IOException | SAXException e)
@@ -2401,6 +2404,7 @@ public class PageFlowUtil
 
         private final Collection<String> _errors;
         private final HashSet<String> _reported = new HashSet<>();
+        private int _svgDepth = 0;
 
 
         ValidateHandler(Collection<String> errors)
@@ -2421,12 +2425,28 @@ public class PageFlowUtil
         @Override
         public void startElement(String uri, String localName, String qName, Attributes attributes)
         {
-            checkElement(qName);
+            if ("svg".equalsIgnoreCase(qName))
+                _svgDepth++;
+            checkElement(qName, _svgDepth > 0);
             for (int i = 0; i < attributes.getLength(); i++)
-                checkAttribute(qName, attributes.getQName(i), attributes.getValue(i));
+                checkAttribute(qName, attributes.getQName(i), attributes.getValue(i), _svgDepth > 0);
         }
 
-        void checkElement(String qName)
+        @Override
+        public void endElement(String uri, String localName, String qName)
+        {
+            if ("svg".equalsIgnoreCase(qName))
+                _svgDepth--;
+        }
+
+        // Shares keys with the HTML checks, so markup both catch is reported once
+        private void report(String key, String message)
+        {
+            if (_reported.add(key))
+                _errors.add(message);
+        }
+
+        void checkElement(String qName, boolean inSvg)
         {
             String e = qName.toLowerCase();
             if ((e.startsWith("?") || e.startsWith("<") || _illegalElements.contains(e)) && !_reported.contains(e))
@@ -2434,9 +2454,11 @@ public class PageFlowUtil
                 _reported.add(e);
                 _errors.add("Illegal element <" + qName + ">. For permissions to use this element, contact your system administrator.");
             }
+            if (inSvg)
+                SvgScriptRules.checkElement(qName, qName, this::report);
         }
 
-        void checkAttribute(String qName, String attributeName, String attributeValue)
+        void checkAttribute(String qName, String attributeName, String attributeValue, boolean inSvg)
         {
             String e = qName.toLowerCase();
             String a = attributeName.toLowerCase();
@@ -2471,6 +2493,8 @@ public class PageFlowUtil
                     _errors.add("Style attribute cannot contain behaviors, expressions, or urls. Error on element <" + qName + ">.");
                 }
             }
+            if (inSvg)
+                SvgScriptRules.checkAttribute(qName, attributeName, attributeName, attributeValue, this::report);
         }
 
         // SVG animation can set an href, so its values are URLs too
@@ -2506,25 +2530,30 @@ public class PageFlowUtil
     }
 
 
-    // foreignObject can embed HTML, so its frame and plugin elements count too
-    private static final Set<String> SVG_SCRIPT_ELEMENTS = Set.of("script", "handler", "iframe", "frame", "frameset", "object", "embed", "applet");
-
-    /** GH Issue 1972: true for the uploaded file types that must pass {@link #findScriptInFile} unless the user is a trusted browser developer */
+    /**
+     * GH Issue 1972: true for markup a browser can run script from that may also be served inline (other markup is always sent
+     * as an attachment); uploads of these must pass {@link #findScriptInFile} unless the user is a trusted browser developer
+     */
     public static boolean isScriptCheckedType(@Nullable String contentType)
     {
         String baseType = baseContentType(contentType);
-        return MimeMap.MimeType.HTML.getContentType().equals(baseType) || MimeMap.MimeType.SVG.getContentType().equals(baseType);
+        return (isXmlType(baseType) || baseType.contains("html")) && MimeMap.canInline(baseType);
     }
 
-    /** Returns a message for each kind of script found in an HTML or SVG file; unparseable content reports one too, since it can't be cleared */
+    private static boolean isXmlType(String baseType)
+    {
+        return "text/xml".equals(baseType) || "application/xml".equals(baseType) || baseType.endsWith("+xml");
+    }
+
+    /** Returns a message for each kind of script found in a file of a {@link #isScriptCheckedType} type; unparseable XML reports one too, since it can't be cleared */
     public static @NotNull List<String> findScriptInFile(@Nullable String contentType, byte[] content)
     {
         String baseType = baseContentType(contentType);
         List<String> script = new ArrayList<>();
-        if (MimeMap.MimeType.HTML.getContentType().equals(baseType))
-            validateHtml(new String(content, StringUtilsLabKey.DEFAULT_CHARSET), new ArrayList<>(), script);
-        else if (MimeMap.MimeType.SVG.getContentType().equals(baseType))
+        if (isXmlType(baseType))
             findSvgScript(content, script);
+        else if (baseType.contains("html"))
+            validateHtml(new String(content, StringUtilsLabKey.DEFAULT_CHARSET), new ArrayList<>(), script);
         return script;
     }
 
@@ -2548,6 +2577,35 @@ public class PageFlowUtil
         script.addAll(found);
     }
 
+    /** Script checks for SVG, in an SVG file or inside HTML; report() takes a key, for reporting each kind of problem once, and a message */
+    private static final class SvgScriptRules
+    {
+        // foreignObject can embed HTML, so its frame and plugin elements count too
+        private static final Set<String> SCRIPT_ELEMENTS = Set.of("script", "handler", "iframe", "frame", "frameset", "object", "embed", "applet");
+
+        static void checkElement(String name, String qName, BiConsumer<String, String> report)
+        {
+            String e = name.toLowerCase();
+            if (SCRIPT_ELEMENTS.contains(e))
+                report.accept(e, "Illegal element <" + qName + ">.");
+        }
+
+        static void checkAttribute(String elementQName, String name, String qName, String value, BiConsumer<String, String> report)
+        {
+            String a = name.toLowerCase();
+            // Browsers ignore whitespace and control characters inside a URL scheme
+            String v = value.replaceAll("[\\s\\p{Cntrl}]", "").toLowerCase();
+
+            if (a.startsWith("on"))
+                report.accept(a, "Illegal attribute '" + qName + "' on element <" + elementQName + ">.");
+            // Any attribute, since animation values (values, to, from, by) can set an href
+            if (v.contains("javascript:") || v.contains("vbscript:"))
+                report.accept("href", "Script is not allowed in '" + qName + "' attribute on element <" + elementQName + ">.");
+            if ("attributename".equals(a) && v.startsWith("on"))
+                report.accept(a, "Animating event handler '" + value + "' on element <" + elementQName + "> is not allowed.");
+        }
+    }
+
     private static class SvgScriptHandler extends org.xml.sax.helpers.DefaultHandler
     {
         private final Set<String> _found;
@@ -2555,6 +2613,11 @@ public class PageFlowUtil
         SvgScriptHandler(Set<String> found)
         {
             _found = found;
+        }
+
+        private void report(String key, String message)
+        {
+            _found.add(message);
         }
 
         @Override
@@ -2568,23 +2631,9 @@ public class PageFlowUtil
         @Override
         public void startElement(String uri, String localName, String qName, Attributes attributes)
         {
-            if (SVG_SCRIPT_ELEMENTS.contains(StringUtils.defaultIfEmpty(localName, qName).toLowerCase()))
-                _found.add("Illegal element <" + qName + ">.");
-
+            SvgScriptRules.checkElement(StringUtils.defaultIfEmpty(localName, qName), qName, this::report);
             for (int i = 0; i < attributes.getLength(); i++)
-            {
-                String name = StringUtils.defaultIfEmpty(attributes.getLocalName(i), attributes.getQName(i)).toLowerCase();
-                // Browsers ignore whitespace and control characters inside a URL scheme
-                String value = attributes.getValue(i).replaceAll("[\\s\\p{Cntrl}]", "").toLowerCase();
-
-                if (name.startsWith("on"))
-                    _found.add("Illegal attribute '" + attributes.getQName(i) + "' on element <" + qName + ">.");
-                // Any attribute, since animation values (values, to, from) can set an href
-                if (value.contains("javascript:") || value.contains("vbscript:"))
-                    _found.add("Script is not allowed in '" + attributes.getQName(i) + "' attribute on element <" + qName + ">.");
-                if ("attributename".equals(name) && value.startsWith("on"))
-                    _found.add("Animating event handler '" + attributes.getValue(i) + "' on element <" + qName + "> is not allowed.");
-            }
+                SvgScriptRules.checkAttribute(qName, StringUtils.defaultIfEmpty(attributes.getLocalName(i), attributes.getQName(i)), attributes.getQName(i), attributes.getValue(i), this::report);
         }
     }
 
@@ -2937,6 +2986,12 @@ public class PageFlowUtil
             assertHtmlParsing("<a href=\"javas&#13;cript:alert(1)\">x</a>", 0, 1);
             assertHtmlParsing("<a href=\"javascr\tipt:alert(1)\">x</a>", 0, 1);
             assertHtmlParsing("<svg><a><set attributeName=\"href\" to=\"javascript:alert(1)\"/><text>x</text></a></svg>", 0, 1);
+            // SVG's own checks apply inside <svg>, reporting what the HTML checks also catch only once
+            assertHtmlParsing("<svg><a><animate attributeName=\"href\" by=\"javascript:alert(1)\"/><text>x</text></a></svg>", 0, 1);
+            assertHtmlParsing("<svg><set attributeName=\"onclick\" to=\"alert(1)\"/></svg>", 0, 1);
+            assertHtmlParsing("<svg><handler>alert(1)</handler></svg>", 0, 1);
+            assertHtmlParsing("<svg onload=\"alert(1)\"><script>alert(1)</script></svg>", 0, 2);
+            assertHtmlParsing("<p title=\"Never use javascript: links\">x</p><svg><text>javascript: links</text></svg>", 0, 0);
             assertHtmlParsing("<meta http-equiv=\"refresh\" content=\"0;url=https://example.com\"/>", 0, 1);
             assertHtmlParsing("<base href=\"https://example.com/\"/>", 0, 1);
             assertHtmlParsing("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"/><p>Transcript: from Word</p>", 0, 0);
@@ -3355,14 +3410,16 @@ public class PageFlowUtil
         @Test
         public void testInlineSvgBlocksScript() throws IOException
         {
-            record Case(String filename, boolean sandboxed) {}
+            record Case(String filename, boolean sandboxed, boolean canInline) {}
             String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
             for (Case c : List.of(
-                new Case("xss.svg", true),
-                new Case("xss.html", true),
-                new Case("xss.xml", true),
-                new Case("image.png", true),
-                new Case("doc.pdf", false)))
+                new Case("xss.svg", true, true),
+                new Case("xss.html", true, true),
+                new Case("xss.xml", true, false),
+                new Case("xss.xsl", true, false),
+                new Case("image.png", true, true),
+                new Case("doc.pdf", false, true),
+                new Case("unknown.zzz", true, false)))
             {
                 for (boolean asAttachment : new boolean[]{false, true})
                 {
@@ -3371,6 +3428,7 @@ public class PageFlowUtil
                     String label = c.filename() + (asAttachment ? " as attachment" : " inline");
                     assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
                     assertEquals(label, c.sandboxed(), response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                    assertEquals(label, !asAttachment && c.canInline(), Strings.CI.startsWith(response.getHeader("Content-Disposition"), "inline"));
                 }
             }
         }
@@ -3407,7 +3465,10 @@ public class PageFlowUtil
         {
             for (String type : List.of("text/html", "TEXT/HTML; charset=UTF-8", "image/svg+xml"))
                 assertTrue(type, isScriptCheckedType(type));
-            for (String type : List.of("", "text/plain", "text/xml", "image/png", "application/pdf"))
+            // Script-capable, but never served inline
+            for (String type : List.of("text/xml", "application/xml", "application/xhtml+xml", "application/rss+xml", "text/x-server-parsed-html"))
+                assertFalse(type, isScriptCheckedType(type));
+            for (String type : List.of("", "text/plain", "image/png", "application/pdf", "application/json"))
                 assertFalse(type, isScriptCheckedType(type));
             assertFalse(isScriptCheckedType(null));
             assertEquals(SVG_TYPE, getContentTypeFor("drawing.SVG"));

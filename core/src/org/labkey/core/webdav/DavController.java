@@ -98,6 +98,7 @@ import org.labkey.api.util.GUID;
 import org.labkey.api.util.HeartBeat;
 import org.labkey.api.util.HttpUtil;
 import org.labkey.api.util.MemTracker;
+import org.labkey.api.util.MimeMap;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.Path;
@@ -4952,7 +4953,8 @@ public class DavController extends SpringActionController
         if (!"attachment".equals(contentDisposition) && !"inline".equals(contentDisposition))
             contentDisposition = null;
         // default is to let the browser decide whether render inline or download, unless resource does not want to support "inline"
-        if (!resource.allowInline())
+        // GH Issue 1972: or unless it's a user file of a type that must not be served inline
+        if (!resource.allowInline() || (!isStatic && !MimeMap.canInline(resource.getContentType())))
             contentDisposition = "attachment";
 
         if (!StringUtils.isEmpty(contentDisposition))

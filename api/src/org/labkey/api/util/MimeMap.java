@@ -30,6 +30,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A mime type map that implements the java.net.FileNameMap interface.
@@ -70,8 +71,8 @@ public class MimeMap implements FileNameMap
             return _contentType;
         }
 
-        // e.g. is displayable by all browsers
-        public boolean canInline()
+        // e.g. is displayable by all browsers; callers use MimeMap.canInline(), which adds INLINE_TYPES
+        private boolean canInline()
         {
             return _inline;
         }
@@ -160,6 +161,20 @@ public class MimeMap implements FileNameMap
         }
     }
 
+
+    // nosniff keeps browsers from treating these as markup
+    private static final Set<String> INLINE_TYPES = Set.of(MimeType.HTML.getContentType(), MimeType.PLAIN.getContentType(), MimeType.JSON.getContentType(),
+            "text/csv", "text/comma-separated-values", "text/tab-separated-values");
+    // Browsers only display or download media; SVG, the one that can hold script, is scanned on upload
+    private static final List<String> INLINE_TYPE_PREFIXES = List.of("image/", "audio/", "video/");
+
+    /** GH Issue 1972: true if a response of this content type may be served inline; any other type must be sent as an attachment */
+    public static boolean canInline(@Nullable String contentType)
+    {
+        String baseType = StringUtils.substringBefore(StringUtils.trimToEmpty(contentType), ";").trim().toLowerCase();
+        MimeType mimeType = mimeTypeMap.get(baseType);
+        return (null != mimeType && mimeType.canInline()) || INLINE_TYPES.contains(baseType) || INLINE_TYPE_PREFIXES.stream().anyMatch(baseType::startsWith);
+    }
 
     public MimeType getMimeType(String extn)
     {
@@ -310,6 +325,17 @@ public class MimeMap implements FileNameMap
             assertTrue(m.isOfficeDocument("xlsx"));
             assertTrue(m.isOfficeDocument("ppt"));
             assertTrue(m.isOfficeDocument("pptx"));
+        }
+
+        @Test
+        public void testCanInline()
+        {
+            for (String type : Arrays.asList("text/html", "TEXT/PLAIN; charset=UTF-8", "application/json", "text/csv", "text/comma-separated-values",
+                    "text/tab-separated-values", "application/pdf", "image/png", "image/webp", "image/svg+xml", "audio/mpeg", "video/mp4"))
+                assertTrue(type, canInline(type));
+            for (String type : Arrays.asList(null, "", "text/xml", "application/xml", "application/xhtml+xml", "application/rss+xml", "text/xsl",
+                    "application/octet-stream", "application/javascript", "message/rfc822", "text/x-server-parsed-html"))
+                assertFalse(type, canInline(type));
         }
     }
 }
