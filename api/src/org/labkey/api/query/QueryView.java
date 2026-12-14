@@ -435,7 +435,7 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
             {
                 NavTree editQueryItem;
                 if (getQueryDef().isSqlEditable() && getQueryDef().canEdit(getUser()))
-                    editQueryItem = new NavTree("Edit Source", getSchema().urlFor(QueryAction.sourceQuery, getQueryDef()));
+                    editQueryItem = new NavTree("Edit Query", getSchema().urlFor(QueryAction.sourceQuery, getQueryDef()));
                 else
                     editQueryItem = new NavTree("View Definition", getSchema().urlFor(QueryAction.schemaBrowser, getQueryDef()));
                 addMenuItem(editQueryItem);

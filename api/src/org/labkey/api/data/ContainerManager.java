@@ -60,6 +60,7 @@ import org.labkey.api.module.FolderType;
 import org.labkey.api.module.FolderTypeManager;
 import org.labkey.api.module.Module;
 import org.labkey.api.module.ModuleLoader;
+import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.portal.ProjectUrls;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.SimpleValidationError;
@@ -131,6 +132,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -3068,7 +3070,7 @@ public class ContainerManager
         }
 
         @Test
-        public void testFolderType()
+        public void testFolderType() throws InterruptedException
         {
             // Test all folder types
             List<FolderType> folderTypes = new ArrayList<>(FolderTypeManager.get().getAllFolderTypes());
@@ -3079,7 +3081,20 @@ public class ContainerManager
             }
         }
 
-        private void testOneFolderType(FolderType folderType)
+        // Some folder types (e.g., Biologics) queue a job that populates the folder; deleting it mid-run breaks FKs
+        private static void waitForPipelineJobs(Container root) throws InterruptedException
+        {
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
+            while (getAllChildren(root).stream().anyMatch(c -> !PipelineService.get().getQueuedStatusFiles(c).isEmpty()))
+            {
+                if (System.currentTimeMillis() > deadline)
+                    fail("Pipeline jobs still active under " + root.getPath() + " after 30 seconds");
+                //noinspection BusyWait
+                Thread.sleep(100);
+            }
+        }
+
+        private void testOneFolderType(FolderType folderType) throws InterruptedException
         {
             LOG.info("testOneFolderType({}): creating container", folderType.getName());
             Container newFolder = createContainer(_testRoot, "folderTypeTest", TestContext.get().getUser());
@@ -3097,6 +3112,7 @@ public class ContainerManager
             assertEquals(newFolderFromCache.getFolderType().getName(), folderType.getName());
             assertEquals(newFolderFromCache.getFolderType().getDescription(), folderType.getDescription());
 
+            waitForPipelineJobs(newFolder);
             LOG.info("testOneFolderType({}): deleteAll", folderType.getName());
             deleteAll(newFolder, TestContext.get().getUser());          // There might be subfolders because of container tabs
             LOG.info("testOneFolderType({}): deleteAll complete", folderType.getName());

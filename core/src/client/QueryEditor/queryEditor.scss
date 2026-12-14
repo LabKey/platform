@@ -1,0 +1,15 @@
+// Without this the page gets LabKey Server's own CSS only, and every @labkey/components class here -- the sticky
+// form buttons, the help-tip icons, the code editor chrome -- renders unstyled. The editor's own layout rules ship
+// with the component, in its theme/query-editor.scss.
+@import "@labkey/components-scss";
+
+.query-editor {
+    // Clearance for the sticky footer, which would otherwise cover the last rows of the editor.
+    padding-bottom: 70px;
+
+    // Delete Query is a page action, so it should read as part of LabKey Server's page title rather than float
+    // above the first panel. .lk-body-title's 20px margin sits between them; leave 8px of it.
+    .query-editor__header {
+        margin-top: -12px;
+    }
+}
