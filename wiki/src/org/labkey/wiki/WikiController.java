@@ -2824,10 +2824,10 @@ public class WikiController extends SpringActionController
                 }
             }
 
-            HtmlStringBuilder html = HtmlStringBuilder.of();
-            html.append(renderTable(c, pagesWithInvalidLinks, "Pages with invalid links", false));
-            html.append(renderUnusedAttachments(c, unusedAttachments));
-            html.append(renderTable(c, pagesAndReferences, "Back links (i.e., pages with a list of all referencing pages)", true));
+            HtmlStringBuilder html = HtmlStringBuilder
+                .of(renderTable(c, pagesWithInvalidLinks, "Pages with invalid links", false))
+                .append(renderUnusedAttachments(c, unusedAttachments))
+                .append(renderTable(c, pagesAndReferences, "Back links (i.e., pages with a list of all referencing pages)", true));
 
             return new HtmlView(html);
         }
@@ -2860,12 +2860,12 @@ public class WikiController extends SpringActionController
             if (html.isEmpty())
                 return html;
 
-            HtmlStringBuilder ret = HtmlStringBuilder.of();
-            ret.unsafeAppend("<table>\n<tr><td colspan=2><b>").append("Pages with unlinked attachments").unsafeAppend("</b></td></tr>\n");
-            ret.append(html);
-            ret.unsafeAppend("</table><br>\n");
-
-            return ret;
+            return HtmlStringBuilder
+                .unsafe("<table>\n<tr><td colspan=2><b>")
+                .append("Pages with unlinked attachments")
+                .unsafeAppend("</b></td></tr>\n")
+                .append(html)
+                .unsafeAppend("</table><br>\n");
         }
 
         private HtmlStringBuilder renderTable(Container c, MultiValuedMap<Wiki, String> mmap, String title, boolean linkToNames)
@@ -2906,12 +2906,12 @@ public class WikiController extends SpringActionController
             if (html.isEmpty())
                 return html;
 
-            HtmlStringBuilder ret = HtmlStringBuilder.of();
-            ret.unsafeAppend("<table>\n<tr><td colspan=2><b>").append(title).unsafeAppend("</b></td></tr>\n");
-            ret.append(html);
-            ret.unsafeAppend("</table><br>\n");
-
-            return ret;
+            return HtmlStringBuilder
+                .unsafe("<table>\n<tr><td colspan=2><b>")
+                .append(title)
+                .unsafeAppend("</b></td></tr>\n")
+                .append(html)
+                .unsafeAppend("</table><br>\n");
         }
 
         private HtmlString getSimpleLink(String name, ActionURL url)
