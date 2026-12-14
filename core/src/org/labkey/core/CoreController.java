@@ -2215,6 +2215,9 @@ public class CoreController extends SpringActionController
             List<Map<String, Object>> kinds = ScriptEngineProviderRegistry.get().getRegistrations().stream()
                     .map(registration -> {
                         ScriptEngineProvider.Description description = registration.provider().describe();
+                        ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
+                        def.setType(registration.type());
+                        def.setKind(registration.kind());
                         Map<String, Object> kind = new LinkedHashMap<>();
                         kind.put("type", registration.type().name());
                         kind.put("kind", registration.kind().name());
@@ -2223,6 +2226,10 @@ public class CoreController extends SpringActionController
                         kind.put("editor", description.editor());
                         kind.put("available", description.available());
                         kind.put("template", description.template());
+                        kind.put("supportedContexts", Arrays.stream(LabKeyScriptEngineManager.EngineContext.values())
+                                .filter(context -> registration.provider().supportsContext(def, context))
+                                .map(Enum::name)
+                                .toList());
                         return kind;
                     })
                     .toList();

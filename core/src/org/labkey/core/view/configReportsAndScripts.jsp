@@ -922,7 +922,7 @@
         };
 
         var addEngine = function(button, kind) {
-            var record = Ext4.apply({editor: kind.editor, runsOn: kind.runsOn}, Ext4.clone(kind.template));
+            var record = Ext4.apply({editor: kind.editor, runsOn: kind.runsOn, supportedContexts: kind.supportedContexts}, Ext4.clone(kind.template));
             // A new engine becomes the site default wherever its language has none
             record.supportedContexts = getSupportedContexts(record, record.fileExchange);
             record.defaultContexts = record.supportedContexts.filter(function(context) { return !getOtherSiteDefault(record, context); });
