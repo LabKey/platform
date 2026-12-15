@@ -202,8 +202,7 @@ public class UploadWizardAction<FormType extends AssayRunUploadForm<ProviderType
             PipeRoot pipeRoot = PipelineService.get().findPipelineRoot(getContainer());
             if (pipeRoot == null || !pipeRoot.isValid())
             {
-                HtmlStringBuilder msg = HtmlStringBuilder.of();
-                msg.unsafeAppend("<p class='labkey-error'>The pipeline directory (");
+                HtmlStringBuilder msg = HtmlStringBuilder.unsafe("<p class='labkey-error'>The pipeline directory (");
                 msg.append(String.valueOf(pipeRoot));
                 msg.append(") previously set for this folder does not exist or cannot be reached at this time.");
 
@@ -703,10 +702,9 @@ public class UploadWizardAction<FormType extends AssayRunUploadForm<ProviderType
 
         if (!datasets.isEmpty())
         {
-            HtmlStringBuilder sb = HtmlStringBuilder.of()
-                    .unsafeAppend("<p>")
-                    .append(String.format("The run you are replacing has data that is linked to %d %s. ", datasets.size(), datasets.size() > 1 ? "studies" : "study"))
-                    .append("After re-import assay data will no longer be linked properly and will need to be recalled and relinked.");
+            HtmlStringBuilder sb = HtmlStringBuilder.unsafe("<p>")
+                .append(String.format("The run you are replacing has data that is linked to %d %s. ", datasets.size(), datasets.size() > 1 ? "studies" : "study"))
+                .append("After re-import assay data will no longer be linked properly and will need to be recalled and relinked.");
             var prefix = HtmlString.unsafe("<ul>");
             var postfix = HtmlString.unsafe("</p>");
             for (Dataset assayDataset : datasets)

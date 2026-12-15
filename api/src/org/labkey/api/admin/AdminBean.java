@@ -169,8 +169,8 @@ public class AdminBean
 
     public static HtmlString getPropertyGridHtml(Map<String, String> propertyMap)
     {
-        HtmlStringBuilder builder = HtmlStringBuilder.of()
-            .unsafeAppend("<table class=\"labkey-data-region-legacy labkey-show-borders\">")
+        HtmlStringBuilder builder = HtmlStringBuilder
+            .unsafe("<table class=\"labkey-data-region-legacy labkey-show-borders\">")
             .unsafeAppend("<tr class=\"labkey-frame\"><th>Property</th><th>Current Value</th></tr>")
             .append
             (
