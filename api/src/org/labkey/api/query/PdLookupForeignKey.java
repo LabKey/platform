@@ -264,7 +264,7 @@ public class PdLookupForeignKey extends AbstractForeignKey
         }
     }
 
-    /** Lookups to core.Containers span every folder the user can read and display them by path; null for other lookups */
+    /** For a lookup to core.Containers, the Containers table spanning every folder the user can read; null for other lookups */
     public @Nullable ContainerTable getContainerLookupTable()
     {
         if (!"core".equalsIgnoreCase(_pd.getLookupSchema()) || !"Containers".equalsIgnoreCase(_pd.getLookupQuery()))

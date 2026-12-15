@@ -576,6 +576,7 @@ public class ChangeSummary
         public static void tearDown()
         {
             deleteLookupList();
+            IssueManager.TestCase.tearDown();
         }
 
         private static void deleteLookupList()
