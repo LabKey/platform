@@ -292,7 +292,9 @@ import org.labkey.core.query.UserAuditProvider;
 import org.labkey.core.query.UsersDomainKind;
 import org.labkey.core.reader.DataLoaderServiceImpl;
 import org.labkey.core.reader.HTMLDataLoader;
+import org.labkey.core.reports.CoreScriptEngineProviders;
 import org.labkey.core.reports.DocumentConversionServiceImpl;
+import org.labkey.core.reports.ExternalScriptEngineDefinitionImpl;
 import org.labkey.core.reports.ScriptEngineManagerImpl;
 import org.labkey.core.script.RhinoService;
 import org.labkey.core.secrets.SecretServiceImpl;
@@ -499,6 +501,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         WikiRenderingService.setInstance(new WikiRenderingServiceImpl());
         VcsService.setInstance(new VcsServiceImpl());
         LabKeyScriptEngineManager.setInstance(new ScriptEngineManagerImpl());
+        CoreScriptEngineProviders.register();
         DocumentConversionService.setInstance(new DocumentConversionServiceImpl());
         DbLoginService.setInstance(new DbLoginManager());
 
@@ -960,8 +963,8 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             // Create all the standard containers (Home, Home/support, Shared) using an empty Collaboration folder type
             FolderType collaborationType = new CollaborationFolderType(Collections.emptyList());
 
-            // Users & guests can read from /home
-            Container home = ContainerManager.bootstrapContainer(ContainerManager.HOME_PROJECT_PATH, readerRole, readerRole);
+            // Only users can read from /home; admins who allow guest access choose what guests can see
+            Container home = ContainerManager.bootstrapContainer(ContainerManager.HOME_PROJECT_PATH, readerRole, null);
             home.setFolderType(collaborationType, null);
 
             ContainerManager.createDefaultSupportContainer().setFolderType(collaborationType, null);
@@ -1200,14 +1203,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             .filter(DataLoaderFactory::indexable)
             .forEach(ss::addDocumentParser);
 
-        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(
-            AppProps.OPTIONAL_NO_GUESTS,
-            "No Guest Account",
-            "Disable the guest account",
-            false,
-            false,
-            FeatureType.Optional
-        ));
         OptionalFeatureService.get().addExperimentalFeatureFlag(AppProps.EXPERIMENTAL_BLOCKER,
             "Block malicious clients",
             "Reject requests from clients that appear malicious. Turn this feature off if you want to run a security scanner.",
@@ -1315,7 +1310,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
                 return Collections.unmodifiableMap(new SqlSelector(CoreSchema.getInstance().getSchema(), sql).getValueMap());
             }), "Size in bytes of each database schema, including indexes; temp excluded");
 
-            metrics.put("scriptEngines", () -> LabKeyScriptEngineManager.get().getScriptEngineMetrics(),"Configured script engines (R, Python, etc.) keyed by name, with factory and engine class, file extensions, whether each is external and enabled, and the server-side JavaScript language level");
+            metrics.put("scriptEngines", () -> LabKeyScriptEngineManager.get().getScriptEngineMetrics(),"Configured script engines (R, Python, etc.) keyed by name, with factory and engine class, file extensions, whether each is external and enabled, the count of folders that override the site default per engine context, and the server-side JavaScript language level");
             metrics.put("customLabels", () -> CustomLabelService.get().getCustomLabelMetrics(), "Custom noun labels by label provider: count of relabeled nouns and of projects that override labels");
             UsageMetricGroup roleAssignments = metrics.group("roleAssignments", "Direct assignments of designer roles to users or groups, by role, across all containers");
             roleAssignments.put("assayDesignerCount", () -> new SqlSelector(CoreSchema.getInstance().getSchema(), SQLFragment.unsafe("SELECT COUNT(*) FROM core.RoleAssignments WHERE userid > 0 AND role = ?", "org.labkey.assay.security.AssayDesignerRole")).getObject(Long.class));
@@ -1504,6 +1499,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         // Must be mutable since we add the dialect tests below
         Set<Class<?>> testClasses = Sets.newHashSet
         (
+            AdminController.CspReportTestCase.class,
             AdminController.SchemaVersionTestCase.class,
             AdminController.SerializationTest.class,
             AdminController.TestCase.class,
@@ -1572,6 +1568,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             ClassLoaderTestCase.class,
             CopyFileRootPipelineJob.TestCase.class,
             DeploymentMetrics.TestCase.class,
+            ExternalScriptEngineDefinitionImpl.TestCase.class,
             LabKeyProxyServlet.TestCase.class,
             MultiChoice.TestCase.class,
             OutOfRangeDisplayColumn.TestCase.class,

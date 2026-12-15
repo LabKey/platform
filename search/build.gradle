@@ -22,7 +22,7 @@ plugins {
 
 // Sync with versions in Tika's parent POM when upgrading tikaVersion
 ext.commonsCsvVersion="1.14.1"
-ext.ddPlistVersion="1.30"
+ext.ddPlistVersion="1.31"
 ext.jhighlightVersion="2.0.0"
 ext.metadataExtractorVersion="2.22.0"
 ext.mime4jVersion="0.8.15"

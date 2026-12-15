@@ -25,9 +25,14 @@
 <%@ page import="org.labkey.api.view.JspView" %>
 <%@ page import="org.labkey.api.view.template.ClientDependencies" %>
 <%@ page import="org.labkey.core.admin.AdminController" %>
+<%@ page import="org.labkey.core.reports.ScriptEngineManagerImpl" %>
 <%@ page import="javax.script.ScriptEngine" %>
 <%@ page import="java.util.ArrayList" %>
+<%@ page import="java.util.Arrays" %>
+<%@ page import="java.util.LinkedHashMap" %>
 <%@ page import="java.util.List" %>
+<%@ page import="java.util.Map" %>
+<%@ page import="org.labkey.api.reports.LabKeyScriptEngineManager.EngineContext" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
 <%@ taglib prefix="labkey" uri="http://www.labkey.org/taglib" %>
 <%!
@@ -44,36 +49,31 @@
     LabKeyScriptEngineManager mgr = LabKeyScriptEngineManager.get();
     List<ExternalScriptEngineDefinition> engineDefinitions = new ArrayList<>(mgr.getEngineDefinitions(ExternalScriptEngineDefinition.Type.R, true));
 
-    boolean isFolderScoped = form.getOverrideDefault() || (mgr.getScopedEngine(container, "r", LabKeyScriptEngineManager.EngineContext.report, false) != null);
-    if (!isFolderScoped)
-    {
-        isFolderScoped = (mgr.getScopedEngine(container, "r", LabKeyScriptEngineManager.EngineContext.pipeline, false) != null);
-    }
-
-    // specific engine context overrides
-    String currentReportEngine = getScopedEngineName(form.getReportEngine(), container, LabKeyScriptEngineManager.EngineContext.report);
-    String currentPipelineEngine = getScopedEngineName(form.getPipelineEngine(), container, LabKeyScriptEngineManager.EngineContext.pipeline);
+    boolean isFolderScoped = form.getOverrideDefault() || Arrays.stream(EngineContext.values())
+            .anyMatch(context -> mgr.getScopedEngine(container, "r", context, false) != null);
 
     Container parentContainer = container.getParent();
     if (parentContainer != null)
     {
-        ScriptEngine parentReportEngine = null;
-        ScriptEngine parentPipelineEngine = null;
-
-        try
+        if (!engineDefinitions.isEmpty())
         {
-            parentReportEngine = mgr.getEngineByExtension(parentContainer, "r", LabKeyScriptEngineManager.EngineContext.report);
-            parentPipelineEngine = mgr.getEngineByExtension(parentContainer, "r", LabKeyScriptEngineManager.EngineContext.pipeline);
-        }
-        catch(RemoteRNotEnabledException e)
-        {
-            //Swallow this exception and let the UI load.
-        }
-
-        if (parentReportEngine != null && parentPipelineEngine != null)
-        {
-            String parentReportLabel = String.format("Reports : %s", parentReportEngine.getFactory().getEngineName());
-            String parentPipelineLabel = String.format("Pipeline Jobs : %s", parentPipelineEngine.getFactory().getEngineName());
+            // The engine each context inherits from the parent folder or the site default
+            Map<EngineContext, String> parentEngines = new LinkedHashMap<>();
+            for (EngineContext context : EngineContext.values())
+            {
+                String name = "none";
+                try
+                {
+                    ScriptEngine engine = mgr.getEngineByExtension(parentContainer, "r", context);
+                    if (engine != null)
+                        name = engine.getFactory().getEngineName();
+                }
+                catch (RemoteRNotEnabledException e)
+                {
+                    //Swallow this exception and let the UI load.
+                }
+                parentEngines.put(context, name);
+            }
 
 %>
 <style type="text/css">
@@ -99,53 +99,45 @@
             <labkey:radio name="overrideDefault" value="parent" currentValue="parent"/>
         </div>
         <div id="parentConfigLabel" class="col-md-7 form-inline">
-            <%=h(parentReportLabel)%><br><%=h(parentPipelineLabel)%><p>
+            <% for (Map.Entry<EngineContext, String> entry : parentEngines.entrySet()) { %>
+            <%=h(contextLabel(entry.getKey()) + " : " + entry.getValue())%><br>
+            <% } %>
+            <p>
         </div>
     </div>
+    <% boolean first = true;
+       for (EngineContext context : EngineContext.values())
+       {
+           String current = getScopedEngineName(form.getEngine(context), container, context); %>
     <div class="row engine-row">
         <div class="col-md-4">
-            <label for="overrideDefault">Use folder level R Configuration</label>
+            <% if (first) { %><label for="overrideDefault">Use folder level R Configuration</label><% } %>
         </div>
         <div class="col-md-1 form-inline">
-            <labkey:radio name="overrideDefault" value="override" currentValue="parent"/>
+            <% if (first) { %><labkey:radio name="overrideDefault" value="override" currentValue="parent"/><% } %>
         </div>
-        <div class="col-md-2 form-inline">
-            <label class="control-label">Reports
-                <i class="fa fa-question-circle context-icon" data-container="body" data-tt="tooltip" data-placement="top" title="" data-original-title="The engine that will be used to run R reports in this folder"></i>
+        <div class="col-md-3 form-inline" style="white-space: nowrap">
+            <label class="control-label" for="<%=h(context.name() + "Engine")%>"><%=h(contextLabel(context))%>
+                <i class="fa fa-question-circle context-icon" data-container="body" data-tt="tooltip" data-placement="top" title="" data-original-title="<%=h(contextTip(context))%>"></i>
             </label>
         </div>
-        <div class="col-md-5 form-inline">
+        <div class="col-md-4 form-inline">
             <%=select()
-                .name("reportEngine")
-                .addOption(new OptionBuilder("Select a configuration...", "").disabled(true).selected(!isFolderScoped || (currentReportEngine == null)))
+                .name(context.name() + "Engine")
+                .id(context.name() + "Engine")
+                .className("engine-select")
+                .addOption(new OptionBuilder("Select a configuration...", "").disabled(true).selected(!isFolderScoped || (current == null)))
                 .addOptions(
                     engineDefinitions.stream()
-                        .map(def->new OptionBuilder(def.getName(), def.getRowId()).selected(def.getName().equals(currentReportEngine)))
+                        .map(def->new OptionBuilder(def.getName(), def.getRowId())
+                            .selected(def.getName().equals(current))
+                            .disabled(!def.getName().equals(current) && !ScriptEngineManagerImpl.supportsContext(def, context)))
                 )
             %>
         </div>
     </div>
-    <div class="row engine-row">
-        <div class="col-md-4">
-        </div>
-        <div class="col-md-1 form-inline">
-        </div>
-        <div class="col-md-2 form-inline">
-            <label class="control-label">Pipeline Jobs
-                <i class="fa fa-question-circle context-icon" data-container="body" data-tt="tooltip" data-placement="top" title="" data-original-title="The engine that will be used to run R scripts in pipeline jobs and transform scripts"></i>
-            </label>
-        </div>
-        <div class="col-md-5 form-inline">
-            <%=select()
-                .name("pipelineEngine")
-                .addOption(new OptionBuilder("Select a configuration...", "").disabled(true).selected(!isFolderScoped || (currentPipelineEngine == null)))
-                .addOptions(
-                    engineDefinitions.stream()
-                        .map(def->new OptionBuilder(def.getName(), def.getRowId()).selected(def.getName().equals(currentPipelineEngine)))
-                )
-            %>
-        </div>
-    </div>
+    <% first = false;
+       } %>
     <div class="row" id="rButtonGroup" style="margin-left: 0">
         <div class="btn-group" role="group" aria-label="Form Buttons">
             <%= button("Save").id("saveBtn").enabled(false).submit(false).primary(true) %>
@@ -158,15 +150,13 @@
 (function($) {
     var useParent = $("input[name='overrideDefault'][value='parent']");
     var overrideParent = $("input[name='overrideDefault'][value='override']");
-    var reportEngineSelect = $("select[name='reportEngine']");
-    var pipelineEngineSelect = $("select[name='pipelineEngine']");
+    var engineSelects = $("select.engine-select");
     var saveBtn = $("#saveBtn");
 
     window.onload = function() {
         if (<%=!isFolderScoped%>) {
             useParent.prop("checked", true);
-            reportEngineSelect.prop("disabled", true);
-            pipelineEngineSelect.prop("disabled", true);
+            engineSelects.prop("disabled", true);
         }
         else {
             overrideParent.prop("checked", true);
@@ -174,19 +164,16 @@
     };
 
     useParent.click(function() {
-        reportEngineSelect.prop("disabled", true);
-        pipelineEngineSelect.prop("disabled", true);
+        engineSelects.prop("disabled", true);
         setDirty();
     });
 
     overrideParent.click(function() {
-        reportEngineSelect.prop("disabled", false);
-        pipelineEngineSelect.prop("disabled", false);
+        engineSelects.prop("disabled", false);
         setDirty();
     });
 
-    reportEngineSelect.change(setDirty);
-    pipelineEngineSelect.change(setDirty);
+    engineSelects.change(setDirty);
 
     function setDirty() {
         saveBtn.removeClass("labkey-disabled-button");
@@ -198,8 +185,8 @@
             // validation
             if ($("input[name='overrideDefault']:checked").val() === 'override'){
 
-                if (($("select[name='reportEngine']").val() == null) || ($("select[name='pipelineEngine']").val() == null)){
-                    LABKEY.Utils.alert("Update failed", "For folder level configurations, you must specify an engine for running both reports and pipeline jobs (they can be the same engine).");
+                if (engineSelects.filter(function() { return !$(this).val(); }).length > 0) {
+                    LABKEY.Utils.alert("Update failed", "For folder level configurations, you must specify an engine for reports, transform scripts and pipelines (they can be the same engine).");
                     return;
                 }
             }
@@ -260,6 +247,26 @@
 %>
 
 <%!
+    String contextLabel(EngineContext context)
+    {
+        return switch (context)
+        {
+            case report -> "Reports";
+            case transform -> "Transform scripts";
+            case pipeline -> "Pipelines";
+        };
+    }
+
+    String contextTip(EngineContext context)
+    {
+        return switch (context)
+        {
+            case report -> "The engine that will be used to run R reports in this folder";
+            case transform -> "The engine that will be used to run R transform scripts in this folder";
+            case pipeline -> "The engine that will be used to run R scripts in pipeline jobs in this folder";
+        };
+    }
+
     // helper to return the name of the currently configured engine
     @Nullable
     String getScopedEngineName(Integer reshowId, Container container, LabKeyScriptEngineManager.EngineContext context)

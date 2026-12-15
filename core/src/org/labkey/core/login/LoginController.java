@@ -136,6 +136,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
+import static org.labkey.api.security.AuthenticationManager.ALLOW_GUEST_ACCESS_KEY;
 import static org.labkey.api.security.AuthenticationManager.AUTO_CREATE_ACCOUNTS_KEY;
 import static org.labkey.api.security.AuthenticationManager.AuthenticationStatus.Success;
 import static org.labkey.api.security.AuthenticationManager.DEFAULT_DOMAIN;
@@ -2342,6 +2343,7 @@ public class LoginController extends SpringActionController
         public Object execute(SaveSettingsForm form, BindException errors) throws Exception
         {
             AuthenticationManager.saveAuthSettings(getUser(), Map.of(
+                ALLOW_GUEST_ACCESS_KEY, form.isAllowGuestAccess(),
                 SELF_REGISTRATION_KEY, form.isSelfRegistration(),
                 SELF_SERVICE_EMAIL_CHANGES_KEY, form.isSelfServiceEmailChanges(),
                 AUTO_CREATE_ACCOUNTS_KEY, form.isAutoCreateAccounts()
@@ -2362,6 +2364,7 @@ public class LoginController extends SpringActionController
 
     public static class SaveSettingsForm
     {
+        private boolean _allowGuestAccess;
         private boolean _selfRegistration;
         private boolean _selfServiceEmailChanges;
         private boolean _autoCreateAccounts;
@@ -2373,6 +2376,17 @@ public class LoginController extends SpringActionController
         private int[] _formConfigurations;
         private int[] _ssoConfigurations;
         private int[] _secondaryConfigurations;
+
+        public boolean isAllowGuestAccess()
+        {
+            return _allowGuestAccess;
+        }
+
+        @SuppressWarnings("unused")
+        public void setAllowGuestAccess(boolean allowGuestAccess)
+        {
+            _allowGuestAccess = allowGuestAccess;
+        }
 
         public boolean isSelfRegistration()
         {
@@ -2680,6 +2694,7 @@ public class LoginController extends SpringActionController
         public ApiResponse execute(Object o, BindException errors)
         {
             Map<String, Object> globalSettings = Map.of(
+                ALLOW_GUEST_ACCESS_KEY, AuthenticationManager.isGuestAccessAllowed(),
                 SELF_REGISTRATION_KEY, AuthenticationManager.isRegistrationEnabled(),
                 SELF_SERVICE_EMAIL_CHANGES_KEY, AuthenticationManager.isSelfServiceEmailChangesEnabled(),
                 AUTO_CREATE_ACCOUNTS_KEY, AuthenticationManager.isAutoCreateAccountsEnabled(),

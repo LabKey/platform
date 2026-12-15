@@ -28,7 +28,6 @@ public enum QueryAction
             public String toString() {return "import";}
         },
     deleteQuery,
-    propertiesQuery,
     exportRowsExcel,
     exportRowsXLSX,
     exportExcelTemplate,

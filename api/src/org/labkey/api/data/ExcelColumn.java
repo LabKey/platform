@@ -58,6 +58,7 @@ import org.labkey.api.query.QueryForm;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.QueryView;
 import org.labkey.api.query.UserSchema;
+import org.labkey.api.reader.ExcelFactory;
 import org.labkey.api.security.User;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.TestContext;
@@ -830,7 +831,7 @@ public class ExcelColumn extends RenderColumn
 
                         String expected = parseAndFormatExpected(expectedData[fieldIdx], ci);
                         Cell cell = excelRow.getCell(fieldIdx);
-                        String actual = formatter.formatCellValue(cell);
+                        String actual = ExcelFactory.formatCellValue(formatter, cell, null);
                         assertEquals("Incorrect Excel Value", expected, actual);
 
                         Object expectedObj = ci.convert(expected);

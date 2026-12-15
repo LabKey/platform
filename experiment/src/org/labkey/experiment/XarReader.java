@@ -60,8 +60,10 @@ import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.labkey.api.admin.FolderImportContext;
+import org.labkey.api.assay.AbstractAssayProvider;
 import org.labkey.api.assay.AssayProvider;
 import org.labkey.api.assay.AssayService;
+import org.labkey.api.assay.security.DesignAssayPermission;
 import org.labkey.api.collections.LongHashMap;
 import org.labkey.api.data.BeanObjectFactory;
 import org.labkey.api.data.Container;
@@ -115,7 +117,12 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
+import org.labkey.api.security.LimitedUser;
 import org.labkey.api.security.User;
+import org.labkey.api.security.permissions.PlatformDeveloperPermission;
+import org.labkey.api.security.roles.EditorRole;
+import org.labkey.api.security.roles.Role;
+import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.study.SpecimenService;
 import org.labkey.api.study.publish.StudyPublishService;
 import org.labkey.api.util.DateUtil;
@@ -2177,7 +2184,15 @@ public class XarReader extends AbstractXarImporter
                 protocol = ensuredExpProtocol.getDataObject();
             }
             else
+            {
+                // Match the assay designer: design permission, plus platform developer for transform scripts
+                if (AssayService.get().getProvider(new ExpProtocolImpl(xarProtocol)) != null &&
+                        !getContainer().hasPermission(getUser(), DesignAssayPermission.class))
+                    throw new XarFormatException("You must have permission to design assays to import the assay design with LSID '" + protocolLSID + "'.");
+                if (hasTransformScript(xarProtocol) && !getContainer().hasPermission(getUser(), PlatformDeveloperPermission.class))
+                    throw new XarFormatException("You must be a platform developer or site admin to import the protocol with LSID '" + protocolLSID + "' because it configures transform scripts.");
                 protocol = ExperimentServiceImpl.get().saveProtocol(getUser(), xarProtocol);
+            }
 
             getLog().debug("Finished loading Protocol with LSID '{}'", protocolLSID);
         }
@@ -2308,6 +2323,13 @@ public class XarReader extends AbstractXarImporter
     private String trimString(String s)
     {
         return s == null ? null : s.trim();
+    }
+
+    private static boolean hasTransformScript(Protocol protocol)
+    {
+        String suffix = "#" + AbstractAssayProvider.TRANSFORM_SCRIPT_PROPERTY_NAME;
+        return protocol.retrieveObjectProperties().entrySet().stream()
+                .anyMatch(e -> e.getKey().endsWith(suffix) && StringUtils.isNotBlank(e.getValue().getStringValue()));
     }
 
     private Protocol readProtocol(ProtocolBaseType p) throws XarFormatException, SQLException
@@ -2684,6 +2706,88 @@ public class XarReader extends AbstractXarImporter
             }
         }
 
+        // Creating an assay design via XAR requires DesignAssayPermission; plain protocols need only Insert
+        @Test
+        public void testAssayProtocolImportRequiresDesignPermission() throws Exception
+        {
+            User admin = TestContext.get().getUser();
+            Role designer = RoleManager.getRole("org.labkey.assay.security.AssayDesignerRole");
+            assertNotNull("AssayDesignerRole not registered", designer);
+            User editor = new LimitedUser(admin, EditorRole.class);
+            User editorDesigner = new LimitedUser(admin, EditorRole.class, designer.getClass());
+
+            Container c = ContainerManager.createContainer(getParent(), "assayPermission", admin);
+            try
+            {
+                importXar(c, assayXar(), editor);
+                fail("Editor should not be able to import an assay design");
+            }
+            catch (XarFormatException expected)
+            {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("permission to design assays"));
+            }
+            assertTrue(ExperimentService.get().getExpProtocols(c).stream().noneMatch(p -> ASSAY_NAME.equals(p.getName())));
+
+            try
+            {
+                importXar(c, assayXar(true), editorDesigner);
+                fail("Non-developer should not be able to import an assay design with transform scripts");
+            }
+            catch (XarFormatException expected)
+            {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("platform developer"));
+            }
+
+            importXar(c, assayXar(), editorDesigner);
+            getProtocol(c, ASSAY_NAME);
+
+            String orphan = assayXar(true).replace("GeneralAssayProtocol", "NoSuchAssayProtocol").replace(ASSAY_NAME, "XarReaderTestOrphan");
+            try
+            {
+                importXar(c, orphan, editor);
+                fail("Script on an unresolved assay protocol should need platform developer");
+            }
+            catch (XarFormatException expected)
+            {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("platform developer"));
+            }
+
+            Container plain = ContainerManager.createContainer(getParent(), "plainProtocol", admin);
+            importXar(plain, xar(false), editor);
+            getProtocol(plain, PROTOCOL_NAME);
+        }
+
+        private static final String ASSAY_NAME = "XarReaderTestAssay";
+
+        private static String assayXar()
+        {
+            return assayXar(false);
+        }
+
+        private static String assayXar(boolean withScript)
+        {
+            String script = !withScript ? "" : """
+                            <exp:Properties>
+                                <exp:SimpleVal Name="TransformScript" OntologyEntryURI="urn:lsid:${LSIDAuthority}:GeneralAssayProtocol.Folder-${Container.RowId}:%1$s#TransformScript" ValueType="String">/tmp/transform.R</exp:SimpleVal>
+                            </exp:Properties>
+                """.formatted(ASSAY_NAME);
+            return """
+                <exp:ExperimentArchive xmlns:exp="http://cpas.fhcrc.org/exp/xml" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <exp:ProtocolDefinitions>
+                        <exp:Protocol rdf:about="urn:lsid:${LSIDAuthority}:GeneralAssayProtocol.Folder-${Container.RowId}:%1$s">
+                            <exp:Name>%1$s</exp:Name>
+                            <exp:ApplicationType>ExperimentRun</exp:ApplicationType>
+                            <exp:MaxInputMaterialPerInstance>1</exp:MaxInputMaterialPerInstance>
+                            <exp:MaxInputDataPerInstance>1</exp:MaxInputDataPerInstance>
+                            <exp:OutputMaterialType>Material</exp:OutputMaterialType>
+                            <exp:OutputDataType>Data</exp:OutputDataType>
+                %2$s
+                        </exp:Protocol>
+                    </exp:ProtocolDefinitions>
+                </exp:ExperimentArchive>
+                """.formatted(ASSAY_NAME, script);
+        }
+
         private static ExpProtocol getProtocol(Container c, String name)
         {
             return ExperimentService.get().getExpProtocols(c).stream()
@@ -2694,7 +2798,12 @@ public class XarReader extends AbstractXarImporter
 
         private static void importXar(Container c, String xml) throws ExperimentException
         {
-            XarSource source = new XarSource(TestCase.class.getName(), c, TestContext.get().getUser(), null)
+            importXar(c, xml, TestContext.get().getUser());
+        }
+
+        private static void importXar(Container c, String xml, User user) throws ExperimentException
+        {
+            XarSource source = new XarSource(TestCase.class.getName(), c, user, null)
             {
                 @Override
                 public ExperimentArchiveDocument getDocument() throws XmlException

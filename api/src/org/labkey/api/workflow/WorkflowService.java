@@ -20,11 +20,15 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
 import org.labkey.api.dataiterator.DataIteratorBuilder;
+import org.labkey.api.exp.api.ExpRun;
+import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.query.QueryWorkflowHandler;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.services.ServiceRegistry;
 
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Map;
 
 import static org.labkey.api.dataiterator.DetailedAuditLogDataIterator.AuditConfigs.AuditUserComment;
@@ -104,7 +108,31 @@ public interface WorkflowService extends QueryWorkflowHandler
     boolean actionWillAddSamples(Long actionId);
     boolean actionWillAddSources(Long actionId);
 
-    boolean isTaskAssayType(Long taskId, Long assayId);
+    /**
+     * Kanban 2260: rejects linking a run to a task that doesn't list its assay design, or a save that adds a run to a task
+     * already holding the most runs allowed. Inside a transaction it also locks the task, so concurrent imports into it are
+     * counted one at a time.
+     * @param excludedRunIds runs that mustn't count against the task: the run itself once saved, or one the save replaces or moves
+     * @param addsRun false when the save only replaces or re-saves a run already on the task (see {@link #addsTaskRun});
+     *                then only the assay design is checked, with no count or lock
+     */
+    void checkTaskAcceptsAssayRun(long taskId, long protocolId, @NotNull Collection<Long> excludedRunIds, boolean addsRun) throws ValidationException;
+
+    /**
+     * Kanban 2260: false when the run, or the run a re-import replaces, is already on the task, so a task over the runs
+     * limit at upgrade can still be corrected.
+     * @param replacedRunId set only when the provider replaces the earlier run on re-import
+     */
+    static boolean addsTaskRun(long taskId, @Nullable Long runId, @Nullable Long replacedRunId)
+    {
+        for (Long id : Arrays.asList(runId, replacedRunId))
+        {
+            ExpRun existing = id == null ? null : ExperimentService.get().getExpRun(id);
+            if (existing != null && existing.getReplacedByRun() == null && Long.valueOf(taskId).equals(existing.getWorkflowTaskId()))
+                return false;
+        }
+        return true;
+    }
 
     DataIteratorBuilder getSampleCreationDataIteratorBuilder(DataIteratorBuilder data, Container container, User user);
 
