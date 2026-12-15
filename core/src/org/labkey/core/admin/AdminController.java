@@ -12304,7 +12304,13 @@ public class AdminController extends SpringActionController
             if (limiter.getDelay() > MAX_LOG_DELAY_MS)
                 return null;
             String s = text.get();
-            if (s.length() > MAX_REPORT_CHARS || !limiter.tryAddIfDelayAtMost(s.length(), MAX_LOG_DELAY_MS))
+            if (s.length() > MAX_REPORT_CHARS)
+            {
+                // Charge the formatting cost anyway, or repeated oversized reports never trip the check above
+                limiter.tryAdd(MAX_REPORT_CHARS);
+                return null;
+            }
+            if (!limiter.tryAddIfDelayAtMost(s.length(), MAX_LOG_DELAY_MS))
                 return null;
             return s;
         }
@@ -12737,7 +12743,11 @@ public class AdminController extends SpringActionController
             RateLimiter limiter = new RateLimiter("CSP report test", BaseContentSecurityPolicyReportAction.LOG_RATE);
             String oversized = "a".repeat(BaseContentSecurityPolicyReportAction.MAX_REPORT_CHARS + 1);
             assertNull(BaseContentSecurityPolicyReportAction.reserveLogBudget(limiter, () -> oversized));
-            assertEquals("Dropped report consumed budget", 0, limiter.getCount());
+            assertTrue("Dropped report should exhaust the budget", limiter.getDelay() > BaseContentSecurityPolicyReportAction.MAX_LOG_DELAY_MS);
+
+            boolean[] formatted = {false};
+            assertNull(BaseContentSecurityPolicyReportAction.reserveLogBudget(limiter, () -> { formatted[0] = true; return "a"; }));
+            assertFalse("Report formatted despite exhausted budget", formatted[0]);
         }
     }
 
