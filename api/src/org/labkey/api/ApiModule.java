@@ -25,6 +25,7 @@ import org.json.JSONObject;
 import org.labkey.api.action.ApiQueryResponse;
 import org.labkey.api.action.ApiResponseWriter;
 import org.labkey.api.action.ApiXmlWriter;
+import org.labkey.api.action.BaseViewAction;
 import org.labkey.api.action.ConcurrencyLimiter;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.SubfolderWriter;
@@ -208,12 +209,12 @@ import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.Formats;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
+import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.IntegerUtils;
 import org.labkey.api.util.JSoupUtil;
 import org.labkey.api.util.JobRunner;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.JspTestCase;
-import org.labkey.api.util.KeySharingJSONTokener;
 import org.labkey.api.util.MailHelper;
 import org.labkey.api.util.MailMetrics;
 import org.labkey.api.util.MemTracker;
@@ -445,6 +446,7 @@ public class ApiModule extends CodeOnlyModule
             AuthenticationManager.ParsePositiveTest.class,
             AuthenticationManager.ReauthTokenTest.class,
             BaseServerProperties.TestCase.class,
+            BaseViewAction.TestCase.class,
             BatchSize.TestCase.class,
             BooleanFormat.TestCase.class,
             BoundMap.TestCase.class,
@@ -487,6 +489,7 @@ public class ApiModule extends CodeOnlyModule
             GenerateUniqueDataIterator.TestCase.class,
             GUID.TestCase.class,
             HelpTopic.TestCase.class,
+            HtmlStringBuilder.TestCase.class,
             ImpersonationTestCase.class,
             IntegerUtils.TestCase.class,
             JSONDataLoader.HeaderMatchTest.class,
@@ -497,7 +500,6 @@ public class ApiModule extends CodeOnlyModule
             JobRunner.TestCase.class,
             JsonTest.class,
             JsonUtil.TestCase.class,
-            KeySharingJSONTokener.TestCase.class,
             LabKeyKaptchaServlet.TestCase.class,
             LabKeySQLFragment.TestCase.class,
             LimitedUser.TestCase.class,

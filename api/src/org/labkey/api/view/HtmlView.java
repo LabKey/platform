@@ -57,7 +57,7 @@ public class HtmlView extends WebPartView<Object>
         setTitle(title);
     }
 
-    public HtmlView()
+    protected HtmlView()
     {
         super(FrameType.DIV);
     }

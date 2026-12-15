@@ -758,8 +758,7 @@ public class PublishResultsQueryView extends QueryView
                 }
             }
 
-            HtmlStringBuilder builder = HtmlStringBuilder.of()
-                .unsafeAppend("<p>The Sample ID in this row does");
+            HtmlStringBuilder builder = HtmlStringBuilder.unsafe("<p>The Sample ID in this row does");
             if (!isSampleMatched)
                 builder.unsafeAppend(" <strong>not</strong>");
             builder.unsafeAppend(" match a sample in the study.</p>");

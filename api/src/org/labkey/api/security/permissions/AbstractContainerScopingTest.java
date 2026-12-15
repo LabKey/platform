@@ -102,6 +102,7 @@ public abstract class AbstractContainerScopingTest extends Assert
     private final List<Container> _containers = new ArrayList<>();
     private final List<User> _users = new ArrayList<>();
     private final List<Pair<User, Class<? extends Role>>> _rootRoleGrants = new ArrayList<>();
+    private JunitUtil.Restorer _guestAccess = null;
 
     /** The site-admin user (from {@link TestContext}) that owns the test fixtures. */
     protected User getAdmin()
@@ -299,6 +300,19 @@ public abstract class AbstractContainerScopingTest extends Assert
 
         _containers.forEach(AbstractContainerScopingTest::deleteQuietly);
         _containers.clear();
+
+        if (_guestAccess != null)
+        {
+            _guestAccess.close();
+            _guestAccess = null;
+        }
+    }
+
+    /** Allow guest access for the rest of the test, for tests that act as the guest. Restored after the test. */
+    protected void allowGuestAccess()
+    {
+        if (_guestAccess == null)
+            _guestAccess = JunitUtil.allowGuestAccess();
     }
 
     private static void deleteQuietly(Container c)
