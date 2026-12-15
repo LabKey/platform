@@ -19,9 +19,9 @@ package org.labkey.api.exp.query;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.junit.AfterClass;
+import org.junit.After;
 import org.junit.Assert;
-import org.junit.BeforeClass;
+import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.collections.CaseInsensitiveTreeMap;
 import org.labkey.api.data.AbstractTableInfo;
@@ -334,20 +334,20 @@ public class SamplesSchema extends AbstractExpSchema implements UserSchema.HasCo
         private static final String TEXT_FIELD = "TextLookup";
         private static final String INT_FIELD = "IntLookup";
 
-        private static Container _c;
-        private static User _user;
-        private static ExpSampleType _st;
+        private Container _c;
+        private User _user;
+        private ExpSampleType _st;
 
-        @BeforeClass
-        public static void setUp() throws ExperimentException
+        @Before
+        public void setUp() throws ExperimentException
         {
             _c = JunitUtil.getTestContainer();
             _user = TestContext.get().getUser();
             _st = SampleTypeTestHelper.create(_c, _user, "LookupFK" + GUID.makeHash(), new GWTPropertyDescriptor(TEXT_FIELD, "string"), new GWTPropertyDescriptor(INT_FIELD, "int"));
         }
 
-        @AfterClass
-        public static void tearDown()
+        @After
+        public void tearDown()
         {
             if (null != _st)
                 _st.delete(_user);
