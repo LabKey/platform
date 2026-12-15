@@ -29,6 +29,7 @@ import java.net.FileNameMap;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -162,18 +163,43 @@ public class MimeMap implements FileNameMap
     }
 
 
-    // nosniff keeps browsers from treating these as markup
     private static final Set<String> INLINE_TYPES = Set.of(MimeType.HTML.getContentType(), MimeType.PLAIN.getContentType(), MimeType.JSON.getContentType(),
             "text/csv", "text/comma-separated-values", "text/tab-separated-values");
-    // Browsers only display or download media; SVG, the one that can hold script, is scanned on upload
+
     private static final List<String> INLINE_TYPE_PREFIXES = List.of("image/", "audio/", "video/");
 
     /** GH Issue 1972: true if a response of this content type may be served inline; any other type must be sent as an attachment */
     public static boolean canInline(@Nullable String contentType)
     {
-        String baseType = StringUtils.substringBefore(StringUtils.trimToEmpty(contentType), ";").trim().toLowerCase();
+        String baseType = baseType(contentType);
         MimeType mimeType = mimeTypeMap.get(baseType);
         return (null != mimeType && mimeType.canInline()) || INLINE_TYPES.contains(baseType) || INLINE_TYPE_PREFIXES.stream().anyMatch(baseType::startsWith);
+    }
+
+    /**
+     * GH Issue 1972: true if a browser rendering this type may run script from it: HTML, or any XML, which can hold
+     * XHTML or SVG elements and XSLT. PDF script runs in the viewer's sandbox and JavaScript runs only when a page loads it.
+     */
+    public static boolean mayContainBrowserScript(@Nullable String contentType)
+    {
+        String baseType = baseType(contentType);
+        return baseType.contains("html") || isXmlType(baseType);
+    }
+
+    public static boolean mayContainBrowserScript(@NotNull MimeType type)
+    {
+        return mayContainBrowserScript(type.getContentType());
+    }
+
+    static boolean isXmlType(String baseType)
+    {
+        return "text/xml".equals(baseType) || "application/xml".equals(baseType) || "text/xsl".equals(baseType) || baseType.endsWith("+xml");
+    }
+
+    // Locale.ROOT, since a Turkish default locale lowercases "IMAGE/SVG+XML" to "ımage/svg+xml"
+    static String baseType(@Nullable String contentType)
+    {
+        return StringUtils.substringBefore(StringUtils.trimToEmpty(contentType), ";").trim().toLowerCase(Locale.ROOT);
     }
 
     public MimeType getMimeType(String extn)
@@ -336,6 +362,19 @@ public class MimeMap implements FileNameMap
             for (String type : Arrays.asList(null, "", "text/xml", "application/xml", "application/xhtml+xml", "application/rss+xml", "text/xsl",
                     "application/octet-stream", "application/javascript", "message/rfc822", "text/x-server-parsed-html"))
                 assertFalse(type, canInline(type));
+        }
+
+        @Test
+        public void testMayContainBrowserScript()
+        {
+            for (String type : Arrays.asList("text/html", "TEXT/HTML; charset=UTF-8", "text/x-server-parsed-html", "image/svg+xml", "text/xml",
+                    "application/xml", "application/xhtml+xml", "application/rss+xml", "text/xsl"))
+                assertTrue(type, mayContainBrowserScript(type));
+            for (String type : Arrays.asList(null, "", "text/plain", "application/json", "text/csv", "image/png", "application/pdf",
+                    "application/javascript", "text/javascript", "application/octet-stream"))
+                assertFalse(type, mayContainBrowserScript(type));
+            assertTrue(mayContainBrowserScript(MimeType.SVG));
+            assertFalse(mayContainBrowserScript(MimeType.PNG));
         }
     }
 }

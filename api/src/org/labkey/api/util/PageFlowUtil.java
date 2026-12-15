@@ -2531,35 +2531,24 @@ public class PageFlowUtil
 
 
     /**
-     * GH Issue 1972: true for markup a browser can run script from that may also be served inline (other markup is always sent
+     * GH Issue 1972: true for {@link MimeMap#mayContainBrowserScript} types that may also be served inline (the rest are always sent
      * as an attachment); uploads of these must pass {@link #findScriptInFile} unless the user is a trusted browser developer
      */
     public static boolean isScriptCheckedType(@Nullable String contentType)
     {
-        String baseType = baseContentType(contentType);
-        return (isXmlType(baseType) || baseType.contains("html")) && MimeMap.canInline(baseType);
-    }
-
-    private static boolean isXmlType(String baseType)
-    {
-        return "text/xml".equals(baseType) || "application/xml".equals(baseType) || baseType.endsWith("+xml");
+        return MimeMap.mayContainBrowserScript(contentType) && MimeMap.canInline(contentType);
     }
 
     /** Returns a message for each kind of script found in a file of a {@link #isScriptCheckedType} type; unparseable XML reports one too, since it can't be cleared */
     public static @NotNull List<String> findScriptInFile(@Nullable String contentType, byte[] content)
     {
-        String baseType = baseContentType(contentType);
+        String baseType = MimeMap.baseType(contentType);
         List<String> script = new ArrayList<>();
-        if (isXmlType(baseType))
+        if (MimeMap.isXmlType(baseType))
             findSvgScript(content, script);
-        else if (baseType.contains("html"))
+        else if (MimeMap.mayContainBrowserScript(baseType))
             validateHtml(new String(content, StringUtilsLabKey.DEFAULT_CHARSET), new ArrayList<>(), script);
         return script;
-    }
-
-    private static String baseContentType(@Nullable String contentType)
-    {
-        return StringUtils.substringBefore(StringUtils.trimToEmpty(contentType), ";").trim().toLowerCase();
     }
 
     private static void findSvgScript(byte[] content, Collection<String> script)
