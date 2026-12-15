@@ -415,6 +415,7 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
@@ -1716,6 +1717,9 @@ public class AdminController extends SpringActionController
     @RequiresPermission(AdminPermission.class)
     public class ViewValidationResultsAction extends SimpleViewAction<ViewValidationResultsForm>
     {
+        // Reports written before GH Issue 1972 start with this fixed block, which validateHtml rejects
+        private static final Pattern LEGACY_REPORT_STYLE = Pattern.compile("\\A<style type=\"text/css\">\\s*ul \\{list-style-type: none; padding-left: 5px;}\\s*</style>");
+
         @Override
         public ModelAndView getView(ViewValidationResultsForm form, BindException errors) throws Exception
         {
@@ -1724,6 +1728,9 @@ public class AdminController extends SpringActionController
                 throw new NotFoundException("Status file not found");
             if (!getContainer().equals(statusFile.lookupContainer()))
                 throw new UnauthorizedException("Wrong container");
+            // GH Issue 1972: any other job's log can sit beside user-supplied HTML
+            if (!isSiteValidationJob(statusFile))
+                throw new NotFoundException("Not a site validation job");
 
             String logFilePath = statusFile.getFilePath();
             String htmlFilePath = FileUtil.getBaseName(logFilePath) + ".html";
@@ -1731,7 +1738,32 @@ public class AdminController extends SpringActionController
 
             if (!htmlFile.exists())
                 throw new NotFoundException("Results file not found");
-            return new HtmlView(HtmlString.unsafe(PageFlowUtil.getFileContentsAsString(htmlFile)));
+
+            // The results file is written to the pipeline root, where users with write access can replace it
+            String html = PageFlowUtil.getFileContentsAsString(htmlFile);
+            List<String> script = new ArrayList<>();
+            PageFlowUtil.validateHtml(LEGACY_REPORT_STYLE.matcher(html).replaceFirst(""), new ArrayList<>(), script);
+            if (!script.isEmpty())
+                throw new NotFoundException("Results file is not a site validation report");
+            return new HtmlView(HtmlString.unsafe(html));
+        }
+
+        // A job's data URL is set server-side from its getStatusHref(); only SiteValidationJob's points here
+        private boolean isSiteValidationJob(PipelineStatusFile statusFile)
+        {
+            String dataUrl = statusFile.getDataUrl();
+            if (dataUrl == null || !dataUrl.startsWith("/"))
+                return false;
+            try
+            {
+                ActionURL url = new ActionURL(dataUrl);
+                ActionURL expected = new ActionURL(ViewValidationResultsAction.class, getContainer());
+                return expected.getController().equals(url.getController()) && expected.getAction().equals(url.getAction());
+            }
+            catch (IllegalArgumentException e)
+            {
+                return false;
+            }
         }
 
         @Override

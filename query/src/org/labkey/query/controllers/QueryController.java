@@ -8134,7 +8134,7 @@ public class QueryController extends SpringActionController
         }
     }
 
-    public static class ParseForm extends PromptForm implements ApiJsonForm
+    public static class ParseForm extends PromptForm
     {
         String expression = "";
         Map<FieldKey, JdbcType> columnMap = new HashMap<>();
@@ -8212,6 +8212,8 @@ public class QueryController extends SpringActionController
         @Override
         public void bindJson(JSONObject json)
         {
+            super.bindJson(json);
+
             if (json.has("expression"))
                 setExpression(json.getString("expression"));
             if (json.has("phiColumns"))
@@ -8231,10 +8233,6 @@ public class QueryController extends SpringActionController
                     }
                 }
             }
-            if (json.has("prompt"))
-                setPrompt(json.getString("prompt"));
-            if (json.has("conversationId"))
-                setConversationId(json.getString("conversationId"));
             if (json.has("domainFields"))
                 setDomainFields(json.getJSONArray("domainFields"));
             if (json.has("field"))
@@ -9108,6 +9106,15 @@ public class QueryController extends SpringActionController
         public void setSchemaName(String schemaName)
         {
             this.schemaName = schemaName;
+        }
+
+        @Override
+        public void bindJson(JSONObject json)
+        {
+            super.bindJson(json);
+
+            if (json.has("schemaName"))
+                setSchemaName(json.getString("schemaName"));
         }
     }
 
