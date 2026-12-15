@@ -211,8 +211,8 @@ public class MimeMap implements FileNameMap
     public boolean canInlineFor(String filename)
     {
         MimeType mime = getMimeTypeFor(filename);
-        // Don't allow inlining of HTML due to script injection concerns - see issue 38714
-        return mime != null && mime.canInline() && mime != MimeMap.MimeType.HTML;
+        // By default don't inline files with browser script
+        return mime != null && mime.canInline() && !mayContainBrowserScript(mime);
     }
 
 
@@ -341,6 +341,9 @@ public class MimeMap implements FileNameMap
             assertTrue(m.isInlineImageFor("photo.jpg"));
             assertTrue(m.isInlineImageFor("photo.svg"));
             assertFalse(m.isInlineImageFor("file.html"));
+            assertTrue(m.canInlineFor("photo.jpg"));
+            assertFalse(m.canInlineFor("drawing.svg"));
+            assertFalse(m.canInlineFor("file.html"));
             MimeType pdf = m.getMimeType("pdf");
             assertTrue(pdf.canInline());
             assertFalse(pdf.isInlineImage());
