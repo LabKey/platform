@@ -15,12 +15,14 @@
  */
 package org.labkey.study.controllers;
 
+import jakarta.servlet.http.HttpSession;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.labkey.api.action.ApiJsonForm;
 import org.labkey.api.action.ApiResponse;
 import org.labkey.api.action.ApiSimpleResponse;
 import org.labkey.api.action.ApiUsageException;
@@ -28,7 +30,6 @@ import org.labkey.api.action.FormHandlerAction;
 import org.labkey.api.action.Marshal;
 import org.labkey.api.action.Marshaller;
 import org.labkey.api.action.MutatingApiAction;
-import org.labkey.api.action.ApiJsonForm;
 import org.labkey.api.action.ReadOnlyApiAction;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerFilter;
@@ -63,7 +64,6 @@ import org.labkey.study.query.DataspaceQuerySchema;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 
-import jakarta.servlet.http.HttpSession;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -101,6 +101,9 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public ApiResponse execute(ParticipantCategorySpecification form, BindException errors) throws Exception
         {
+            if (!form.isNew())
+                throw new IllegalArgumentException("RowId must not be specified when creating a category, use updateParticipantCategory instead");
+
             ApiSimpleResponse resp = new ApiSimpleResponse();
 
             form.setContainer(getContainer().getId());
@@ -362,8 +365,6 @@ public class ParticipantGroupController extends BaseStudyController
      */
     public static class DeleteParticipantCategories extends FormHandlerAction<QueryForm>
     {
-        private ActionURL _returnUrl;
-
         @Override
         public void validateCommand(QueryForm target, Errors errors)
         {
@@ -372,15 +373,11 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public boolean handlePost(QueryForm form, BindException errors) throws Exception
         {
-            _returnUrl = form.getReturnActionURL();
-
-            DbScope scope = StudySchema.getInstance().getSchema().getScope();
-
-            try (DbScope.Transaction transaction = scope.ensureTransaction())
+            try (DbScope.Transaction transaction = StudySchema.getInstance().getSchema().getScope().ensureTransaction())
             {
-                for (String survey : DataRegionSelection.getSelected(getViewContext(), true))
+                for (String id : DataRegionSelection.getSelected(getViewContext(), true))
                 {
-                    int rowId = NumberUtils.toInt(survey);
+                    int rowId = NumberUtils.toInt(id);
                     ParticipantCategoryImpl category = ParticipantGroupManager.getInstance().getParticipantCategory(getContainer(), getUser(), rowId);
 
                     if (category != null)
@@ -394,7 +391,7 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public URLHelper getSuccessURL(QueryForm form)
         {
-            return _returnUrl;
+            return form.getReturnActionURL();
         }
     }
 
@@ -1237,11 +1234,13 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public ApiResponse execute(UpdateParticipantGroupForm form, BindException errors) throws Exception
         {
-            ParticipantGroup participantGroup = ParticipantGroupManager.getInstance().getParticipantGroup(getContainer(), getUser(), form.getRowId());
-            if (participantGroup == null)
+            ParticipantGroup cached = ParticipantGroupManager.getInstance().getParticipantGroup(getContainer(), getUser(), form.getRowId());
+            if (cached == null)
             {
                 throw new NotFoundException("Could not find participant group with rowId " + form.getRowId());
             }
+            // Edit a copy: the cached group is shared, and the save may still be rejected
+            ParticipantGroup participantGroup = new ParticipantGroup(cached);
             Set<String> participantIds = new HashSet<>(Arrays.asList(form.getParticipantIds() == null ? participantGroup.getParticipantIds() : form.getParticipantIds()));
             if (form.getEnsureParticipantIds() != null)
             {
@@ -1284,8 +1283,6 @@ public class ParticipantGroupController extends BaseStudyController
      */
     public static class DeleteParticipantGroups extends FormHandlerAction<QueryForm>
     {
-        private ActionURL _returnUrl;
-
         @Override
         public void validateCommand(QueryForm target, Errors errors)
         {
@@ -1294,16 +1291,11 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public boolean handlePost(QueryForm form, BindException errors) throws Exception
         {
-            _returnUrl = form.getReturnActionURL();
-
-            DbScope scope = StudySchema.getInstance().getSchema().getScope();
-
-            try (DbScope.Transaction transaction = scope.ensureTransaction())
+            try (DbScope.Transaction transaction = StudySchema.getInstance().getSchema().getScope().ensureTransaction())
             {
-                for (String survey : DataRegionSelection.getSelected(getViewContext(), true))
+                for (String id : DataRegionSelection.getSelected(getViewContext(), true))
                 {
-                    int rowId = NumberUtils.toInt(survey);
-
+                    int rowId = NumberUtils.toInt(id);
                     ParticipantGroup group = ParticipantGroupManager.getInstance().getParticipantGroup(getContainer(), getUser(), rowId);
                     if (group != null)
                         ParticipantGroupManager.getInstance().deleteParticipantGroup(getContainer(), getUser(), group);
@@ -1317,7 +1309,7 @@ public class ParticipantGroupController extends BaseStudyController
         @Override
         public URLHelper getSuccessURL(QueryForm form)
         {
-            return _returnUrl;
+            return form.getReturnActionURL();
         }
     }
 

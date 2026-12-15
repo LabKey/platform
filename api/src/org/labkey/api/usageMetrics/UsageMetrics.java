@@ -21,6 +21,7 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.settings.AppProps;
+import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.Formats;
 import org.labkey.api.util.logging.LogHelper;
@@ -97,6 +98,9 @@ public class UsageMetrics
     /** Logs slow suppliers in dev mode. A throwing supplier reports null and goes to mothership, so one broken metric doesn't drop the rest. */
     static @Nullable <T> T supply(@NotNull String path, @NotNull Supplier<T> supplier)
     {
+        if (ContextListener.isShuttingDown())
+            return null;
+
         boolean timed = AppProps.getInstance().isDevMode();
         long start = timed ? System.nanoTime() : 0;
         try

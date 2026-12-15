@@ -21,6 +21,7 @@ import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.URLHelper;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.writer.PrintWriters;
@@ -167,7 +168,7 @@ public abstract class AbstractFileUploadAction<FORM extends AbstractFileUploadAc
 
     private void export(FORM form, HttpServletResponse response) throws Exception
     {
-        response.reset();
+        ResponseHelper.resetContent(response);
         setContentType(response);
 
         try (OutputStream out = response.getOutputStream(); PrintWriter writer = PrintWriters.getPrintWriter(out))
@@ -313,7 +314,7 @@ public abstract class AbstractFileUploadAction<FORM extends AbstractFileUploadAc
 
     private void error(Writer writer, String message, int statusCode) throws IOException
     {
-        getViewContext().getResponse().reset();
+        ResponseHelper.resetContent(getViewContext().getResponse());
         getViewContext().getResponse().setContentType("text/plain");
         getViewContext().getResponse().setStatus(statusCode);
         writer.write(PageFlowUtil.jsString(message));

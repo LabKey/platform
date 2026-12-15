@@ -261,10 +261,13 @@ public enum UsageReportingLevel implements SafeToRenderEnum
 
                 LOG.debug("Checking whether to report metrics. Level: {}", level);
                 MothershipReport report = generateReport(level, target);
+
+                // Metrics skip during shutdown, so a report generated across it would be sent with nulls
+                if (ContextListener.isShuttingDown())
+                    return;
+
                 if (report != null)
                 {
-                    report.run();
-
                     _upgradeMessage = null;
                     _marketingUpdate = null;
 

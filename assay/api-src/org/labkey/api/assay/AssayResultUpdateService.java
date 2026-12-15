@@ -335,9 +335,12 @@ public class AssayResultUpdateService extends DefaultQueryUpdateService
         Map<String, Object> oldRowMap,
         @Nullable Map<Enum, Object> configParameters,
         @Nullable Map<String, Object> extraScriptContext
-    ) throws InvalidKeyException, QueryUpdateServiceException, SQLException
+    ) throws InvalidKeyException, ValidationException, QueryUpdateServiceException, SQLException
     {
         ExpRun run = getRun(oldRowMap, user, DeletePermission.class);
+
+        if (!container.allowRowMutationForContainer(run.getContainer()))
+            throw new ValidationException("Assay results being deleted are from a different container.");
 
         AssayService.get().onBeforeAssayResultDelete(container, user, run, oldRowMap);
 

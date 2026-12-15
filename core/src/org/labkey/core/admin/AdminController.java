@@ -345,6 +345,7 @@ import org.labkey.core.portal.ProjectController;
 import org.labkey.core.query.CoreQuerySchema;
 import org.labkey.core.query.PostgresUserSchema;
 import org.labkey.core.reports.ExternalScriptEngineDefinitionImpl;
+import org.labkey.core.reports.ScriptEngineManagerImpl;
 import org.labkey.core.security.AllowedExternalResourceHosts;
 import org.labkey.core.security.AllowedExternalResourceHosts.AllowedHost;
 import org.labkey.core.security.BlockListFilter;
@@ -3003,8 +3004,8 @@ public class AdminController extends SpringActionController
 
             HtmlStringBuilder html = HtmlStringBuilder.of();
 
-            html.append(createHtmlFragment(A(cl("labkey-text-link").at(href, "#").id("clearAllCaches"), "Clear Caches and Refresh")));
-            html.append(createHtmlFragment(A(cl("labkey-text-link").at(href, "#").id("refreshPage"), "Refresh")));
+            html.append(A(cl("labkey-text-link").at(href, "#").id("clearAllCaches"), "Clear Caches and Refresh"));
+            html.append(A(cl("labkey-text-link").at(href, "#").id("refreshPage"), "Refresh"));
             html.append(createHtmlFragment(
                 SPAN(at(style, "display:none; margin-left:8px;").id("cacheSpinner"),
                     SPAN(at(style, "display:inline-block; width:14px; height:14px; border:2px solid #ccc; border-top-color:#333; border-radius:50%; animation:lk-spin 0.7s linear infinite; vertical-align:middle;"))),
@@ -3552,7 +3553,7 @@ public class AdminController extends SpringActionController
             // Give Troubleshooters (and ImpersonatingTroubleshooters) read permissions in all containers so they can
             // see attachment counts by parent type plus details. I don't love poking an elevated user into the
             // ViewContext, but this is the only way I could get DataRegion to see read permission on tables that are
-            // wrapped by a query (e.g., core.Documents used by DocumentsGroupedByParentType.sql).
+            // wrapped by a query (e.g., core.Attachments used by AttachmentsGroupedByParentType.sql).
             context.setUser(ElevatedUser.getElevatedUser(context.getUser(), ReaderRole.class));
             super.setViewContext(context);
         }
@@ -3571,31 +3572,31 @@ public class AdminController extends SpringActionController
         @SuppressWarnings("unused") // Invoked via reflection
         public AttachmentsAction()
         {
-            super("DocumentsGroupedByParentTypeAdmin");
+            super("AttachmentsGroupedByParentTypeAdmin");
         }
 
         @Override
         public void addNavTrail(NavTree root)
         {
-            addAdminNavTrail(root, "Documents Grouped by Parent Type", getClass());
+            addAdminNavTrail(root, "Attachments Grouped by Parent Type", getClass());
         }
     }
 
-    @SuppressWarnings("unused") // Linked from core.DocumentsGroupedByParentTypeAdmin
+    @SuppressWarnings("unused") // Linked from core.AttachmentsGroupedByParentTypeAdmin
     @RequiresPermission(TroubleshooterPermission.class)
     public class AttachmentsForTypeAction extends AbstractAttachmentQueryAction
     {
         @SuppressWarnings("unused") // Invoked via reflection
         public AttachmentsForTypeAction()
         {
-            super("Documents");
+            super("Attachments");
         }
 
         @Override
         public void addNavTrail(NavTree root)
         {
             String parentType = getViewContext().getActionURL().getParameter("core.ParentType~eq");
-            addAdminNavTrail(root, parentType != null ? "Documents Belonging to Parent Type \"" + parentType + "\"" : "Documents", getClass());
+            addAdminNavTrail(root, parentType != null ? "Attachments Belonging to Parent Type \"" + parentType + "\"" : "Attachments", getClass());
         }
     }
 
@@ -4778,6 +4779,7 @@ public class AdminController extends SpringActionController
     public static class RConfigForm
     {
         private Integer _reportEngine;
+        private Integer _transformEngine;
         private Integer _pipelineEngine;
         private boolean _overrideDefault;
 
@@ -4791,6 +4793,16 @@ public class AdminController extends SpringActionController
             _reportEngine = reportEngine;
         }
 
+        public Integer getTransformEngine()
+        {
+            return _transformEngine;
+        }
+
+        public void setTransformEngine(Integer transformEngine)
+        {
+            _transformEngine = transformEngine;
+        }
+
         public Integer getPipelineEngine()
         {
             return _pipelineEngine;
@@ -4799,6 +4811,26 @@ public class AdminController extends SpringActionController
         public void setPipelineEngine(Integer pipelineEngine)
         {
             _pipelineEngine = pipelineEngine;
+        }
+
+        public @Nullable Integer getEngine(LabKeyScriptEngineManager.EngineContext context)
+        {
+            return switch (context)
+            {
+                case report -> _reportEngine;
+                case transform -> _transformEngine;
+                case pipeline -> _pipelineEngine;
+            };
+        }
+
+        public static String contextLabel(LabKeyScriptEngineManager.EngineContext context)
+        {
+            return switch (context)
+            {
+                case report -> "reports";
+                case transform -> "transform scripts";
+                case pipeline -> "pipelines";
+            };
         }
 
         public boolean getOverrideDefault()
@@ -4826,11 +4858,28 @@ public class AdminController extends SpringActionController
         {
             if (form.getOverrideDefault())
             {
-                if (form.getReportEngine() == null)
-                    errors.reject(ERROR_MSG, "Please select a valid report engine configuration");
-                if (form.getPipelineEngine() == null)
-                    errors.reject(ERROR_MSG, "Please select a valid pipeline engine configuration");
+                LabKeyScriptEngineManager mgr = LabKeyScriptEngineManager.get();
+                for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
+                {
+                    Integer rowId = form.getEngine(context);
+                    if (rowId == null)
+                        errors.reject(ERROR_MSG, "Please select an engine configuration for " + RConfigForm.contextLabel(context));
+                    else
+                        rejectUnsupportedContext(mgr, rowId, context, errors);
+                }
             }
+        }
+
+        // Only a changed mapping is checked, so a folder mapped before the rule can still be saved
+        private void rejectUnsupportedContext(LabKeyScriptEngineManager mgr, @NotNull Integer rowId, LabKeyScriptEngineManager.EngineContext context, Errors errors)
+        {
+            ExternalScriptEngineDefinition def = mgr.getEngineDefinition(rowId, ExternalScriptEngineDefinition.Type.R);
+            if (def == null || ScriptEngineManagerImpl.supportsContext(def, context))
+                return;
+
+            ExternalScriptEngineDefinition current = mgr.getScopedEngine(getContainer(), "r", context, false);
+            if (current == null || !rowId.equals(current.getRowId()))
+                errors.reject(ERROR_MSG, "The engine '" + def.getName() + "' can't run " + RConfigForm.contextLabel(context) + " because its file exchange copies files");
         }
 
         @Override
@@ -4847,26 +4896,20 @@ public class AdminController extends SpringActionController
             {
                 try (DbScope.Transaction transaction = CoreSchema.getInstance().getSchema().getScope().ensureTransaction())
                 {
-                    if (rConfigForm.getOverrideDefault())
+                    for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
                     {
-                        ExternalScriptEngineDefinition reportEngine = mgr.getEngineDefinition(rConfigForm.getReportEngine(), ExternalScriptEngineDefinition.Type.R);
-                        ExternalScriptEngineDefinition pipelineEngine = mgr.getEngineDefinition(rConfigForm.getPipelineEngine(), ExternalScriptEngineDefinition.Type.R);
-
-                        if (reportEngine != null)
-                            mgr.setEngineScope(getContainer(), reportEngine, LabKeyScriptEngineManager.EngineContext.report);
-                        if (pipelineEngine != null)
-                            mgr.setEngineScope(getContainer(), pipelineEngine, LabKeyScriptEngineManager.EngineContext.pipeline);
-                    }
-                    else
-                    {
-                        // need to clear the current scope (if any)
-                        ExternalScriptEngineDefinition reportEngine = mgr.getScopedEngine(getContainer(), "r", LabKeyScriptEngineManager.EngineContext.report, false);
-                        ExternalScriptEngineDefinition pipelineEngine = mgr.getScopedEngine(getContainer(), "r", LabKeyScriptEngineManager.EngineContext.pipeline, false);
-
-                        if (reportEngine != null)
-                            mgr.removeEngineScope(getContainer(), reportEngine, LabKeyScriptEngineManager.EngineContext.report);
-                        if (pipelineEngine != null)
-                            mgr.removeEngineScope(getContainer(), pipelineEngine, LabKeyScriptEngineManager.EngineContext.pipeline);
+                        if (rConfigForm.getOverrideDefault())
+                        {
+                            ExternalScriptEngineDefinition engine = mgr.getEngineDefinition(rConfigForm.getEngine(context), ExternalScriptEngineDefinition.Type.R);
+                            if (engine != null)
+                                mgr.setEngineScope(getContainer(), engine, context);
+                        }
+                        else
+                        {
+                            ExternalScriptEngineDefinition engine = mgr.getScopedEngine(getContainer(), "r", context, false);
+                            if (engine != null)
+                                mgr.removeEngineScope(getContainer(), engine, context);
+                        }
                     }
                     transaction.commit();
                 }
@@ -9171,15 +9214,18 @@ public class AdminController extends SpringActionController
                                 LinkBuilder.labkeyLink("Create new empty module", getCreateURL()));
             }
 
-            HtmlStringBuilder docLink = HtmlStringBuilder.of();
-            docLink.unsafeAppend("<br><br>").append("Additional modules available, click ").append(new HelpTopic("defaultModules").getSimpleLinkHtml("here")).append(" to learn more.");
+            HtmlStringBuilder docLink = HtmlStringBuilder.unsafe("<br><br>")
+                .append("Additional modules available, click ").append(new HelpTopic("defaultModules").getSimpleLinkHtml("here")).append(" to learn more.");
 
-            HtmlStringBuilder knownDescription = HtmlStringBuilder.of()
-                .append("Each of these modules is installed and has a valid module file. ").append(managedLink).append(unmanagedLink).append(deleteInstructions).append(docLink);
+            HtmlStringBuilder knownDescription = HtmlStringBuilder.of("Each of these modules is installed and has a valid module file. ")
+                .append(managedLink)
+                .append(unmanagedLink)
+                .append(deleteInstructions)
+                .append(docLink);
             HttpView known = new ModulesView(knownModules, "Known", knownDescription.getHtmlString(), null, ignoreSet, filter);
 
-            HtmlStringBuilder unknownDescription = HtmlStringBuilder.of()
-                .append(1 == unknownModules.size() ? "This module" : "Each of these modules").append(" has been installed on this server " +
+            HtmlStringBuilder unknownDescription = HtmlStringBuilder.of(1 == unknownModules.size() ? "This module" : "Each of these modules")
+                .append(" has been installed on this server " +
                 "in the past but the corresponding module file is currently missing or invalid. Possible explanations: the " +
                 "module is no longer part of the deployed distribution, the module has been renamed, the server location where the module " +
                 "is stored is not accessible, or the module file is corrupted.")
@@ -12082,7 +12128,7 @@ public class AdminController extends SpringActionController
         {
             SQLFragment sql = new SQLFragment();
             DbSchema schema = tInfo.getSchema();
-            String comma = "";
+            SQLFragment.SqlSeparator comma = SQLFragment.sep("", ", ");
             List<String> updating = new ArrayList<>();
 
             for (String fieldName: fieldNames)
@@ -12093,9 +12139,8 @@ public class AdminController extends SpringActionController
                     updating.add(fieldName);
                     if (sql.isEmpty())
                         sql.unsafeAppend("UPDATE ").append(tInfo, "").unsafeAppend(" SET ");
-                    sql.append(comma)
+                    sql.append(comma.next())
                             .unsafeAppend(" ").appendIdentifier(col.getSelectIdentifier()).unsafeAppend(" = {fn timestampadd(SQL_TSI_HOUR, ").appendValue(delta).unsafeAppend(", ").appendIdentifier(col.getSelectIdentifier()).unsafeAppend(")}");
-                    comma = ", ";
                 }
             }
 

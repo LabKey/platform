@@ -56,7 +56,7 @@ import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.AdminPermission;
-import org.labkey.api.util.Pair;
+import org.labkey.api.util.LinkBuilder.Link;
 import org.labkey.api.util.ReentrantLockWithName;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.writer.ContainerUser;
@@ -125,6 +125,13 @@ public abstract class AbstractIssuesListDefDomainKind extends AbstractDomainKind
     public Set<PropertyStorageSpec> getBaseProperties(Domain domain)
     {
         return BASE_PROPERTIES;
+    }
+
+    // GH Issue 1928: issue history records the old value, so a rename would leave it out of step with the issue
+    @Override
+    public boolean allowTextChoiceValueRenames()
+    {
+        return false;
     }
 
     @Override
@@ -259,7 +266,7 @@ public abstract class AbstractIssuesListDefDomainKind extends AbstractDomainKind
     {
     }
 
-    public Map<String, List<Pair<String, ActionURL>>> getAdditionalDetailInfo(TableInfo tableInfo, int issueId)
+    public Map<String, List<Link>> getAdditionalDetailInfo(TableInfo tableInfo, int issueId)
     {
         return null;
     }

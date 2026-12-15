@@ -46,21 +46,19 @@ import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.util.JsonUtil;
+import org.labkey.api.util.ValueUtil;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.ViewBackgroundInfo;
 import org.labkey.api.view.ViewContext;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -793,7 +791,7 @@ public class DefaultExperimentSaveHandler implements ExperimentSaveHandler
         {
             // Submitted side is already coerced to the property's Java type; coerce the stored side the same way.
             Object storedValue = normalizeStored(entry.getKey(), material.getProperty(entry.getKey()));
-            if (!valuesEqual(storedValue, entry.getValue()))
+            if (!ValueUtil.valuesEqual(storedValue, entry.getValue()))
                 return true;
         }
         return false;
@@ -815,43 +813,6 @@ public class DefaultExperimentSaveHandler implements ExperimentSaveHandler
         {
             return value;
         }
-    }
-
-    private static boolean valuesEqual(Object stored, Object submitted)
-    {
-        if (Objects.equals(stored, submitted))
-            return true;
-        if (stored == null || submitted == null)
-            return false;
-        if (stored instanceof Date && submitted instanceof Date)
-            return ((Date) stored).getTime() == ((Date) submitted).getTime();
-        if (stored instanceof Number && submitted instanceof Number)
-        {
-            if (stored instanceof BigDecimal || submitted instanceof BigDecimal)
-                return new BigDecimal(stored.toString()).compareTo(new BigDecimal(submitted.toString())) == 0;
-            return ((Number) stored).doubleValue() == ((Number) submitted).doubleValue();
-        }
-        if (stored instanceof Collection<?> && submitted instanceof Collection<?>)
-        {
-            List<Object> remaining = new ArrayList<>((Collection<?>) stored);
-            for (Object s : (Collection<?>) submitted)
-            {
-                boolean found = false;
-                for (int i = 0; i < remaining.size(); i++)
-                {
-                    if (valuesEqual(remaining.get(i), s))
-                    {
-                        remaining.remove(i);
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found)
-                    return false;
-            }
-            return remaining.isEmpty();
-        }
-        return false;
     }
 
     @Override

@@ -61,6 +61,7 @@ public interface AssayDataCollector<ContextType extends AssayRunUploadContext>
     /** @return the name for this AssayDataCollector. Needs to be unique within the set of data collectors for any given import attempt */
     String getShortName();
 
+    // TODO: Should return HtmlString
     String getDescription(ContextType context);
 
     /** Map of original file name to file on disk */

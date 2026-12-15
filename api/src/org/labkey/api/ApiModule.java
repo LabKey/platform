@@ -25,6 +25,7 @@ import org.json.JSONObject;
 import org.labkey.api.action.ApiQueryResponse;
 import org.labkey.api.action.ApiResponseWriter;
 import org.labkey.api.action.ApiXmlWriter;
+import org.labkey.api.action.BaseViewAction;
 import org.labkey.api.action.ConcurrencyLimiter;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.SubfolderWriter;
@@ -45,16 +46,20 @@ import org.labkey.api.cache.NightlyRecalculatingSuppliers;
 import org.labkey.api.cache.SimpleKeyMappingCache;
 import org.labkey.api.cache.UserKeySimpleCache;
 import org.labkey.api.collections.ArrayListMap;
+import org.labkey.api.collections.BoundMap;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.CaseInsensitiveMapWrapper;
 import org.labkey.api.collections.CollectionUtils;
 import org.labkey.api.collections.DeltaTrackingMap;
 import org.labkey.api.collections.LabKeyCollectors;
+import org.labkey.api.collections.OneBasedList;
 import org.labkey.api.collections.Sampler;
+import org.labkey.api.collections.Sets;
 import org.labkey.api.collections.SwapQueue;
 import org.labkey.api.compliance.ComplianceService;
 import org.labkey.api.data.AbstractForeignKey;
+import org.labkey.api.data.AbstractTableInfo;
 import org.labkey.api.data.AccumulatingCommitTask;
 import org.labkey.api.data.Aggregate;
 import org.labkey.api.data.AsyncQueryRequest;
@@ -87,6 +92,7 @@ import org.labkey.api.data.RequestCancellation;
 import org.labkey.api.data.RepeatedCommitTaskMonitor;
 import org.labkey.api.data.ResultSetImpl;
 import org.labkey.api.data.ResultSetSelectorTestCase;
+import org.labkey.api.data.RowLocks;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.SqlExecutingSelector;
@@ -185,12 +191,14 @@ import org.labkey.api.settings.OptionalFeatureFlag;
 import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.settings.OptionalFeatureService.FeatureType;
 import org.labkey.api.settings.WriteableLookAndFeelProperties;
+import org.labkey.api.usageMetrics.CountDistribution;
 import org.labkey.api.usageMetrics.UsageMetrics;
 import org.labkey.api.util.ChecksumUtil;
 import org.labkey.api.util.Compress;
 import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.CspCommentScanner;
 import org.labkey.api.util.DateUtil;
+import org.labkey.api.util.DebugInfoDumper;
 import org.labkey.api.util.DomTestCase;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.ExtUtil;
@@ -200,6 +208,8 @@ import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.Formats;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
+import org.labkey.api.util.HtmlStringBuilder;
+import org.labkey.api.util.IntegerUtils;
 import org.labkey.api.util.JSoupUtil;
 import org.labkey.api.util.JobRunner;
 import org.labkey.api.util.JsonUtil;
@@ -214,6 +224,8 @@ import org.labkey.api.util.NumberUtilsLabKey;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.Path;
+import org.labkey.api.util.RateLimiter;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.SessionHelper;
 import org.labkey.api.util.SmtpTransportProvider;
 import org.labkey.api.util.StringExpressionFactory;
@@ -224,6 +236,7 @@ import org.labkey.api.util.SystemMaintenanceStartupListener;
 import org.labkey.api.util.TracedOperation;
 import org.labkey.api.util.URIUtil;
 import org.labkey.api.util.URLHelper;
+import org.labkey.api.util.ValueUtil;
 import org.labkey.api.util.VersionNumber;
 import org.labkey.api.util.XmlBeansUtil;
 import org.labkey.api.util.emailTemplate.EmailTemplate;
@@ -424,15 +437,19 @@ public class ApiModule extends CodeOnlyModule
     {
         return Set.of(
             AbstractAgentAction.TestCase.class,
+            AbstractTableInfo.TestCase.class,
             Aggregate.TestCase.class,
             ApiResponseWriter.TestCase.class,
             ApiXmlWriter.TestCase.class,
             ArrayListMap.TestCase.class,
             AssayResultsFileWriter.TestCase.class,
+            AuthenticationManager.ParsePositiveTest.class,
             AuthenticationManager.ReauthTokenTest.class,
             BaseServerProperties.TestCase.class,
+            BaseViewAction.TestCase.class,
             BatchSize.TestCase.class,
             BooleanFormat.TestCase.class,
+            BoundMap.TestCase.class,
             BuilderObjectFactory.TestCase.class,
             CacheManager.TestCase.class,
             CacheReplayCommitTask.TestCase.class,
@@ -471,7 +488,9 @@ public class ApiModule extends CodeOnlyModule
             GenerateUniqueDataIterator.TestCase.class,
             GUID.TestCase.class,
             HelpTopic.TestCase.class,
+            HtmlStringBuilder.TestCase.class,
             ImpersonationTestCase.class,
+            IntegerUtils.TestCase.class,
             JSONDataLoader.HeaderMatchTest.class,
             JSONDataLoader.MetadataTest.class,
             JSONDataLoader.RowTest.class,
@@ -481,6 +500,7 @@ public class ApiModule extends CodeOnlyModule
             JsonTest.class,
             JsonUtil.TestCase.class,
             KeySharingJSONTokener.TestCase.class,
+            LabKeyKaptchaServlet.TestCase.class,
             LabKeySQLFragment.TestCase.class,
             LimitedUser.TestCase.class,
             LookAheadDataIterator.TestCase.class,
@@ -497,6 +517,7 @@ public class ApiModule extends CodeOnlyModule
             MultiValuedRenderContext.TestCase.class,
             NameGenerator.TestCase.class,
             NumberUtilsLabKey.TestCase.class,
+            OneBasedList.TestCase.class,
             PageConfig.TestCase.class,
             PageFlowUtil.TestCase.class,
             Pair.TestCase.class,
@@ -504,11 +525,14 @@ public class ApiModule extends CodeOnlyModule
             PropertyType.TestCase.class,
             Query.TestCase.class,
             QueryProfiler.TestCase.class,
+            RateLimiter.TestCase.class,
             RReport.TestCase.class,
             RecompilingJspClassLoader.TestCase.class,
             RemoveDuplicatesDataIterator.DeDuplicateTestCase.class,
             RepeatedCommitTaskMonitor.TestCase.class,
             ReplacedRunFilter.TestCase.class,
+            ResponseHelper.TestCase.class,
+            Sets.TestCase.class,
             SQLFragment.UnitTestCase.class,
             Sampler.TestCase.class,
             SchemaKey.TestCase.class,
@@ -538,6 +562,7 @@ public class ApiModule extends CodeOnlyModule
             URIUtil.TestCase.class,
             UsageMetrics.TestCase.class,
             ValidEmail.TestCase.class,
+            ValueUtil.TestCase.class,
             VersionNumber.TestCase.class,
             ViewContext.TestCase.class,
             XmlBeansUtil.TestCase.class
@@ -578,7 +603,9 @@ public class ApiModule extends CodeOnlyModule
             ContainerKeySimpleCache.TestCase.class,
             ContainerManager.TestCase.class,
             ContentSecurityPolicyFilter.TestCase.class,
+            CountDistribution.TestCase.class,
             DataIteratorUtil.TableMapTestCase.class,
+            org.labkey.api.assay.transform.DataTransformService.ScriptLocationTestCase.class,
             DbSchema.DDLMethodsTestCase.class,
             DbSchema.SchemaCasingTestCase.class,
             DbSchema.TableSelectTestCase.class,
@@ -588,6 +615,7 @@ public class ApiModule extends CodeOnlyModule
             DbScope.PoolStatisticsTestCase.class,
             DbScope.TransactionTestCase.class,
             DbSequenceManager.TestCase.class,
+            DebugInfoDumper.TestCase.class,
             DisplayColumn.TestCase.class,
             DomTestCase.class,
             DomainTemplateGroup.TestCase.class,
@@ -624,6 +652,7 @@ public class ApiModule extends CodeOnlyModule
             ResultSetImpl.TestCase.class,
             ResultSetSelectorTestCase.class,
             RoleSet.TestCase.class,
+            RowLocks.TestCase.class,
             SearchScope.TestCase.class,
             SecurityManager.TestCase.class,
             SimpleQueryUpdateService.TestCase.class,

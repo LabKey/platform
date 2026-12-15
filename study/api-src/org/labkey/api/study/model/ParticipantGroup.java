@@ -37,6 +37,15 @@ import java.util.Set;
  */
 public class ParticipantGroup extends AbstractParticipantGroup<String>
 {
+    public ParticipantGroup()
+    {
+    }
+
+    public ParticipantGroup(ParticipantGroup group)
+    {
+        super(group);
+    }
+
     public Pair<FieldKey, String> getFilterColAndValue(Container container)
     {
         FieldKey key = FieldKey.fromParts(StudyService.get().getSubjectColumnName(container), getCategoryLabel());

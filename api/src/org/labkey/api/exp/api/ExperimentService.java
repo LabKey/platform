@@ -775,7 +775,7 @@ public interface ExperimentService extends ExperimentRunTypeSource
 
     ExpProtocolApplication getExpProtocolApplication(String lsid);
 
-    List<? extends ExpProtocolApplication> getExpProtocolApplicationsForProtocolLSID(String protocolLSID);
+    boolean hasProtocolApplications(String protocolLSID);
 
     List<? extends ExpData> getExpData(Container c);
 

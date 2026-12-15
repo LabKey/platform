@@ -57,7 +57,7 @@ public class FolderMenu extends NavTreeMenu
     }
 
     @Override
-    protected void renderView(Object model, HtmlWriter out) throws Exception
+    protected void renderView(Object model, HtmlWriter out)
     {
         NavTree root;
         List<NavTree> elements = getElements();

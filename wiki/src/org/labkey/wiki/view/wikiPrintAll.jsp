@@ -15,8 +15,9 @@
  * limitations under the License.
  */
 %>
-<%@ page import="org.apache.commons.lang3.StringUtils"%>
 <%@ page import="org.labkey.api.data.Container" %>
+<%@ page import="org.labkey.api.util.HtmlString" %>
+<%@ page import="org.labkey.api.util.HtmlStringBuilder" %>
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.JspView" %>
 <%@ page import="org.labkey.wiki.WikiController.PrintMultipleBean" %>
@@ -42,7 +43,7 @@
 <%  //print list of page titles with anchors at top
     for (WikiTree tree : bean.wikiTrees)
     {
-        out.print(unsafe(StringUtils.repeat("&nbsp;&nbsp;", tree.getDepth())));
+        out.print(HtmlStringBuilder.repeat(HtmlString.NBSP, tree.getDepth() * 2));
     %>
         <a href="#<%=h(tree.getName())%>"><%=h(tree.getTitle())%></a><br>
     <%

@@ -35,6 +35,7 @@ import org.labkey.api.miniprofiler.RequestInfo;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.util.MemTracker;
 import org.labkey.api.util.Path;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.URLHelper;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HttpView;
@@ -131,7 +132,7 @@ public class WebdavServlet extends HttpServlet
             {
             }
             LogManager.getRootLogger().error("Improper welcome URL: {}", AppProps.getInstance().getSiteWelcomePageUrlString());
-            try {response.reset();}catch(IllegalStateException x){/*pass*/}
+            try {ResponseHelper.resetContent(response);}catch(IllegalStateException x){/*pass*/}
         }
 
         ActionURL dispatchUrl = new ActionURL(DavController.name, method.toLowerCase(), null);

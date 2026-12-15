@@ -55,9 +55,15 @@ import org.fhcrc.cpas.exp.xml.SimpleValueCollectionType;
 import org.fhcrc.cpas.exp.xml.SimpleValueType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.AfterClass;
+import org.junit.Assert;
+import org.junit.BeforeClass;
+import org.junit.Test;
 import org.labkey.api.admin.FolderImportContext;
+import org.labkey.api.assay.AbstractAssayProvider;
 import org.labkey.api.assay.AssayProvider;
 import org.labkey.api.assay.AssayService;
+import org.labkey.api.assay.security.DesignAssayPermission;
 import org.labkey.api.collections.LongHashMap;
 import org.labkey.api.data.BeanObjectFactory;
 import org.labkey.api.data.Container;
@@ -111,12 +117,21 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
+import org.labkey.api.security.LimitedUser;
+import org.labkey.api.security.User;
+import org.labkey.api.security.permissions.PlatformDeveloperPermission;
+import org.labkey.api.security.roles.EditorRole;
+import org.labkey.api.security.roles.Role;
+import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.study.SpecimenService;
 import org.labkey.api.study.publish.StudyPublishService;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.TestContext;
+import org.labkey.api.util.XmlBeansUtil;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.experiment.api.AliasInsertHelper;
 import org.labkey.experiment.api.Data;
@@ -148,6 +163,7 @@ import org.labkey.experiment.pipeline.MoveRunsPipelineJob;
 import org.labkey.experiment.xar.AbstractXarImporter;
 import org.labkey.experiment.xar.AutoFileLSIDReplacer;
 import org.labkey.experiment.xar.XarExpander;
+import org.labkey.vfs.FileLike;
 
 import javax.xml.namespace.QName;
 import java.io.File;
@@ -219,15 +235,15 @@ public class XarReader extends AbstractXarImporter
     private final List<String> _processedRunsLSIDs = new ArrayList<>();
     private AuditBehaviorType _auditBehaviorType = null;
 
-    public XarReader(XarSource source, PipelineJob job)
+    public XarReader(XarSource source, @Nullable PipelineJob job)
     {
         this(source, job, null);
     }
 
-    public XarReader(XarSource source, PipelineJob job, FolderImportContext ctx)
+    public XarReader(XarSource source, @Nullable PipelineJob job, FolderImportContext ctx)
     {
         super(source, job);
-        _fileRootPath = getContainerFileRootPath(job.getContainer());
+        _fileRootPath = getContainerFileRootPath(getContainer());
         _folderImportContext = ctx;
     }
 
@@ -919,7 +935,7 @@ public class XarReader extends AbstractXarImporter
             if (existingProtocol != null)
             {
                 // First make sure it isn't in use by some run that's not part of this file
-                if (ExperimentService.get().getExpProtocolApplicationsForProtocolLSID(protocolLSID).isEmpty() &&
+                if (!ExperimentService.get().hasProtocolApplications(protocolLSID) &&
                     ExperimentService.get().getExpRunsForProtocolIds(false, existingProtocol.getRowId()).isEmpty())
                 {
                     getLog().debug("Deleting existing action set with parent protocol LSID '{}' so that the protocol specified in the file can be uploaded", protocolLSID);
@@ -2168,7 +2184,15 @@ public class XarReader extends AbstractXarImporter
                 protocol = ensuredExpProtocol.getDataObject();
             }
             else
+            {
+                // Match the assay designer: design permission, plus platform developer for transform scripts
+                if (AssayService.get().getProvider(new ExpProtocolImpl(xarProtocol)) != null &&
+                        !getContainer().hasPermission(getUser(), DesignAssayPermission.class))
+                    throw new XarFormatException("You must have permission to design assays to import the assay design with LSID '" + protocolLSID + "'.");
+                if (hasTransformScript(xarProtocol) && !getContainer().hasPermission(getUser(), PlatformDeveloperPermission.class))
+                    throw new XarFormatException("You must be a platform developer or site admin to import the protocol with LSID '" + protocolLSID + "' because it configures transform scripts.");
                 protocol = ExperimentServiceImpl.get().saveProtocol(getUser(), xarProtocol);
+            }
 
             getLog().debug("Finished loading Protocol with LSID '{}'", protocolLSID);
         }
@@ -2299,6 +2323,13 @@ public class XarReader extends AbstractXarImporter
     private String trimString(String s)
     {
         return s == null ? null : s.trim();
+    }
+
+    private static boolean hasTransformScript(Protocol protocol)
+    {
+        String suffix = "#" + AbstractAssayProvider.TRANSFORM_SCRIPT_PROPERTY_NAME;
+        return protocol.retrieveObjectProperties().entrySet().stream()
+                .anyMatch(e -> e.getKey().endsWith(suffix) && StringUtils.isNotBlank(e.getValue().getStringValue()));
     }
 
     private Protocol readProtocol(ProtocolBaseType p) throws XarFormatException, SQLException
@@ -2625,6 +2656,270 @@ public class XarReader extends AbstractXarImporter
         public ExpRun getRun()
         {
             return _run;
+        }
+    }
+
+    public static class TestCase extends Assert
+    {
+        private static final String PROTOCOL_NAME = "XarReaderTestRunProtocol";
+        private static final String STEP_NAME = "XarReaderTestStep";
+
+        private static Container getParent()
+        {
+            return ContainerManager.getChild(JunitUtil.getTestContainer(), TestCase.class.getName());
+        }
+
+        @BeforeClass
+        public static void setUp()
+        {
+            cleanUp();
+            ContainerManager.createContainer(JunitUtil.getTestContainer(), TestCase.class.getName(), TestContext.get().getUser());
+        }
+
+        @AfterClass
+        public static void cleanUp()
+        {
+            Container parent = getParent();
+            if (parent != null)
+                ContainerManager.deleteAll(parent, TestContext.get().getUser());
+        }
+
+        private record Case(String name, boolean seedWithRun, boolean expectReplaced) {}
+
+        // Re-importing action sets replaces a parent protocol only when nothing uses it: a run (run protocol) or a protocol application (step)
+        @Test
+        public void testReimportReplacesOnlyUnusedProtocols() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            for (Case tc : List.of(new Case("unused", false, true), new Case("usedByRun", true, false)))
+            {
+                Container c = ContainerManager.createContainer(getParent(), tc.name(), user);
+                importXar(c, xar(tc.seedWithRun()));
+                long runProtocolBefore = getProtocol(c, PROTOCOL_NAME).getRowId();
+                long stepBefore = getProtocol(c, STEP_NAME).getRowId();
+
+                importXar(c, xar(false));
+
+                assertEquals(tc.name(), tc.expectReplaced(), runProtocolBefore != getProtocol(c, PROTOCOL_NAME).getRowId());
+                assertEquals(tc.name() + " step", tc.expectReplaced(), stepBefore != getProtocol(c, STEP_NAME).getRowId());
+                assertEquals(tc.name(), tc.seedWithRun() ? 1 : 0, ExperimentService.get().getExpRuns(c, null, null).size());
+            }
+        }
+
+        // Creating an assay design via XAR requires DesignAssayPermission; plain protocols need only Insert
+        @Test
+        public void testAssayProtocolImportRequiresDesignPermission() throws Exception
+        {
+            User admin = TestContext.get().getUser();
+            Role designer = RoleManager.getRole("org.labkey.assay.security.AssayDesignerRole");
+            assertNotNull("AssayDesignerRole not registered", designer);
+            User editor = new LimitedUser(admin, EditorRole.class);
+            User editorDesigner = new LimitedUser(admin, EditorRole.class, designer.getClass());
+
+            Container c = ContainerManager.createContainer(getParent(), "assayPermission", admin);
+            try
+            {
+                importXar(c, assayXar(), editor);
+                fail("Editor should not be able to import an assay design");
+            }
+            catch (XarFormatException expected)
+            {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("permission to design assays"));
+            }
+            assertTrue(ExperimentService.get().getExpProtocols(c).stream().noneMatch(p -> ASSAY_NAME.equals(p.getName())));
+
+            try
+            {
+                importXar(c, assayXar(true), editorDesigner);
+                fail("Non-developer should not be able to import an assay design with transform scripts");
+            }
+            catch (XarFormatException expected)
+            {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("platform developer"));
+            }
+
+            importXar(c, assayXar(), editorDesigner);
+            getProtocol(c, ASSAY_NAME);
+
+            String orphan = assayXar(true).replace("GeneralAssayProtocol", "NoSuchAssayProtocol").replace(ASSAY_NAME, "XarReaderTestOrphan");
+            try
+            {
+                importXar(c, orphan, editor);
+                fail("Script on an unresolved assay protocol should need platform developer");
+            }
+            catch (XarFormatException expected)
+            {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("platform developer"));
+            }
+
+            Container plain = ContainerManager.createContainer(getParent(), "plainProtocol", admin);
+            importXar(plain, xar(false), editor);
+            getProtocol(plain, PROTOCOL_NAME);
+        }
+
+        private static final String ASSAY_NAME = "XarReaderTestAssay";
+
+        private static String assayXar()
+        {
+            return assayXar(false);
+        }
+
+        private static String assayXar(boolean withScript)
+        {
+            String script = !withScript ? "" : """
+                            <exp:Properties>
+                                <exp:SimpleVal Name="TransformScript" OntologyEntryURI="urn:lsid:${LSIDAuthority}:GeneralAssayProtocol.Folder-${Container.RowId}:%1$s#TransformScript" ValueType="String">/tmp/transform.R</exp:SimpleVal>
+                            </exp:Properties>
+                """.formatted(ASSAY_NAME);
+            return """
+                <exp:ExperimentArchive xmlns:exp="http://cpas.fhcrc.org/exp/xml" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <exp:ProtocolDefinitions>
+                        <exp:Protocol rdf:about="urn:lsid:${LSIDAuthority}:GeneralAssayProtocol.Folder-${Container.RowId}:%1$s">
+                            <exp:Name>%1$s</exp:Name>
+                            <exp:ApplicationType>ExperimentRun</exp:ApplicationType>
+                            <exp:MaxInputMaterialPerInstance>1</exp:MaxInputMaterialPerInstance>
+                            <exp:MaxInputDataPerInstance>1</exp:MaxInputDataPerInstance>
+                            <exp:OutputMaterialType>Material</exp:OutputMaterialType>
+                            <exp:OutputDataType>Data</exp:OutputDataType>
+                %2$s
+                        </exp:Protocol>
+                    </exp:ProtocolDefinitions>
+                </exp:ExperimentArchive>
+                """.formatted(ASSAY_NAME, script);
+        }
+
+        private static ExpProtocol getProtocol(Container c, String name)
+        {
+            return ExperimentService.get().getExpProtocols(c).stream()
+                    .filter(p -> name.equals(p.getName()))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("No " + name + " in " + c.getPath()));
+        }
+
+        private static void importXar(Container c, String xml) throws ExperimentException
+        {
+            importXar(c, xml, TestContext.get().getUser());
+        }
+
+        private static void importXar(Container c, String xml, User user) throws ExperimentException
+        {
+            XarSource source = new XarSource(TestCase.class.getName(), c, user, null)
+            {
+                @Override
+                public ExperimentArchiveDocument getDocument() throws XmlException
+                {
+                    return ExperimentArchiveDocument.Factory.parse(xml, XmlBeansUtil.getDefaultParseOptions());
+                }
+
+                @Override
+                public Path getRootPath()
+                {
+                    return Objects.requireNonNull(PipelineService.get().findPipelineRoot(c)).getRootFileLike().toNioPathForRead();
+                }
+
+                @Override
+                public boolean shouldIgnoreDataFiles()
+                {
+                    return true;
+                }
+
+                @Override
+                protected String canonicalizeDataFileURL(String dataFileURL)
+                {
+                    return dataFileURL;
+                }
+
+                @Override
+                public FileLike getLogFilePath()
+                {
+                    throw new UnsupportedOperationException();
+                }
+            };
+            new XarReader(source, null).parseAndLoad();
+        }
+
+        private static String xar(boolean withRun)
+        {
+            String run = !withRun ? "" : """
+                <exp:StartingInputDefinitions>
+                    <exp:Material rdf:about="${FolderLSIDBase}:XarReaderTestInput">
+                        <exp:Name>XarReaderTestInput</exp:Name>
+                    </exp:Material>
+                </exp:StartingInputDefinitions>
+                <exp:ExperimentRuns>
+                    <exp:ExperimentRun rdf:about="${FolderLSIDBase}:XarReaderTestRun">
+                        <exp:Name>XarReaderTestRun</exp:Name>
+                        <exp:ProtocolLSID>${FolderLSIDBase}:%1$s</exp:ProtocolLSID>
+                        <exp:ExperimentLog>
+                            <exp:ExperimentLogEntry ActionSequenceRef="1"/>
+                            <exp:ExperimentLogEntry ActionSequenceRef="10"/>
+                            <exp:ExperimentLogEntry ActionSequenceRef="20"/>
+                        </exp:ExperimentLog>
+                        <exp:ProtocolApplications/>
+                    </exp:ExperimentRun>
+                </exp:ExperimentRuns>
+                """.formatted(PROTOCOL_NAME);
+            return """
+                <exp:ExperimentArchive xmlns:exp="http://cpas.fhcrc.org/exp/xml" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+                    <exp:ProtocolDefinitions>
+                        <exp:Protocol rdf:about="${FolderLSIDBase}:%1$s">
+                            <exp:Name>%1$s</exp:Name>
+                            <exp:ApplicationType>ExperimentRun</exp:ApplicationType>
+                            <exp:MaxInputMaterialPerInstance xsi:nil="true"/>
+                            <exp:MaxInputDataPerInstance xsi:nil="true"/>
+                            <exp:OutputMaterialPerInstance xsi:nil="true"/>
+                            <exp:OutputDataPerInstance xsi:nil="true"/>
+                            <exp:ParameterDeclarations>
+                                <exp:SimpleVal Name="ApplicationLSIDTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationLSID" ValueType="String">${RunLSIDBase}:DoRun</exp:SimpleVal>
+                                <exp:SimpleVal Name="ApplicationNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationName" ValueType="String">Run</exp:SimpleVal>
+                            </exp:ParameterDeclarations>
+                        </exp:Protocol>
+                        <exp:Protocol rdf:about="${FolderLSIDBase}:%2$s">
+                            <exp:Name>%2$s</exp:Name>
+                            <exp:ApplicationType>ProtocolApplication</exp:ApplicationType>
+                            <exp:MaxInputMaterialPerInstance>1</exp:MaxInputMaterialPerInstance>
+                            <exp:MaxInputDataPerInstance>0</exp:MaxInputDataPerInstance>
+                            <exp:OutputMaterialPerInstance>1</exp:OutputMaterialPerInstance>
+                            <exp:OutputDataPerInstance>0</exp:OutputDataPerInstance>
+                            <exp:ParameterDeclarations>
+                                <exp:SimpleVal Name="ApplicationLSIDTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationLSID" ValueType="String">${RunLSIDBase}:DoStep</exp:SimpleVal>
+                                <exp:SimpleVal Name="ApplicationNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationName" ValueType="String">Step</exp:SimpleVal>
+                                <exp:SimpleVal Name="OutputMaterialLSIDTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.OutputMaterialLSID" ValueType="String">${RunLSIDBase}:StepOutput</exp:SimpleVal>
+                                <exp:SimpleVal Name="OutputMaterialNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.OutputMaterialName" ValueType="String">Step output</exp:SimpleVal>
+                            </exp:ParameterDeclarations>
+                        </exp:Protocol>
+                        <exp:Protocol rdf:about="${FolderLSIDBase}:XarReaderTestOutput">
+                            <exp:Name>XarReaderTestOutput</exp:Name>
+                            <exp:ApplicationType>ExperimentRunOutput</exp:ApplicationType>
+                            <exp:MaxInputMaterialPerInstance xsi:nil="true"/>
+                            <exp:MaxInputDataPerInstance xsi:nil="true"/>
+                            <exp:OutputMaterialPerInstance>0</exp:OutputMaterialPerInstance>
+                            <exp:OutputDataPerInstance>0</exp:OutputDataPerInstance>
+                            <exp:ParameterDeclarations>
+                                <exp:SimpleVal Name="ApplicationLSIDTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationLSID" ValueType="String">${RunLSIDBase}:DoOutput</exp:SimpleVal>
+                                <exp:SimpleVal Name="ApplicationNameTemplate" OntologyEntryURI="terms.fhcrc.org#XarTemplate.ApplicationName" ValueType="String">Output</exp:SimpleVal>
+                            </exp:ParameterDeclarations>
+                        </exp:Protocol>
+                    </exp:ProtocolDefinitions>
+                    <exp:ProtocolActionDefinitions>
+                        <exp:ProtocolActionSet ParentProtocolLSID="${FolderLSIDBase}:%1$s">
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:%1$s" ActionSequence="1">
+                                <exp:PredecessorAction ActionSequenceRef="1"/>
+                            </exp:ProtocolAction>
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:%2$s" ActionSequence="10">
+                                <exp:PredecessorAction ActionSequenceRef="1"/>
+                            </exp:ProtocolAction>
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:XarReaderTestOutput" ActionSequence="20">
+                                <exp:PredecessorAction ActionSequenceRef="10"/>
+                            </exp:ProtocolAction>
+                        </exp:ProtocolActionSet>
+                        <exp:ProtocolActionSet ParentProtocolLSID="${FolderLSIDBase}:%2$s">
+                            <exp:ProtocolAction ChildProtocolLSID="${FolderLSIDBase}:%2$s" ActionSequence="1">
+                                <exp:PredecessorAction ActionSequenceRef="1"/>
+                            </exp:ProtocolAction>
+                        </exp:ProtocolActionSet>
+                    </exp:ProtocolActionDefinitions>
+                """.formatted(PROTOCOL_NAME, STEP_NAME) + run + "</exp:ExperimentArchive>";
         }
     }
 }

@@ -16,6 +16,7 @@
 package org.labkey.api.thumbnail;
 
 import org.apache.batik.transcoder.TranscoderException;
+import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
@@ -92,10 +93,9 @@ public class ImageStreamThumbnailProvider implements ThumbnailProvider
                 {
                     ThumbnailOutputStream os = new ThumbnailOutputStream();
 
-                    // Try-with-resources will close stream
-                    try (InputStream is = _is)
+                    try
                     {
-                        svc.svgToPng(SvgSource.of(Readers.getXmlReader(is)), os, _type.getHeight());
+                        svc.svgToPng(SvgSource.of(Readers.getXmlReader(_is)), os, _type.getHeight());
 
                         return os.getThumbnail("image/png");
                     }
@@ -107,16 +107,17 @@ public class ImageStreamThumbnailProvider implements ThumbnailProvider
             }
             else if (null == _contentType || _contentType.startsWith("image/"))
             {
-                // Try-with-resources will close stream
-                try (InputStream is = _is)
-                {
-                    return ImageUtil.renderThumbnail(ImageIO.read(is), _type, _makeSquare);
-                }
+                return ImageUtil.renderThumbnail(ImageIO.read(_is), _type, _makeSquare);
             }
         }
         catch (IOException e)
         {
             ExceptionUtil.logExceptionToMothership(null, e);
+        }
+        finally
+        {
+            // Close on every path, including unrendered content types, without letting a close failure discard a rendered thumbnail
+            IOUtils.closeQuietly(_is, e -> LOG.warn("Couldn't close thumbnail source stream", e));
         }
 
         return null;

@@ -17,9 +17,6 @@ package org.labkey.api.assay;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jmock.Expectations;
-import org.jmock.Mockery;
-import org.jmock.lib.legacy.ClassImposteriser;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
@@ -42,6 +39,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Child schema asociated with a particular assay provider. Typical implementations will expose separate child
@@ -182,31 +182,18 @@ public class AssayProviderSchema extends AssaySchema
 
     public static class TestCase extends Assert
     {
-        private final Mockery _context;
-        private final ExpProtocol _protocol1;
-        private final AssayProvider _provider1;
         private final AssayProviderSchema _schemaImpl;
 
         public TestCase()
         {
-            _context = new Mockery();
-            _context.setImposteriser(ClassImposteriser.INSTANCE);
+            ExpProtocol protocol1 = mock(ExpProtocol.class);
+            when(protocol1.getName()).thenReturn("Design1");
 
-            _protocol1 = _context.mock(ExpProtocol.class);
-            _context.checking(new Expectations() {{
-                allowing(_protocol1).getName();
-                will(returnValue("Design1"));
-            }});
+            AssayProvider provider1 = mock(AssayProvider.class);
+            when(provider1.getName()).thenReturn("Provider1");
+            when(provider1.getResourceName()).thenReturn("Provider1");
 
-            _provider1 = _context.mock(AssayProvider.class);
-            _context.checking(new Expectations() {{
-                allowing(_provider1).getName();
-                will(returnValue("Provider1"));
-                allowing(_provider1).getResourceName();
-                will(returnValue("Provider1"));
-            }});
-
-            _schemaImpl = new AssayProviderSchema(User.guest, ContainerManager.createMockContainer(), _provider1, null, Collections.singletonList(_protocol1), null);
+            _schemaImpl = new AssayProviderSchema(User.guest, ContainerManager.createMockContainer(), provider1, null, Collections.singletonList(protocol1), null);
         }
 
         @Test

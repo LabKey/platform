@@ -674,7 +674,7 @@ public class ExcelWriter implements ExportWriter
     public static ServletOutputStream getOutputStream(HttpServletResponse response, String filenamePrefix, String fullFileName, ExcelDocumentType docType)
     {
         // Flush any extraneous output (e.g., <CR><LF> from JSPs)
-        response.reset();
+        ResponseHelper.resetContent(response);
 
         // First, set the content-type, so that your browser knows which application to launch
         response.setContentType(docType.getMimeType());

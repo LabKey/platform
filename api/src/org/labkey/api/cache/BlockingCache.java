@@ -226,6 +226,18 @@ public class BlockingCache<K, V> implements Cache<K, V>
         return get(key, null);
     }
 
+    /** @return the loaded value for this key, or null if absent or still loading; never loads or blocks on a load */
+    public @Nullable V peek(@NotNull K key)
+    {
+        Wrapper<V> w = _cache.get(key);
+        if (null == w)
+            return null;
+        synchronized (w.getLockObject())
+        {
+            return w.getValue();
+        }
+    }
+
     @Override
     public boolean remove(@NotNull K key)
     {
@@ -315,7 +327,7 @@ public class BlockingCache<K, V> implements Cache<K, V>
         public void testBlockingGet()
         {
             final AtomicInteger calls = new AtomicInteger();
-            final BlockingCache<Integer,Integer> bc = new BlockingCache<>(_cache, createLoader(calls, 1000));
+            final BlockingCache<Integer,Integer> bc = new BlockingCache<>(_cache, createLoader(calls, 200));
             final CountDownLatch start = new CountDownLatch(1);
             Runnable r = () -> {
                 Random r1 = new Random();
@@ -348,7 +360,7 @@ public class BlockingCache<K, V> implements Cache<K, V>
         public void testTimeout()
         {
             final AtomicInteger calls = new AtomicInteger();
-            final BlockingCache<Integer, Integer> bc = new BlockingCache<>(_cache, createLoader(calls, 5000), 1000);
+            final BlockingCache<Integer, Integer> bc = new BlockingCache<>(_cache, createLoader(calls, 3000), 1000);
 
             final AtomicInteger timeouts = new AtomicInteger();
             final CountDownLatch start = new CountDownLatch(1);

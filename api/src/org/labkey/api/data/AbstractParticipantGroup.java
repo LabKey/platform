@@ -37,6 +37,25 @@ abstract public class AbstractParticipantGroup<T> extends Entity
 
     protected Set<T> _participantIds = new LinkedHashSet<>();
 
+    public AbstractParticipantGroup()
+    {
+    }
+
+    protected AbstractParticipantGroup(AbstractParticipantGroup<T> copy)
+    {
+        copySpecialFields(copy);
+        setModifiedBy(copy.getModifiedBy());
+        setModified(copy.getModified());
+        _rowId = copy._rowId;
+        _label = copy._label;
+        _categoryId = copy._categoryId;
+        _categoryLabel = copy._categoryLabel;
+        _filters = copy._filters;
+        _description = copy._description;
+        _session = copy._session;
+        _participantIds = new LinkedHashSet<>(copy._participantIds);
+    }
+
     public boolean isNew()
     {
         return _rowId == 0;

@@ -594,7 +594,7 @@ public class ProxyServlet extends HttpServlet {
         setCookiePath(servletCookie, servletRequest, cookie); // LKS override
         servletCookie.setMaxAge((int) cookie.getMaxAge());
         // don't set cookie domain
-        servletCookie.setSecure(servletRequest.isSecure() && cookie.getSecure());
+        servletCookie.setSecure(servletRequest.isSecure()); // LKS override: GH Issue 1953, Secure follows the browser's connection, not the backend's
         servletCookie.setHttpOnly(cookie.isHttpOnly());
         return servletCookie;
     }

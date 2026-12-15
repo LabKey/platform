@@ -22,7 +22,6 @@ import org.labkey.api.data.TableInfo;
 import org.labkey.api.query.AliasedColumn;
 import org.labkey.api.query.DefaultQueryUpdateService;
 import org.labkey.api.query.DetailsURL;
-import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryForeignKey;
 import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.security.UserPrincipal;
@@ -34,8 +33,6 @@ import org.labkey.api.study.StudyService;
 import org.labkey.api.view.ActionURL;
 import org.labkey.study.StudySchema;
 import org.labkey.study.controllers.ParticipantGroupController;
-
-import java.util.Collections;
 
 /**
  * User: brittp
@@ -69,7 +66,7 @@ public class ParticipantGroupTable extends BaseStudyTable
         addWrapColumn(_rootTable.getColumn("Label"));
 
         ActionURL deleteRowsURL = new ActionURL(ParticipantGroupController.DeleteParticipantGroups.class, schema.getContainer());
-        setDeleteURL(new DetailsURL(deleteRowsURL, Collections.singletonMap("rowId", FieldKey.fromString("RowId"))));
+        setDeleteURL(new DetailsURL(deleteRowsURL));
     }
 
     @Override

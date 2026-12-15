@@ -17,9 +17,6 @@ package org.labkey.api.assay;
 
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.Nullable;
-import org.jmock.Expectations;
-import org.jmock.Mockery;
-import org.jmock.lib.legacy.ClassImposteriser;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.data.Container;
@@ -39,6 +36,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Map;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class AssayResultsFileWriter<ContextType extends AssayRunUploadContext<? extends AssayProvider>> extends AssayFileWriter<ContextType>
 {
@@ -173,30 +173,16 @@ public class AssayResultsFileWriter<ContextType extends AssayRunUploadContext<? 
 
     public static class TestCase extends Assert
     {
-        private final Mockery _context;
         private final ExpRun _run;
         private final ExpProtocol _protocol;
 
         public TestCase()
         {
-            _context = new Mockery();
-            _context.setImposteriser(ClassImposteriser.INSTANCE);
+            _protocol = mock(ExpProtocol.class);
+            when(_protocol.getRowId()).thenReturn(123L);
 
-            _protocol = _context.mock(ExpProtocol.class);
-            _context.checking(new Expectations() {{
-                allowing(_protocol).getRowId();
-                will(returnValue(123L));
-            }});
-
-            _run = _context.mock(ExpRun.class);
-            _context.checking(new Expectations() {{
-                allowing(_run).getProtocol();
-                will(returnValue(_protocol));
-            }});
-            _context.checking(new Expectations() {{
-                allowing(_run).getRowId();
-                will(returnValue(456L));
-            }});
+            _run = mock(ExpRun.class);
+            when(_run.getRowId()).thenReturn(456L);
         }
 
         @Test

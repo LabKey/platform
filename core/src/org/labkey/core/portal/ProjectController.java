@@ -867,33 +867,26 @@ public class ProjectController extends SpringActionController
             return true;
 
         Portal.WebPart part = parts.get(i);
-        String location = part.getLocation();
-        if (direction == Portal.MOVE_UP)
+        List<Portal.WebPart> siblings = new ArrayList<>(parts.stream().filter(p -> part.getLocation().equals(p.getLocation())).toList());
+        int from = siblings.indexOf(part);
+        int to = switch (direction)
         {
-            for (int j = i - 1; j >= 0; j--)
-            {
-                if (location.equals(parts.get(j).getLocation()))
-                {
-                    int newIndex = parts.get(j).getIndex();
-                    part.setIndex(newIndex);
-                    parts.get(j).setIndex(index);
-                    break;
-                }
-            }
-        }
-        else
-        {
-            for (int j = i + 1; j < parts.size(); j++)
-            {
-                if (location.equals(parts.get(j).getLocation()))
-                {
-                    int newIndex = parts.get(j).getIndex();
-                    part.setIndex(newIndex);
-                    parts.get(j).setIndex(index);
-                    break;
-                }
-            }
-        }
+            case Portal.MOVE_UP -> from - 1;
+            case Portal.MOVE_DOWN -> from + 1;
+            case Portal.MOVE_TOP -> 0;
+            case Portal.MOVE_BOTTOM -> siblings.size() - 1;
+            default -> throw new NotFoundException("Unknown direction: " + direction);
+        };
+
+        if (to < 0 || to >= siblings.size() || to == from)
+            return true;
+
+        // Reorder within the location, then reassign that location's existing index values in the new order
+        List<Integer> indexes = siblings.stream().map(Portal.WebPart::getIndex).toList();
+        siblings.remove(from);
+        siblings.add(to, part);
+        for (int k = 0; k < siblings.size(); k++)
+            siblings.get(k).setIndex(indexes.get(k));
 
         Portal.saveParts(getContainer(), pageId, parts);
         return true;

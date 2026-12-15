@@ -28,6 +28,7 @@ import org.labkey.api.reports.report.ScriptOutput;
 import org.labkey.api.reports.report.python.IpynbReport;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.thumbnail.Thumbnail;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.ImageUtil;
@@ -155,8 +156,7 @@ public class IpynbOutput extends HtmlOutput
             try
             {
                 final JSONObject obj = new JSONObject(result);
-                HtmlStringBuilder sb = HtmlStringBuilder.of();
-                sb.unsafeAppend("<div class=labkey-wiki>");
+                HtmlStringBuilder sb = HtmlStringBuilder.unsafe("<div class=labkey-wiki>");
 
                 JSONArray arr = obj.optJSONArray("cells");
                 if (null == arr)
@@ -215,8 +215,7 @@ public class IpynbOutput extends HtmlOutput
             }
             catch (Exception ex)
             {
-                HtmlStringBuilder sb = HtmlStringBuilder.of();
-                sb.unsafeAppend("<div class=\"labkey-error\">");
+                HtmlStringBuilder sb = HtmlStringBuilder.unsafe("<div class=\"labkey-error\">");
                 sb.append(HtmlString.of(ex.getMessage()));
                 sb.unsafeAppend("</div>");
                 if (ex instanceof JSONException)
@@ -320,11 +319,10 @@ public class IpynbOutput extends HtmlOutput
                             // let's validate that this at least might be base64
                             if (StringUtils.containsNone(imagePng, "<&-\"'%\\"))
                             {
-                                sb.unsafeAppend("<div class=\"ipynb-output\"><div class=\"ipynb-image\">");
-                                sb.unsafeAppend("<img src=\"data:image/png;base64,");
-                                sb.unsafeAppend(imagePng);
-                                sb.unsafeAppend("\"></div></div>");
-                                sbOutput.append(sb);
+                                sbOutput.append(DOM.createHtml(
+                                    DOM.DIV(DOM.cl("ipynb-output"),
+                                        DOM.DIV(DOM.cl("ipynb-image"),
+                                            DOM.IMG(DOM.at(DOM.Attribute.src, "data:image/png;base64," + imagePng))))));
                                 return;
                             }
                         }
@@ -333,7 +331,7 @@ public class IpynbOutput extends HtmlOutput
                             var textArray = data.getJSONArray("image/svg+xml");
                             sb.unsafeAppend("<div class=\"ipynb-svg\">");
                             for (int i = 0; i < textArray.length(); i++)
-                                sb.unsafeAppend((String)textArray.get(i));
+                                sb.append(HtmlString.unsafe((String)textArray.get(i)));
                             sb.unsafeAppend("</div>");
                             sbOutput.append(sb);
                             return;
@@ -342,12 +340,13 @@ public class IpynbOutput extends HtmlOutput
                         {
                             boolean isError = "stderr".equals(data.opt("name"));
                             var textArray = Objects.requireNonNullElse(data.optJSONArray("text/plain"), data.optJSONArray("text"));
-                            sb.unsafeAppend("<div class=\"ipynb-output\"><div class=\"" + (isError ? "ipynb-error" : "ipynb-text") + "\">");
-                            sb.unsafeAppend("<pre>\n");
+                            StringBuilder text = new StringBuilder("\n");
                             for (int i=0 ; i<textArray.length() ; i++)
-                                sb.append((String)textArray.get(i));
-                            sb.unsafeAppend("</pre></div></div>");
-                            sbOutput.append(sb);
+                                text.append((String)textArray.get(i));
+                            sbOutput.append(DOM.createHtml(
+                                DOM.DIV(DOM.cl("ipynb-output"),
+                                    DOM.DIV(DOM.cl(isError, "ipynb-error", "ipynb-text"),
+                                        DOM.PRE(text.toString())))));
                             return;
                         }
                     }
@@ -390,7 +389,7 @@ public class IpynbOutput extends HtmlOutput
             if (null != source)
             {
                 sb.unsafeAppend("<div class=\"ipynb-markdown\">");
-                sb.unsafeAppend(MarkdownService.get().toHtml(source));
+                sb.append(HtmlString.unsafe(MarkdownService.get().toHtml(source)));
                 sb.unsafeAppend("</div>");
             }
         }

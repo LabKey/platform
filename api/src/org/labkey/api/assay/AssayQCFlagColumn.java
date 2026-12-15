@@ -36,9 +36,7 @@ import org.labkey.api.util.Pair;
 import org.labkey.api.view.template.ClientDependency;
 import org.labkey.api.writer.HtmlWriter;
 
-import java.util.Arrays;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.Set;
 
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
@@ -68,10 +66,7 @@ public class AssayQCFlagColumn extends ExprColumn
             @Override
             public Set<ClientDependency> getClientDependencies()
             {
-                return new LinkedHashSet<>(Arrays.asList(
-                    ClientDependency.fromPath("clientapi/ext3"),
-                    ClientDependency.fromPath("experiment/QCFlagToggleWindow.js")
-                ));
+                return Set.of(ClientDependency.fromPath("experiment/QCFlagToggleWindow.js"));
             }
 
             @Override

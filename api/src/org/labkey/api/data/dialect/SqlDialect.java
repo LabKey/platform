@@ -41,6 +41,7 @@ import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.DbScope.LabKeyDataSource;
 import org.labkey.api.data.InClauseGenerator;
+import org.labkey.api.data.JdbcMetaDataSelector;
 import org.labkey.api.data.JdbcMetaDataSelector.JdbcMetaDataResultSetFactory;
 import org.labkey.api.data.JdbcType;
 import org.labkey.api.data.LookupColumn;
@@ -627,7 +628,11 @@ public abstract class SqlDialect
         String prefix = wildcardPrefix != null ? wildcardPrefix : "";
         String suffix = wildcardSuffix != null ? wildcardSuffix : "";
         String prefixLike = prefix + CompareType.escapeLikePattern(matchStr, escapeChar) + suffix;
-        String escapeToken = " ESCAPE '" + escapeChar + "'";
+        // Printable ASCII only, and no quote or backslash, so the character can't end the string literal (MySQL treats backslash as an escape)
+        if (escapeChar <= ' ' || escapeChar > '~' || escapeChar == '\'' || escapeChar == '\\')
+            throw new IllegalArgumentException("Unsupported LIKE escape character: " + escapeChar);
+        SQLFragment escapeToken = new SQLFragment();
+        escapeToken.setSqlUnsafe(" ESCAPE '" + escapeChar + "'");
         sql.unsafeAppend(" ")
             .append(getCaseInsensitiveLikeOperatorAsSql())
             .unsafeAppend(" ")
@@ -930,7 +935,11 @@ public abstract class SqlDialect
 
     public abstract String getCreateSchemaSql(String schemaName);
 
-    /** @param part the java.util.Calendar field for the unit of time, such as Calendar.DATE or Calendar.MINUTE */
+    /**
+     * @param part the java.util.Calendar field for the unit of time, such as Calendar.DATE or Calendar.MINUTE
+     * @deprecated Use {@link #getDateDiff(int, SQLFragment, SQLFragment)}.
+     */
+    @Deprecated
     public abstract String getDateDiff(int part, String value1, String value2);
 
     /** @param part the java.util.Calendar field for the unit of time, such as Calendar.DATE or Calendar.MINUTE */
@@ -1473,13 +1482,15 @@ public abstract class SqlDialect
 
     protected SQLFragment getIdentifierTestSql(String candidate)
     {
-        String keyword = getTempTableKeyword();
-        String name = getTempTablePrefix() + candidate;
-
         // Candidates must stay unquoted, and appendIdentifier() rejects some of them (e.g., end-exec)
+        SQLFragment id = new SQLFragment();
+        id.setSqlUnsafe(candidate);
+        SQLFragment name = new SQLFragment();
+        name.setSqlUnsafe(getTempTablePrefix() + candidate);
+
         return new SQLFragment()
-            .unsafeAppend("SELECT ").append(candidate).unsafeAppend(" FROM (SELECT 1 AS ").append(candidate).unsafeAppend(") x ORDER BY ").append(candidate).appendEOS()
-            .unsafeAppend("CREATE ").append(keyword).unsafeAppend(" TABLE ").append(name).unsafeAppend(" (").append(candidate).unsafeAppend(" VARCHAR(50))").appendEOS()
+            .unsafeAppend("SELECT ").append(id).unsafeAppend(" FROM (SELECT 1 AS ").append(id).unsafeAppend(") x ORDER BY ").append(id).appendEOS()
+            .unsafeAppend("CREATE ").append(getTempTableKeywordAsSql()).unsafeAppend(" TABLE ").append(name).unsafeAppend(" (").append(id).unsafeAppend(" VARCHAR(50))").appendEOS()
             .unsafeAppend("DROP TABLE ").append(name).appendEOS();
     }
 
@@ -1590,6 +1601,12 @@ public abstract class SqlDialect
     public final ForeignKeyResolver getForeignKeyResolver(DbScope scope, @Nullable String schemaName, @Nullable String tableName)
     {
         return getTableResolver().getForeignKeyResolver(scope, schemaName, tableName);
+    }
+
+    /** Selects the locator's table's foreign keys as a {@link DatabaseMetaData#getImportedKeys} result set, ordered by PK table, FK_NAME, KEY_SEQ */
+    public JdbcMetaDataSelector getImportedKeysSelector(JdbcMetaDataLocator locator)
+    {
+        return new JdbcMetaDataSelector(locator, (dbmd, l) -> dbmd.getImportedKeys(l.getCatalogName(), l.getSchemaName(), l.getTableName()));
     }
 
     // Pass-through by default. Dialects can override if they need special handling.
@@ -1781,7 +1798,7 @@ public abstract class SqlDialect
      */
     public void dropSchema(DbScope scope, String schemaName)
     {
-        new SqlExecutor(scope).execute("DROP SCHEMA IF EXISTS " + quoteIdentifier(schemaName)+ " CASCADE");
+        new SqlExecutor(scope).execute(SQLFragment.unsafe("DROP SCHEMA IF EXISTS ").appendIdentifier(quoteIdentifier(schemaName)).unsafeAppend(" CASCADE"));
     }
 
     /**
@@ -2313,7 +2330,7 @@ public abstract class SqlDialect
     {
         // Compare LocalDateTime to capture any difference in server and database times (skew or timezone).
         LocalDateTime serverTime = LocalDateTime.now();
-        LocalDateTime databaseTime = new SqlSelector(scope, "SELECT CURRENT_TIMESTAMP").getObject(LocalDateTime.class);
+        LocalDateTime databaseTime = new SqlSelector(scope, SQLFragment.unsafe("SELECT CURRENT_TIMESTAMP")).getObject(LocalDateTime.class);
 
         return new ServerDatabaseTimeDifference(serverTime, databaseTime);
     }
@@ -2516,13 +2533,12 @@ public abstract class SqlDialect
 
     public SQLFragment formatFunction(SQLFragment target, String fn, SQLFragment... arguments)
     {
-        target.append(fn);
+        target.appendIdentifier(fn);
         target.unsafeAppend("(");
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ",");
         for (SQLFragment argument : arguments)
         {
-            target.append(comma);
-            comma = ",";
+            target.append(comma.next());
             target.append(argument);
         }
         target.unsafeAppend(")");
@@ -2679,6 +2695,13 @@ public abstract class SqlDialect
 
     // array a and array b do not contain the same elements
     public SQLFragment array_not_same_array(SQLFragment a, SQLFragment b)
+    {
+        assert !supportsArrays();
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " does not implement");
+    }
+
+    // SELECT returning one row per element of the bound array
+    public SQLFragment array_unnest(JdbcType elementType, Collection<?> values)
     {
         assert !supportsArrays();
         throw new UnsupportedOperationException(getClass().getSimpleName() + " does not implement");

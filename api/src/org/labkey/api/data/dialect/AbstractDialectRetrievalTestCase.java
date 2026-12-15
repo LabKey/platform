@@ -17,14 +17,15 @@
 package org.labkey.api.data.dialect;
 
 import org.jetbrains.annotations.Nullable;
-import org.jmock.Expectations;
-import org.jmock.Mockery;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.util.ConfigurationException;
 
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public abstract class AbstractDialectRetrievalTestCase extends Assert
 {
@@ -77,29 +78,12 @@ public abstract class AbstractDialectRetrievalTestCase extends Assert
 
     protected DatabaseMetaData getMockedMetadata(String databaseProductName, String databaseProductVersion, String jdbcDriverVersion, String jdbcConnectionUrl, String driverName) throws SQLException
     {
-        Mockery mocker = new Mockery();
-        final DatabaseMetaData md = mocker.mock(DatabaseMetaData.class);
-        mocker.checking(new Expectations()
-        {
-            {
-                allowing(md).getURL();
-                will(returnValue(jdbcConnectionUrl));
-
-                allowing(md).getDatabaseProductName();
-                will(returnValue(databaseProductName));
-
-                allowing(md).getDatabaseProductVersion();
-                will(returnValue(databaseProductVersion));
-
-                allowing(md).getDriverVersion();
-                will(returnValue(jdbcDriverVersion));
-
-                allowing(md).getDriverName();
-                will(returnValue(driverName));
-
-                allowing(md).getConnection();
-            }
-        });
+        DatabaseMetaData md = mock(DatabaseMetaData.class);
+        when(md.getURL()).thenReturn(jdbcConnectionUrl);
+        when(md.getDatabaseProductName()).thenReturn(databaseProductName);
+        when(md.getDatabaseProductVersion()).thenReturn(databaseProductVersion);
+        when(md.getDriverVersion()).thenReturn(jdbcDriverVersion);
+        when(md.getDriverName()).thenReturn(driverName);
         return md;
     }
 }

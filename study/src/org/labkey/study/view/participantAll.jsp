@@ -130,10 +130,10 @@
     final Map<Double, Date> ptidVisitDates = new TreeMap<>();
 
     new SqlSelector(dbSchema,
-            "SELECT VisitRowId, ParticipantId, SequenceNum, VisitDate\n" +
-                    "FROM " + StudySchema.getInstance().getTableInfoParticipantVisit() + "\n" +
+            SQLFragment.unsafe("SELECT VisitRowId, ParticipantId, SequenceNum, VisitDate\n" +
+                    "FROM ").append(StudySchema.getInstance().getTableInfoParticipantVisit()).unsafeAppend("\n" +
                     "WHERE Container = ? AND ParticipantId = ?",
-            study.getContainer(), bean.getParticipantId()).forEach(rs -> {
+            study.getContainer(), bean.getParticipantId())).forEach(rs -> {
                 int visitRowId = rs.getInt(1);
                 String ptid = rs.getString(2);
                 double sequenceNum = rs.getDouble(3);
@@ -653,18 +653,21 @@
                 {
                     for (Map.Entry<Object, Map<String, Object>> e : keyMap.entrySet())
                     {
-                        String link = "&nbsp;";
                         Map<String, Object> propMap = e.getValue();
                         String sourceLsid = (String) sourceLsidColumn.getValue(propMap);
-
+    %>
+    <td><%
                         if (sourceLsid != null && LsidManager.get().hasPermission(sourceLsid, getUser(), ReadPermission.class))
                         {
                             ActionURL sourceURL = new ActionURL(StudyController.DatasetItemDetailsAction.class, getContainer());
                             sourceURL.addParameter("sourceLsid", sourceLsid);
-                            link = "[<a href=\"" + sourceURL.getLocalURIString() + "\">details</a>]";
+                            %>[<a href="<%=h(sourceURL)%>">details</a>]<%
+                        }
+                        else
+                        {
+                            %>&nbsp;<%
                         }
     %>
-    <td><%= unsafe(link)%>
     </td>
     <%
                 countTD++;

@@ -23,7 +23,6 @@ import org.labkey.api.data.DisplayColumnFactory;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.query.DefaultQueryUpdateService;
 import org.labkey.api.query.DetailsURL;
-import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.query.UserIdForeignKey;
 import org.labkey.api.query.UserIdRenderer;
@@ -36,8 +35,6 @@ import org.labkey.api.study.StudyService;
 import org.labkey.api.view.ActionURL;
 import org.labkey.study.StudySchema;
 import org.labkey.study.controllers.ParticipantGroupController;
-
-import java.util.Collections;
 
 /**
  * User: brittp
@@ -78,7 +75,7 @@ public class ParticipantCategoryTable extends BaseStudyTable
         addColumn(createdBy);
 
         ActionURL deleteRowsURL = new ActionURL(ParticipantGroupController.DeleteParticipantCategories.class, schema.getContainer());
-        setDeleteURL(new DetailsURL(deleteRowsURL, Collections.singletonMap("rowId", FieldKey.fromString("RowId"))));
+        setDeleteURL(new DetailsURL(deleteRowsURL));
 
         String detailsString = "query/detailsQueryRow.view?schemaName=" + StudySchema.getInstance().getSchemaName() +
                 "&queryName=" + StudySchema.getInstance().getTableInfoParticipantCategory().getName() + "&RowId=${rowId}";

@@ -22,6 +22,7 @@ import org.labkey.api.assay.AssayFilePropertyWriter;
 import org.labkey.api.assay.AssayProvider;
 import org.labkey.api.assay.AssayService;
 import org.labkey.api.assay.AssayUrls;
+import org.labkey.api.assay.DefaultAssayRunCreator;
 import org.labkey.api.audit.TransactionAuditProvider;
 import org.labkey.api.exp.ExperimentException;
 import org.labkey.api.exp.api.ExpExperiment;
@@ -36,6 +37,8 @@ import org.labkey.api.pipeline.TaskId;
 import org.labkey.api.pipeline.TaskPipeline;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.URLHelper;
+import org.labkey.api.view.NotFoundException;
+import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.ViewBackgroundInfo;
 import org.labkey.vfs.FileLike;
 
@@ -129,11 +132,14 @@ public class AssayUploadPipelineJob<ProviderType extends AssayProvider> extends 
 
             if (_context.getReRunId() != null)
             {
-                // Check that the run to be replaced still exists before attempting to do all of the work
-                ExpRun expRun = ExperimentService.get().getExpRun(_context.getReRunId().intValue());
-                if (expRun == null)
+                // Run the save-time checks now so a doomed job fails before doing all of the work
+                try
                 {
-                    throw new ExperimentException("Unable to find referenced run. It may have been deleted or otherwise replaced already. (RowId " + _context.getReRunId() + ")");
+                    DefaultAssayRunCreator.resolveReplacedRun(_context);
+                }
+                catch (NotFoundException | UnauthorizedException e)
+                {
+                    throw new ExperimentException("Unable to re-import run " + _context.getReRunId() + ": " + e.getMessage());
                 }
             }
 

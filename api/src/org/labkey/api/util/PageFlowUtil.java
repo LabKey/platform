@@ -999,7 +999,10 @@ public class PageFlowUtil
         String contentType = responseHeaders.get("Content-Type");
         if (null == contentType && null != fileContentType)
             contentType = fileContentType;
-        response.reset();
+        if (responseHeaders.keySet().stream().anyMatch(ResponseHelper.CACHE_HEADERS::contains))
+            ResponseHelper.resetContent(response, ResponseHelper.CACHE_HEADERS);
+        else
+            ResponseHelper.resetContent(response);
         response.setContentType(contentType);
         if (asAttachment)
         {
@@ -1703,8 +1706,7 @@ public class PageFlowUtil
     {
         ResourceURL faviconURL = TemplateResourceHandler.FAVICON.getURL(c);
 
-        HtmlStringBuilder builder = HtmlStringBuilder.of()
-            .unsafeAppend("<link rel=\"shortcut icon\" href=\"")
+        HtmlStringBuilder builder = HtmlStringBuilder.unsafe("<link rel=\"shortcut icon\" href=\"")
             .append(faviconURL.toString())
             .unsafeAppend("\">\n")
             .unsafeAppend("<link rel=\"icon\" href=\"")
@@ -1971,8 +1973,7 @@ public class PageFlowUtil
     public static HtmlString getScriptTag(String path)
     {
         HtmlString nonce = HttpView.currentPageConfig().getScriptNonce();
-        return HtmlStringBuilder.of()
-            .unsafeAppend("<script src=\"")
+        return HtmlStringBuilder.unsafe("<script src=\"")
             .append(staticResourceUrl(path))
             .unsafeAppend("\" type=\"text/javascript\" nonce=\"").append(nonce).unsafeAppend("\"></script>\n")
             .getHtmlString();

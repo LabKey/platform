@@ -18,8 +18,6 @@ package org.labkey.pipeline.analysis;
 import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jmock.Mockery;
-import org.jmock.lib.legacy.ClassImposteriser;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.assay.transform.DataTransformService;
@@ -740,7 +738,7 @@ public class CommandTaskImpl extends WorkDirectoryTask<CommandTaskImpl.Factory> 
 
     private static final Pattern pat = Pattern.compile("\\$\\{[^}]*}");
 
-    public String variableSubstitution(String src, Map<String, String> map)
+    static String variableSubstitution(String src, Map<String, String> map)
     {
         StringBuilder sb = new StringBuilder();
         Matcher matcher = pat.matcher(src);
@@ -767,14 +765,9 @@ public class CommandTaskImpl extends WorkDirectoryTask<CommandTaskImpl.Factory> 
         @Test
         public void testSubstitution()
         {
-            Mockery context = new Mockery();
-            context.setImposteriser(ClassImposteriser.INSTANCE);
-            Factory factory = new Factory();
-            CommandTaskImpl impl = new CommandTaskImpl(context.mock(PipelineJob.class), factory);
-
-            assertEquals("/originalPath:/morePath", impl.variableSubstitution("${TEST}:/morePath", Collections.singletonMap("TEST", "/originalPath")));
-            assertEquals(":/morePath", impl.variableSubstitution("${TEST}:/morePath", Collections.emptyMap()));
-            assertEquals("/originalPath:/morePath:/originalPath", impl.variableSubstitution("${TEST}:/morePath:${TEST}", Collections.singletonMap("TEST", "/originalPath")));
+            assertEquals("/originalPath:/morePath", variableSubstitution("${TEST}:/morePath", Collections.singletonMap("TEST", "/originalPath")));
+            assertEquals(":/morePath", variableSubstitution("${TEST}:/morePath", Collections.emptyMap()));
+            assertEquals("/originalPath:/morePath:/originalPath", variableSubstitution("${TEST}:/morePath:${TEST}", Collections.singletonMap("TEST", "/originalPath")));
         }
     }
 
