@@ -156,8 +156,7 @@ public class IpynbOutput extends HtmlOutput
             try
             {
                 final JSONObject obj = new JSONObject(result);
-                HtmlStringBuilder sb = HtmlStringBuilder.of();
-                sb.unsafeAppend("<div class=labkey-wiki>");
+                HtmlStringBuilder sb = HtmlStringBuilder.unsafe("<div class=labkey-wiki>");
 
                 JSONArray arr = obj.optJSONArray("cells");
                 if (null == arr)
@@ -216,8 +215,7 @@ public class IpynbOutput extends HtmlOutput
             }
             catch (Exception ex)
             {
-                HtmlStringBuilder sb = HtmlStringBuilder.of();
-                sb.unsafeAppend("<div class=\"labkey-error\">");
+                HtmlStringBuilder sb = HtmlStringBuilder.unsafe("<div class=\"labkey-error\">");
                 sb.append(HtmlString.of(ex.getMessage()));
                 sb.unsafeAppend("</div>");
                 if (ex instanceof JSONException)
