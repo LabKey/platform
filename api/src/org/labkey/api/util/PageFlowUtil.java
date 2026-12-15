@@ -21,7 +21,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import org.apache.commons.beanutils.ConversionException;
+import org.apache.commons.io.ByteOrderMark;
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -155,8 +157,6 @@ import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
 
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.labkey.api.data.DataRegion.LAST_FILTER_PARAM;
@@ -2547,17 +2547,36 @@ public class PageFlowUtil
         if (MimeMap.isXmlType(baseType))
             findSvgScript(content, script);
         else if (MimeMap.mayContainBrowserScript(baseType))
-            validateHtml(new String(content, StringUtilsLabKey.DEFAULT_CHARSET), new ArrayList<>(), script);
+            findHtmlScript(content, script);
         return script;
+    }
+
+    // Browsers decode by a byte order mark ahead of any declared charset, and ISO-2022 escapes switch charsets mid-file; either can hide markup from a UTF-8 decode
+    private static void findHtmlScript(byte[] content, List<String> script)
+    {
+        if (startsWith(content, ByteOrderMark.UTF_16LE) || startsWith(content, ByteOrderMark.UTF_16BE))
+            script.add("HTML saved as UTF-16 can't be checked for script; save it as UTF-8.");
+        else if (ArrayUtils.contains(content, (byte) 0x1B))
+            script.add("HTML can't contain escape characters, which some character sets use to switch encodings.");
+        else
+        {
+            int offset = startsWith(content, ByteOrderMark.UTF_8) ? ByteOrderMark.UTF_8.length() : 0;
+            validateHtml(new String(content, offset, content.length - offset, StringUtilsLabKey.DEFAULT_CHARSET), new ArrayList<>(), script);
+        }
+    }
+
+    private static boolean startsWith(byte[] content, ByteOrderMark bom)
+    {
+        byte[] prefix = bom.getBytes();
+        return content.length >= prefix.length && Arrays.equals(content, 0, prefix.length, prefix, 0, prefix.length);
     }
 
     private static void findSvgScript(byte[] content, Collection<String> script)
     {
         Set<String> found = new LinkedHashSet<>();
-        boolean gzipped = content.length > 1 && content[0] == (byte) 0x1f && content[1] == (byte) 0x8b;
-        try (InputStream in = gzipped ? new GZIPInputStream(new ByteArrayInputStream(content)) : new ByteArrayInputStream(content))
+        try (InputStream in = new ByteArrayInputStream(content))
         {
-            XmlBeansUtil.SAX_PARSER_FACTORY_ALLOWING_DOCTYPE.newSAXParser().parse(in, new SvgScriptHandler(found));
+            XmlBeansUtil.newUntrustedSAXParser().parse(in, new SvgScriptHandler(found));
         }
         catch (IOException | SAXException | ParserConfigurationException e)
         {
@@ -3439,16 +3458,6 @@ public class PageFlowUtil
             return findScriptInFile(SVG_TYPE, (SVG_OPEN + body + "</svg>").getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
         }
 
-        private static byte[] gzip(String s) throws IOException
-        {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            try (GZIPOutputStream gz = new GZIPOutputStream(bos))
-            {
-                gz.write(s.getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
-            }
-            return bos.toByteArray();
-        }
-
         @Test
         public void testIsScriptCheckedType()
         {
@@ -3461,7 +3470,8 @@ public class PageFlowUtil
                 assertFalse(type, isScriptCheckedType(type));
             assertFalse(isScriptCheckedType(null));
             assertEquals(SVG_TYPE, getContentTypeFor("drawing.SVG"));
-            assertEquals(SVG_TYPE, getContentTypeFor("drawing.svgz"));
+            // Served without Content-Encoding, so a browser can't render it
+            assertFalse(MimeMap.canInline(getContentTypeFor("drawing.svgz")));
         }
 
         @Test
@@ -3472,10 +3482,18 @@ public class PageFlowUtil
             assertFalse(findScriptInFile(html, bad).isEmpty());
             byte[] good = "<html><body><p>Hello</p></body></html>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
             assertEquals(List.of(), findScriptInFile(html, good));
+            assertEquals(List.of(), findScriptInFile(html, ArrayUtils.addAll(ByteOrderMark.UTF_8.getBytes(), good)));
+
+            String script = "<html><body><script>alert(1)</script></body></html>";
+            assertFalse("UTF-16LE", findScriptInFile(html, ArrayUtils.addAll(ByteOrderMark.UTF_16LE.getBytes(), script.getBytes(StandardCharsets.UTF_16LE))).isEmpty());
+            assertFalse("UTF-16BE", findScriptInFile(html, ArrayUtils.addAll(ByteOrderMark.UTF_16BE.getBytes(), script.getBytes(StandardCharsets.UTF_16BE))).isEmpty());
+            // In ISO-2022-JP the "<!--" is two JIS characters, so a browser runs the script that a UTF-8 decode sees inside a comment
+            String iso2022 = "<html><head><meta charset=\"iso-2022-jp\"></head><body>\u001B$B<!--\u001B(B<script>alert(1)</script></body></html>";
+            assertFalse("ISO-2022-JP", findScriptInFile(html, iso2022.getBytes(StandardCharsets.US_ASCII)).isEmpty());
         }
 
         @Test
-        public void testFindScriptInMaliciousSvg() throws IOException
+        public void testFindScriptInMaliciousSvg()
         {
             List<String> bodies = List.of(
                 "<script>alert(1)</script>",
@@ -3498,12 +3516,16 @@ public class PageFlowUtil
             String xslt = "<?xml-stylesheet type=\"text/xsl\" href=\"x.xsl\"?>" + SVG_OPEN + "</svg>";
             assertFalse(xslt, findScriptInFile(SVG_TYPE, xslt.getBytes(StringUtilsLabKey.DEFAULT_CHARSET)).isEmpty());
 
-            assertFalse("gzipped", findScriptInFile(SVG_TYPE, gzip(SVG_OPEN + "<script>alert(1)</script></svg>")).isEmpty());
+            assertFalse("gzipped SVG doesn't parse", findScriptInFile(SVG_TYPE, Compress.compressGzip(SVG_OPEN + "<script>alert(1)</script></svg>")).isEmpty());
+
+            // Stays small enough to be harmless if the limits regress
+            String entityBomb = "<!DOCTYPE svg [<!ENTITY a \"" + "A".repeat(10_000) + "\">]>" + SVG_OPEN + "<text>" + "&a;".repeat(200) + "</text></svg>";
+            assertFalse("entity expansion", findScriptInFile(SVG_TYPE, entityBomb.getBytes(StringUtilsLabKey.DEFAULT_CHARSET)).isEmpty());
             assertFalse("malformed", findScriptInFile(SVG_TYPE, "<svg><script>alert(1)</svg>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET)).isEmpty());
         }
 
         @Test
-        public void testFindScriptInBenignSvg() throws IOException
+        public void testFindScriptInBenignSvg()
         {
             String inkscape = """
                 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
@@ -3528,8 +3550,6 @@ public class PageFlowUtil
                 <svg version="1.1" xmlns="&ns_svg;"><style type="text/css">.st0{fill:none;}</style><path class="st0" d="M0 0L1 1"/></svg>
                 """;
             assertEquals(List.of(), findScriptInFile(SVG_TYPE, illustrator.getBytes(StringUtilsLabKey.DEFAULT_CHARSET)));
-
-            assertEquals(List.of(), findScriptInFile(SVG_TYPE, gzip(inkscape)));
         }
 
         @Test

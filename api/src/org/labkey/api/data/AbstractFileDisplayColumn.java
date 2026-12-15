@@ -115,7 +115,7 @@ public abstract class AbstractFileDisplayColumn extends DataColumn
             {
                 A(
                     at(title, "Download attached file")
-                    .at(getLinkTarget() != null && MimeMap.DEFAULT.canInlineFor(fileValue), target, getLinkTarget())
+                    .at(getLinkTarget() != null && MimeMap.DEFAULT.allowInlineForFilenameDefault(fileValue), target, getLinkTarget())
                     .at(href, url),
                     (Renderable) ret -> {
                         renderPopup(renderHelper, url, fileIconUrl, displayName, fileValue, thumbnail, isImage, out);

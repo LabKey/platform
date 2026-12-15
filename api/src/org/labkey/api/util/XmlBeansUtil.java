@@ -40,6 +40,7 @@ import org.xml.sax.SAXNotSupportedException;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.parsers.SAXParser;
 import javax.xml.parsers.SAXParserFactory;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.transform.stream.StreamSource;
@@ -162,6 +163,7 @@ public class XmlBeansUtil
     public static final XMLInputFactory XML_INPUT_FACTORY;
     public static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY;
     public static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY_ALLOWING_DOCTYPE;
+    private static final SAXParserFactory UNTRUSTED_SAX_PARSER_FACTORY;
 
     static
     {
@@ -172,8 +174,11 @@ public class XmlBeansUtil
 
         try
         {
-            SAX_PARSER_FACTORY = saxParserFactory(false);
-            SAX_PARSER_FACTORY_ALLOWING_DOCTYPE = saxParserFactory(true);
+            //noinspection XMLInputFactory
+            SAX_PARSER_FACTORY = saxParserFactory(SAXParserFactory.newInstance(), false);
+            //noinspection XMLInputFactory
+            SAX_PARSER_FACTORY_ALLOWING_DOCTYPE = saxParserFactory(SAXParserFactory.newInstance(), true);
+            UNTRUSTED_SAX_PARSER_FACTORY = saxParserFactory(SAXParserFactory.newDefaultInstance(), true);
 
             DOCUMENT_BUILDER_FACTORY = documentBuilderFactory(false);
             // Use the ALLOWING_DOCTYPE variant when parsing XML that contains a <!DOCTYPE> declaration (e.g. NCBI's eSummary responses)
@@ -185,10 +190,21 @@ public class XmlBeansUtil
         }
     }
 
-    private static SAXParserFactory saxParserFactory(boolean allowDocType) throws SAXException, ParserConfigurationException
+    /**
+     * GH Issue 1972: for untrusted XML that may declare a DOCTYPE. The JDK's parser, unlike the Xerces one newInstance() finds,
+     * limits how large entity expansion grows; the limits are JDK 25's defaults, set here so a JVM-wide jdk.xml setting can't loosen them.
+     */
+    public static SAXParser newUntrustedSAXParser() throws SAXException, ParserConfigurationException
     {
-        //noinspection XMLInputFactory
-        SAXParserFactory result = SAXParserFactory.newInstance();
+        SAXParser parser = UNTRUSTED_SAX_PARSER_FACTORY.newSAXParser();
+        parser.setProperty("jdk.xml.entityExpansionLimit", "2500");
+        parser.setProperty("jdk.xml.maxGeneralEntitySizeLimit", "100000");
+        parser.setProperty("jdk.xml.totalEntitySizeLimit", "100000");
+        return parser;
+    }
+
+    private static SAXParserFactory saxParserFactory(SAXParserFactory result, boolean allowDocType) throws SAXException, ParserConfigurationException
+    {
         result.setNamespaceAware(true);
         result.setFeature("http://xml.org/sax/features/validation", false);
         result.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);

@@ -1490,6 +1490,13 @@ public class AttachmentServiceImpl implements AttachmentService
             initSearchProperties(name, displayTitle, cat);
         }
 
+        // GH Issue 1972: attachments skip the upload script check
+        @Override
+        public boolean allowInline()
+        {
+            return isFile() && MimeMap.DEFAULT.allowInlineForFilenameDefault(getName());
+        }
+
         private void initSearchProperties(String name, @Nullable String displayTitle, @Nullable SearchService.SearchCategory cat)
         {
             setSearchProperty(SearchService.PROPERTY.keywordsMed, FileUtil.getSearchKeywords(name));

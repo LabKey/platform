@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -47,7 +48,6 @@ public class MimeMap implements FileNameMap
     public static class MimeType
     {
         private final String _contentType;
-        private final boolean _inline;
         private final boolean _json;
 
         public MimeType(String contentType)
@@ -55,27 +55,15 @@ public class MimeMap implements FileNameMap
             this(contentType, false);
         }
 
-        public MimeType(String contentType, boolean inline)
-        {
-            this(contentType, inline, false);
-        }
-
-        public MimeType(String contentType, boolean inline, boolean json)
+        private MimeType(String contentType, boolean json)
         {
             _contentType = contentType;
-            _inline = inline;
             _json = json;
         }
 
         public String getContentType()
         {
             return _contentType;
-        }
-
-        // e.g. is displayable by all browsers; callers use MimeMap.canInline(), which adds INLINE_TYPES
-        private boolean canInline()
-        {
-            return _inline;
         }
 
         public boolean isImage()
@@ -85,7 +73,7 @@ public class MimeMap implements FileNameMap
 
         public boolean isInlineImage()
         {
-            return canInline() && isImage();
+            return INLINE_IMAGE_TYPES.contains(_contentType);
         }
 
         @Override
@@ -100,35 +88,33 @@ public class MimeMap implements FileNameMap
             if (this == o) return true;
             if (o == null || getClass() != o.getClass()) return false;
 
-            MimeType mimeType = (MimeType) o;
-
-            if (_inline != mimeType._inline) return false;
-            return _contentType != null ? _contentType.equals(mimeType._contentType) : mimeType._contentType == null;
+            return Objects.equals(_contentType, ((MimeType) o)._contentType);
         }
 
         @Override
         public int hashCode()
         {
-            int result = _contentType != null ? _contentType.hashCode() : 0;
-            result = 31 * result + (_inline ? 1 : 0);
-            return result;
+            return Objects.hashCode(_contentType);
         }
 
         // Constants for a few common mime types. We could add a lot more. If you add/remove constants then modify the list below.
         // And if you can find a more official MimeType enum or constant list in one of our libraries then by all means get rid of these.
-        public static final MimeType GIF = new MimeType("image/gif", true);
-        public static final MimeType JPEG = new MimeType("image/jpeg", true);
-        public static final MimeType PDF = new MimeType("application/pdf", true);
-        public static final MimeType PNG = new MimeType("image/png", true);
-        public static final MimeType SVG = new MimeType("image/svg+xml", true);
+        public static final MimeType GIF = new MimeType("image/gif");
+        public static final MimeType JPEG = new MimeType("image/jpeg");
+        public static final MimeType PDF = new MimeType("application/pdf");
+        public static final MimeType PNG = new MimeType("image/png");
+        public static final MimeType SVG = new MimeType("image/svg+xml");
 
         public static final MimeType HTML = new MimeType("text/html");
         public static final MimeType PLAIN = new MimeType("text/plain");
         public static final MimeType XML = new MimeType("text/xml");
-        public static final MimeType JSON = new MimeType("application/json", false, true);
-        public static final MimeType TEXT_JSON = new MimeType("text/json", false, true);
-        public static final MimeType CSP_REPORT_URI_JSON = new MimeType("application/csp-report", false, true);
-        public static final MimeType CSP_REPORT_TO_JSON = new MimeType("application/reports+json", false, true);
+        public static final MimeType JSON = new MimeType("application/json", true);
+        public static final MimeType TEXT_JSON = new MimeType("text/json", true);
+        public static final MimeType CSP_REPORT_URI_JSON = new MimeType("application/csp-report", true);
+        public static final MimeType CSP_REPORT_TO_JSON = new MimeType("application/reports+json", true);
+
+        // Every browser displays these in an <img>
+        private static final Set<String> INLINE_IMAGE_TYPES = Set.of(GIF._contentType, JPEG._contentType, PNG._contentType, SVG._contentType);
     }
 
     static
@@ -164,7 +150,7 @@ public class MimeMap implements FileNameMap
 
 
     private static final Set<String> INLINE_TYPES = Set.of(MimeType.HTML.getContentType(), MimeType.PLAIN.getContentType(), MimeType.JSON.getContentType(),
-            "text/csv", "text/comma-separated-values", "text/tab-separated-values");
+            MimeType.PDF.getContentType(), "text/csv", "text/comma-separated-values", "text/tab-separated-values");
 
     private static final List<String> INLINE_TYPE_PREFIXES = List.of("image/", "audio/", "video/");
 
@@ -172,8 +158,7 @@ public class MimeMap implements FileNameMap
     public static boolean canInline(@Nullable String contentType)
     {
         String baseType = baseType(contentType);
-        MimeType mimeType = mimeTypeMap.get(baseType);
-        return (null != mimeType && mimeType.canInline()) || INLINE_TYPES.contains(baseType) || INLINE_TYPE_PREFIXES.stream().anyMatch(baseType::startsWith);
+        return INLINE_TYPES.contains(baseType) || INLINE_TYPE_PREFIXES.stream().anyMatch(baseType::startsWith);
     }
 
     /**
@@ -208,11 +193,11 @@ public class MimeMap implements FileNameMap
         return extensionMap.get(extn);
     }
 
-    public boolean canInlineFor(String filename)
+    public boolean allowInlineForFilenameDefault(String filename)
     {
         MimeType mime = getMimeTypeFor(filename);
         // By default don't inline files with browser script
-        return mime != null && mime.canInline() && !mayContainBrowserScript(mime);
+        return null != mime && canInline(mime.getContentType()) && !mayContainBrowserScript(mime.getContentType());
     }
 
 
@@ -341,12 +326,13 @@ public class MimeMap implements FileNameMap
             assertTrue(m.isInlineImageFor("photo.jpg"));
             assertTrue(m.isInlineImageFor("photo.svg"));
             assertFalse(m.isInlineImageFor("file.html"));
-            assertTrue(m.canInlineFor("photo.jpg"));
-            assertFalse(m.canInlineFor("drawing.svg"));
-            assertFalse(m.canInlineFor("file.html"));
+            assertTrue(m.allowInlineForFilenameDefault("photo.jpg"));
+            assertFalse(m.allowInlineForFilenameDefault("drawing.svg"));
+            assertFalse(m.allowInlineForFilenameDefault("file.html"));
             MimeType pdf = m.getMimeType("pdf");
-            assertTrue(pdf.canInline());
+            assertTrue(canInline(pdf.getContentType()));
             assertFalse(pdf.isInlineImage());
+            assertFalse(m.getMimeType("tiff").isInlineImage());
 
             assertTrue(m.isOfficeDocument("doc"));
             assertTrue(m.isOfficeDocument("docx"));
