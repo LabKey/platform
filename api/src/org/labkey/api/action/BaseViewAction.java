@@ -26,6 +26,8 @@ import org.apache.commons.beanutils.PropertyUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.attachments.AttachmentFile;
 import org.labkey.api.attachments.SpringAttachmentFile;
 import org.labkey.api.audit.TransactionAuditProvider;
@@ -57,6 +59,7 @@ import org.springframework.beans.TypeMismatchException;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.convert.TypeDescriptor;
 import org.springframework.lang.Nullable;
+import org.springframework.util.PatternMatchUtils;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.BindException;
 import org.springframework.validation.BindingErrorProcessor;
@@ -71,10 +74,7 @@ import org.springframework.web.servlet.ModelAndView;
 
 import java.beans.PropertyDescriptor;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -394,14 +394,18 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
         }
     }
 
+    private static final String[] DISALLOWED_FIELD_PATTERNS = {"class.*", "*.class.*"};
+
     public static @NotNull BindException springBindParameters(Object command, String commandName, PropertyValues params)
     {
-        ServletRequestDataBinder binder = new ServletRequestDataBinder(command, commandName);
-
-        String[] fields = binder.getDisallowedFields();
-        List<String> fieldList = new ArrayList<>(fields != null ? Arrays.asList(fields) : Collections.emptyList());
-        fieldList.addAll(Arrays.asList("class.*", "Class.*", "*.class.*", "*.Class.*"));
-        binder.setDisallowedFields(fieldList.toArray(new String[] {}));
+        ServletRequestDataBinder binder = new ServletRequestDataBinder(command, commandName)
+        {
+            @Override
+            protected boolean isAllowed(@NotNull String field)
+            {
+                return !PatternMatchUtils.simpleMatchIgnoreCase(DISALLOWED_FIELD_PATTERNS, field) && super.isAllowed(field);
+            }
+        };
 
         ConvertHelper.getPropertyEditorRegistrar().registerCustomEditors(binder);
         BindingErrorProcessor defaultBEP = binder.getBindingErrorProcessor();
@@ -769,5 +773,77 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
     public String getCommandName()
     {
         return _commandName;
+    }
+
+    public static class TestCase extends Assert
+    {
+        public static class NestedBean
+        {
+            private String _value;
+
+            public String getValue()
+            {
+                return _value;
+            }
+
+            public void setValue(String value)
+            {
+                _value = value;
+            }
+        }
+
+        // Opts into dotted parameter names; the default predicate would drop them before the binder sees them
+        public static class TestForm implements HasAllowBindParameter
+        {
+            private String _name;
+            private final NestedBean _nested = new NestedBean();
+
+            public String getName()
+            {
+                return _name;
+            }
+
+            public void setName(String name)
+            {
+                _name = name;
+            }
+
+            public NestedBean getNested()
+            {
+                return _nested;
+            }
+
+            @Override
+            public Predicate<String> allowBindParameter()
+            {
+                return _ -> true;
+            }
+        }
+
+        private record Case(String field, boolean allowed) {}
+
+        @Test
+        public void testDisallowedFields()
+        {
+            for (Case c : List.of(
+                new Case("name", true),
+                new Case("nested.value", true),
+                new Case("class.name", false),
+                new Case("Class.name", false),
+                new Case("CLASS.name", false),
+                new Case("nested.class.name", false),
+                new Case("nested.Class.name", false)))
+            {
+                TestForm form = new TestForm();
+                MutablePropertyValues params = new MutablePropertyValues();
+                params.addPropertyValue(c.field(), "x");
+                BindException errors = springBindParameters(form, "form", params);
+
+                assertFalse(c.field(), errors.hasErrors());
+                assertEquals(c.field(), !c.allowed(), List.of(errors.getSuppressedFields()).contains(c.field()));
+                if (c.allowed())
+                    assertEquals(c.field(), "x", c.field().equals("name") ? form.getName() : form.getNested().getValue());
+            }
+        }
     }
 }

@@ -23,6 +23,7 @@ import org.labkey.api.pipeline.PipeRoot;
 import org.labkey.api.pipeline.PipelineJob;
 import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.pipeline.PipelineValidationException;
+import org.labkey.api.security.User;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.view.ViewBackgroundInfo;
 
@@ -53,7 +54,7 @@ public class PurgeParticipantsTask extends TimerTask
         }
 
         Container c = ContainerManager.getRoot();
-        ViewBackgroundInfo vbi = new ViewBackgroundInfo(c, null, null);
+        ViewBackgroundInfo vbi = new ViewBackgroundInfo(c, User.getAdminServiceUser(), null);
         PipeRoot root = PipelineService.get().findPipelineRoot(c);
 
         if (null == root)
