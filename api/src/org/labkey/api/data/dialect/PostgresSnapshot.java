@@ -117,7 +117,9 @@ public class PostgresSnapshot
             statementsSql
         );
 
-        return new SqlSelector(schema, sql).getObject(String.class);
+        SQLFragment sqlf = new SQLFragment();
+        sqlf.setSqlUnsafe(sql);
+        return new SqlSelector(schema, sqlf).getObject(String.class);
     }
 
     /** Per-query statistics come from pg_stat_statements; snapshots are far less useful without it. */

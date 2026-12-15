@@ -129,7 +129,9 @@ public class GroupManager
         if (id != null)
             return id;
 
-        new SqlExecutor(_core.getSchema()).execute(_insertGroupSql, userId, name, type.getTypeChar());
+        SQLFragment insert = new SQLFragment();
+        insert.setSqlUnsafe(_insertGroupSql);
+        new SqlExecutor(_core.getSchema()).execute(insert.addAll(userId, name, type.getTypeChar()));
 
         return userId;
     }
