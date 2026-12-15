@@ -80,7 +80,6 @@ import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.permissions.SampleWorkflowJobPermission;
 import org.labkey.api.security.roles.AuthorRole;
-import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.settings.AppProps;
@@ -2608,12 +2607,8 @@ public class ContainerManager
     public static Container createDefaultSupportContainer()
     {
         LOG.info("Creating default support container: " + DEFAULT_SUPPORT_PROJECT_PATH);
-        // create a "support" container. Admins can do anything,
-        // Users can read/write, Guests can read.
-        return bootstrapContainer(DEFAULT_SUPPORT_PROJECT_PATH,
-            RoleManager.getRole(AuthorRole.class),
-            RoleManager.getRole(ReaderRole.class)
-        );
+        // Admins can do anything, users can read and write, guests get nothing
+        return bootstrapContainer(DEFAULT_SUPPORT_PROJECT_PATH, RoleManager.getRole(AuthorRole.class), null);
     }
 
     public static void removeDefaultSupportContainer(User user)

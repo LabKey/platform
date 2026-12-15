@@ -49,6 +49,7 @@ import org.jfree.chart.plot.PlotOrientation;
 import org.jfree.data.category.DefaultCategoryDataset;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
@@ -412,6 +413,7 @@ import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.StringTokenizer;
@@ -12664,35 +12666,67 @@ public class AdminController extends SpringActionController
             {
                 return "Test Job";
             }
+
+            @Override
+            public List<String> compareJobs(PipelineJob job2)
+            {
+                List<String> errors = super.compareJobs(job2);
+                if (job2 instanceof TestJob other)
+                {
+                    comparePermissionsContexts("_permissionsContext", _permissionsContext, other._permissionsContext, errors);
+                    comparePermissionsContexts("_permissionsContext1", _permissionsContext1, other._permissionsContext1, errors);
+                    comparePermissionsContexts("_permissionsContext2", _permissionsContext2, other._permissionsContext2, errors);
+                }
+                else
+                {
+                    errors.add("Expected job2 to be TestJob");
+                }
+                return errors;
+            }
+
+            // Impersonation contexts don't implement equals(); the cache key encodes the impersonated roles or group
+            private static void comparePermissionsContexts(String name, PermissionsContext c1, PermissionsContext c2, List<String> errors)
+            {
+                if (c1 == null || c2 == null || c1.getClass() != c2.getClass())
+                    errors.add(name + " class");
+                else if (!Objects.equals(c1.getAdminUser(), c2.getAdminUser())
+                    || !Objects.equals(c1.getImpersonationProject(), c2.getImpersonationProject())
+                    || !Objects.equals(c1.getCacheKey(), c2.getCacheKey())
+                    || c1.getFactory().getClass() != c2.getFactory().getClass())
+                    errors.add(name);
+            }
+        }
+
+        private User _impersonatedUser;
+
+        @After
+        public void cleanup() throws Exception
+        {
+            if (_impersonatedUser != null)
+                UserManager.deleteUser(_impersonatedUser.getUserId());
         }
 
         @Test
-        public void testSerialization()
+        public void testSerialization() throws Exception
         {
             TestJob job = new TestJob();
-            TestContext ctx = TestContext.get();
-            ViewContext viewContext = new ViewContext();
-            viewContext.setContainer(ContainerManager.getSharedContainer());
-            viewContext.setUser(ctx.getUser());
-            RoleImpersonationContextFactory factory = new RoleImpersonationContextFactory(
-                viewContext.getContainer(), viewContext.getUser(),
+            Container shared = ContainerManager.getSharedContainer();
+            User admin = TestContext.get().getUser();
+            RoleImpersonationContextFactory factory = new RoleImpersonationContextFactory(shared, admin,
                 Collections.singleton(RoleManager.getRole(SharedViewEditorRole.class)), Collections.emptySet(), null);
             job._permissionsContext = factory.getImpersonationContext();
 
-            try
-            {
-                UserImpersonationContextFactory factory1 = new UserImpersonationContextFactory(viewContext.getContainer(), viewContext.getUser(),
-                    UserManager.getGuestUser(), null);
-                job._permissionsContext1 = factory1.getImpersonationContext();
-            }
-            catch (Exception e)
-            {
-                LOG.error("Invalid user email for impersonating.");
-            }
+            _impersonatedUser = SecurityManager.addUser(new ValidEmail("serialization-" + GUID.makeHash() + "@test.test"), null).getUser();
+            UserImpersonationContextFactory factory1 = new UserImpersonationContextFactory(shared, admin, _impersonatedUser, null);
+            job._permissionsContext1 = factory1.getImpersonationContext();
 
-            GroupImpersonationContextFactory factory2 = new GroupImpersonationContextFactory(viewContext.getContainer(), viewContext.getUser(),
+            GroupImpersonationContextFactory factory2 = new GroupImpersonationContextFactory(shared, admin,
                 GroupManager.getGroup(ContainerManager.getRoot(), "Users", GroupEnumType.SITE), null);
             job._permissionsContext2 = factory2.getImpersonationContext();
+
+            assertNotNull(job._permissionsContext);
+            assertNotNull(job._permissionsContext1);
+            assertNotNull(job._permissionsContext2);
             testSerialize(job, LOG);
         }
     }
