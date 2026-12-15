@@ -3004,8 +3004,8 @@ public class AdminController extends SpringActionController
 
             HtmlStringBuilder html = HtmlStringBuilder.of();
 
-            html.append(createHtmlFragment(A(cl("labkey-text-link").at(href, "#").id("clearAllCaches"), "Clear Caches and Refresh")));
-            html.append(createHtmlFragment(A(cl("labkey-text-link").at(href, "#").id("refreshPage"), "Refresh")));
+            html.append(A(cl("labkey-text-link").at(href, "#").id("clearAllCaches"), "Clear Caches and Refresh"));
+            html.append(A(cl("labkey-text-link").at(href, "#").id("refreshPage"), "Refresh"));
             html.append(createHtmlFragment(
                 SPAN(at(style, "display:none; margin-left:8px;").id("cacheSpinner"),
                     SPAN(at(style, "display:inline-block; width:14px; height:14px; border:2px solid #ccc; border-top-color:#333; border-radius:50%; animation:lk-spin 0.7s linear infinite; vertical-align:middle;"))),
@@ -9216,15 +9216,18 @@ public class AdminController extends SpringActionController
                                 LinkBuilder.labkeyLink("Create new empty module", getCreateURL()));
             }
 
-            HtmlStringBuilder docLink = HtmlStringBuilder.of();
-            docLink.unsafeAppend("<br><br>").append("Additional modules available, click ").append(new HelpTopic("defaultModules").getSimpleLinkHtml("here")).append(" to learn more.");
+            HtmlStringBuilder docLink = HtmlStringBuilder.unsafe("<br><br>")
+                .append("Additional modules available, click ").append(new HelpTopic("defaultModules").getSimpleLinkHtml("here")).append(" to learn more.");
 
-            HtmlStringBuilder knownDescription = HtmlStringBuilder.of()
-                .append("Each of these modules is installed and has a valid module file. ").append(managedLink).append(unmanagedLink).append(deleteInstructions).append(docLink);
+            HtmlStringBuilder knownDescription = HtmlStringBuilder.of("Each of these modules is installed and has a valid module file. ")
+                .append(managedLink)
+                .append(unmanagedLink)
+                .append(deleteInstructions)
+                .append(docLink);
             HttpView known = new ModulesView(knownModules, "Known", knownDescription.getHtmlString(), null, ignoreSet, filter);
 
-            HtmlStringBuilder unknownDescription = HtmlStringBuilder.of()
-                .append(1 == unknownModules.size() ? "This module" : "Each of these modules").append(" has been installed on this server " +
+            HtmlStringBuilder unknownDescription = HtmlStringBuilder.of(1 == unknownModules.size() ? "This module" : "Each of these modules")
+                .append(" has been installed on this server " +
                 "in the past but the corresponding module file is currently missing or invalid. Possible explanations: the " +
                 "module is no longer part of the deployed distribution, the module has been renamed, the server location where the module " +
                 "is stored is not accessible, or the module file is corrupted.")

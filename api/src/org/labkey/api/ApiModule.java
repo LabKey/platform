@@ -207,6 +207,7 @@ import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.Formats;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
+import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.IntegerUtils;
 import org.labkey.api.util.JSoupUtil;
 import org.labkey.api.util.JobRunner;
@@ -485,6 +486,7 @@ public class ApiModule extends CodeOnlyModule
             GenerateUniqueDataIterator.TestCase.class,
             GUID.TestCase.class,
             HelpTopic.TestCase.class,
+            HtmlStringBuilder.TestCase.class,
             ImpersonationTestCase.class,
             IntegerUtils.TestCase.class,
             JSONDataLoader.HeaderMatchTest.class,

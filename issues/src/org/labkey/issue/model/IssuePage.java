@@ -465,8 +465,8 @@ public class IssuePage implements DataRegionSelection.DataSelectionKeyForm
     {
         if (label != null)
         {
-            HtmlStringBuilder html = HtmlStringBuilder.of()
-                .unsafeAppend("<td class=\"lk-form-label\">")
+            HtmlStringBuilder html = HtmlStringBuilder
+                .unsafe("<td class=\"lk-form-label\">")
                 .append(label);
             if (label.length() < 100) //prevents silly-looking colons on extremely long labels (see: email prefs)
                 html.append(":");
