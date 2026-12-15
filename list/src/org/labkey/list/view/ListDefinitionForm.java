@@ -50,8 +50,11 @@ public class ListDefinitionForm extends ViewForm
                 throw new NotFoundException("ListId or Name parameter is required");
             }
 
-            if (null == _listDef)
+            if (null == _listDef || !_listDef.isVisible(getUser()))
+            {
+                _listDef = null;
                 throw new NotFoundException("List does not exist in this container");
+            }
         }
 
         return _listDef;

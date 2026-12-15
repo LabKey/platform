@@ -1003,7 +1003,8 @@ public class ListManager implements SearchService.DocumentProvider
         Container listContainer = list.getContainer();
         if (null == listContainer)
             return;
-        TableInfo listTable = new ListQuerySchema(User.getSearchUser(), listContainer).getTable(list.getName());
+        // include private picklist for index clean up
+        TableInfo listTable = ListQuerySchema.forMaintenance(User.getSearchUser(), listContainer).getTable(list.getName());
         if (null == listTable)
             return;
 

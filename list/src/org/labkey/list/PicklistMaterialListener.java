@@ -41,7 +41,8 @@ public class PicklistMaterialListener implements ExperimentListener
         Collection<ListDef> picklists = ListManager.get().getPicklists(container);
         List<Long> materialIds = materials.stream().map(ExpMaterial::getRowId).collect(Collectors.toList());
         picklists.forEach(picklist -> {
-            ListQuerySchema listQuerySchema = new ListQuerySchema(user, container);
+            // Deleted samples must leave every picklist, including private ones the deleting user can't see
+            ListQuerySchema listQuerySchema = ListQuerySchema.forMaintenance(user, container);
             TableInfo table = listQuerySchema.getTable(picklist.getName());
 
             if (table != null)
