@@ -145,8 +145,8 @@ import org.labkey.api.util.Compress;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
-import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.MimeMap;
@@ -224,6 +224,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
+import static org.labkey.api.util.DOM.Attribute.name;
+import static org.labkey.api.util.DOM.Attribute.selected;
+import static org.labkey.api.util.DOM.Attribute.value;
+import static org.labkey.api.util.DOM.OPTION;
+import static org.labkey.api.util.DOM.SELECT;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.view.template.WarningService.SESSION_WARNINGS_BANNER_KEY;
 
 public class CoreController extends SpringActionController
@@ -2652,19 +2659,11 @@ public class CoreController extends SpringActionController
         {
             CoreQCStateHandler qcStateHandler = (CoreQCStateHandler)qcStateHandlerAbstract;
 
-            HtmlStringBuilder panelHtml = HtmlStringBuilder.of();
-            panelHtml.unsafeAppend("  <table class=\"lk-fields-table\">");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <td colspan=\"2\">These settings allow different default QC states depending on data source.");
-            panelHtml.unsafeAppend("              If set, all imported data without an explicit QC state will have the selected state automatically assigned.</td>");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <th align=\"right\" width=\"300px\">Default QC state:</th>");
-            panelHtml.append(getQcStateHtml(container, qcStateHandler, "defaultQCState", qcStateHandler.getDefaultQCState(container)));
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("  </table>");
-
-            return panelHtml.getHtmlString();
+            return fieldsPanel("These settings allow different default QC states depending on data source. " +
+                    "If set, all imported data without an explicit QC state will have the selected state automatically assigned.",
+                labeledRow("Default QC state:",
+                    getQcStateHtml(container, qcStateHandler, "defaultQCState", qcStateHandler.getDefaultQCState(container)))
+            );
         }
 
         @Override
@@ -2688,24 +2687,13 @@ public class CoreController extends SpringActionController
         @Override
         public HtmlString getRequiresCommentPanel(Container container, DataStateHandler<ManageQCStatesForm> qcStateHandler)
         {
-            HtmlStringBuilder panelHtml = HtmlStringBuilder.of();
-            panelHtml.unsafeAppend("  <table class=\"lk-fields-table\">");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <td colspan=\"2\">This setting determines whether a comment is required when updating an assay run QC state.");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <th align=\"right\" width=\"300px\">Require Comment on QC State Change:</th>");
-            panelHtml.unsafeAppend("          <td>");
-            panelHtml.unsafeAppend("              <select name=\"requireCommentOnQCStateChange\">");
-            panelHtml.unsafeAppend("                  <option value=\"false\">No</option>");
-            String selectedText = (qcStateHandler.isRequireCommentOnQCStateChange(container)) ? " selected" : "";
-            panelHtml.unsafeAppend("                  <option value=\"true\"").append(selectedText).unsafeAppend(">Yes</option>");
-            panelHtml.unsafeAppend("              </select>");
-            panelHtml.unsafeAppend("          </td>");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("  </table>");
-
-            return panelHtml.getHtmlString();
+            boolean requireComment = qcStateHandler.isRequireCommentOnQCStateChange(container);
+            return fieldsPanel("This setting determines whether a comment is required when updating an assay run QC state.",
+                labeledRow("Require Comment on QC State Change:",
+                    TD(SELECT(at(name, "requireCommentOnQCStateChange"),
+                        OPTION(at(value, "false"), "No"),
+                        OPTION(at(value, "true").at(requireComment, selected, true), "Yes"))))
+            );
         }
 
         @Override

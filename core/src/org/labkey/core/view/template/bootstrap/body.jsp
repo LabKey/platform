@@ -35,7 +35,7 @@
         if (trees == null || trees.isEmpty())
             return null;
 
-        HtmlStringBuilder trail = HtmlStringBuilder.of().unsafeAppend("<ol class=\"breadcrumb\">");
+        HtmlStringBuilder trail = HtmlStringBuilder.unsafe("<ol class=\"breadcrumb\">");
 
         for (NavTree child : trees)
         {
