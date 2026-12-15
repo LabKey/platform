@@ -2063,8 +2063,7 @@ public class SecurityController extends SpringActionController
         {
             ActionURL mailHref = new ActionURL(ShowResetEmailAction.class, getContainer()).addParameter("userId", user.getUserId());
 
-            HtmlStringBuilder builder = HtmlStringBuilder.of()
-                .unsafeAppend("<p>")
+            HtmlStringBuilder builder = HtmlStringBuilder.unsafe("<p>")
                 .append("You can attempt to resend this mail later by going to the Site Users link, clicking on the appropriate user from the list, and resetting their password.");
 
             SecurityManager.appendAdminMailHelpHtml(builder, mailHref);

@@ -21,21 +21,12 @@
 <%@ page import="org.labkey.api.qc.QCStateManager" %>
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.JspView" %>
-<%@ page import="org.labkey.api.view.template.ClientDependencies" %>
 <%@ page import="org.labkey.api.view.template.FrameFactoryClassic" %>
 <%@ page import="org.labkey.study.controllers.StudyController.UpdateQCStateAction" %>
 <%@ page import="org.labkey.study.controllers.StudyController.UpdateQCStateForm" %>
 <%@ page import="java.util.List" %>
 <%@ taglib prefix="labkey" uri="http://www.labkey.org/taglib" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
-<%!
-    @Override
-    public void addClientDependencies(ClientDependencies dependencies)
-    {
-        // TODO: --Ext3-- This should be declared as part of the included views
-        dependencies.add("clientapi/ext3");
-    }
-%>
 <%
     JspView<UpdateQCStateForm> me = HttpView.currentView();
     UpdateQCStateForm bean = me.getModelBean();
