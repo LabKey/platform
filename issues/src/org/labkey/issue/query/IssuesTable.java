@@ -97,6 +97,7 @@ import org.labkey.api.util.StringExpressionFactory;
 import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.Tuple3;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.writer.HtmlWriter;
 import org.labkey.issue.IssuesController;
 import org.labkey.issue.model.IssueListDef;
@@ -556,7 +557,7 @@ public class IssuesTable extends FilteredTable<IssuesQuerySchema> implements Upd
         @Override
         public List<Map<String, Object>> deleteRows(User user, Container container, List<Map<String, Object>> keys, @Nullable Map<Enum, Object> configParameters, @Nullable Map<String, Object> extraScriptContext)
         {
-            throw new UnsupportedOperationException("Deleting issues is not supported.");
+            throw new UnauthorizedException("Deleting issues is not supported.");
         }
 
         @Override
