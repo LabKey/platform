@@ -3283,6 +3283,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 "CREATE INDEX # ON " + qualified + " USING btree (container)",
                 "CREATE INDEX # ON " + qualified + " USING btree (rootmaterialrowid)",
                 "CREATE UNIQUE INDEX # ON " + qualified + " USING btree (lsid)",
+                "CREATE INDEX # ON " + qualified + " USING btree (name)",
                 "CREATE INDEX # ON " + qualified + " USING btree (" + quoted + ")",
                 "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ")",
                 "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ", " + quoted + ")");
