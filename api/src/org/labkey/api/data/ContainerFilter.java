@@ -175,6 +175,14 @@ public abstract class ContainerFilter
         return new ContainerClause(schema, containerFilterColumn, this, permission);
     }
 
+    // A lookup key would otherwise silently resolve to the outer table's column of the same name
+    private static String containerColumnName(FieldKey containerColumnFieldKey)
+    {
+        if (containerColumnFieldKey.getParent() != null)
+            throw new IllegalStateException("Container column must be a single-part FieldKey: " + containerColumnFieldKey);
+        return containerColumnFieldKey.getName();
+    }
+
     /** Create an expression for a WHERE clause */
     public SQLFragment getSQLFragment(DbSchema schema, FieldKey containerColumnFieldKey, Map<FieldKey, ? extends ColumnInfo> columnMap)
     {
@@ -190,7 +198,7 @@ public abstract class ContainerFilter
         }
         else
         {
-            sql = new SQLFragment().appendIdentifier(containerColumnFieldKey.getName());
+            sql = new SQLFragment().appendIdentifier(containerColumnName(containerColumnFieldKey));
         }
         return getSQLFragment(schema, sql);
     }
@@ -545,7 +553,7 @@ public abstract class ContainerFilter
 
         public final SQLFragment getSQLFragment(DbSchema schema, FieldKey containerColumnFieldKey, Class<? extends Permission> permission, @NotNull Set<Role> contextualRoles)
         {
-            return getSQLFragment(schema, new SQLFragment().appendIdentifier(containerColumnFieldKey.getName()), permission, contextualRoles, true);
+            return getSQLFragment(schema, new SQLFragment().appendIdentifier(containerColumnName(containerColumnFieldKey)), permission, contextualRoles, true);
         }
 
         public SQLFragment getSQLFragment(DbSchema schema, SQLFragment containerColumnSQL, Class<? extends Permission> permission, @NotNull Set<Role> contextualRoles, boolean allowNulls)
