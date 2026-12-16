@@ -2506,7 +2506,7 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
         Plate plate = requirePlate(container, plateId, "Failed to add plate custom fields.");
         PlateSet plateSet = requirePlateSet(plate, "Failed to add plate custom fields.");
 
-        List<Map<String, Object>> fieldsToAdd = new ArrayList<>();
+        List<FieldToAdd> fieldsToAdd = new ArrayList<>();
         Map<Boolean, List<PlateCustomField>> fieldsPartition = fields.stream().collect(Collectors.partitioningBy(PlateCustomField::isBuiltIn));
 
         // Process metadata fields
@@ -2523,13 +2523,7 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
                 if (dp == null)
                     throw new IllegalArgumentException("Failed to add plate custom field. \"" + field.getPropertyURI() + "\" does not exist on domain.");
                 if (!existingPropsMetadata.contains(field.getPropertyURI()))
-                {
-                    fieldsToAdd.add(Map.of(
-                        "rowId", plateSet.getRowId(),
-                        "propertyId", dp.getPropertyId(),
-                        "propertyURI", dp.getPropertyURI()
-                    ));
-                }
+                    fieldsToAdd.add(new FieldToAdd(new PlateCustomField(dp), dp.getPropertyId()));
             }
         }
 
@@ -2544,25 +2538,23 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
             for (PlateCustomField field : fieldsPartition.get(true))
             {
                 if (!existingPropsBuiltIn.contains(field.getFieldKey()))
-                {
-                    fieldsToAdd.add(Map.of(
-                        "rowId", plateSet.getRowId(),
-                        "fieldKey", field.getFieldKey().getName()
-                    ));
-                }
+                    fieldsToAdd.add(new FieldToAdd(new PlateCustomField(field.getFieldKey()), null));
             }
         }
 
         if (!fieldsToAdd.isEmpty())
         {
+            fieldsToAdd.sort(Comparator.comparing(FieldToAdd::field, DEFAULT_CUSTOM_FIELD_ORDER));
+
             try (DbScope.Transaction transaction = ExperimentService.get().ensureTransaction())
             {
                 List<List<?>> insertedValues = new LinkedList<>();
-                for (Map<String, Object> m : fieldsToAdd)
-                    insertedValues.add(Arrays.asList(plateSet.getRowId(), m.get("propertyId"), m.get("propertyURI"), m.get("fieldKey")));
+                int sortOrder = plate.getCustomFields().size();
+                for (FieldToAdd f : fieldsToAdd)
+                    insertedValues.add(Arrays.asList(plateSet.getRowId(), f.propertyId(), f.field().getPropertyURI(), builtInFieldKeyName(f.field()), sortOrder++));
 
-                SQLFragment insertSql = SQLFragment.unsafe("INSERT INTO ").append(AssayDbSchema.getInstance().getTableInfoPlateSetProperty()).unsafeAppend(" (plateSetId, propertyId, propertyURI, FieldKey)" +
-                        " VALUES (?, CAST(? AS INT), CAST(? AS VARCHAR), CAST(? AS VARCHAR))");
+                SQLFragment insertSql = SQLFragment.unsafe("INSERT INTO ").append(AssayDbSchema.getInstance().getTableInfoPlateSetProperty()).unsafeAppend(" (plateSetId, propertyId, propertyURI, FieldKey, SortOrder)" +
+                        " VALUES (?, CAST(? AS INT), CAST(? AS VARCHAR), CAST(? AS VARCHAR), ?)");
                 Table.batchExecute(AssayDbSchema.getInstance().getSchema(), insertSql, insertedValues);
 
                 transaction.addCommitTask(new PlateSetPlatesUncacheTask(container, plateSet.getRowId()), DbScope.CommitTaskOption.POSTCOMMIT);
@@ -2582,53 +2574,66 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
     private @NotNull List<PlateCustomField> getCustomFields(Container container, @NotNull Domain metadataDomain, long plateId)
     {
         AssayDbSchema schema = AssayDbSchema.getInstance();
-        SQLFragment sql = SQLFragment.unsafe("SELECT FieldKey, PropertyURI FROM ").append(schema.getTableInfoPlateSetProperty(), "PP")
+        SQLFragment sql = SQLFragment.unsafe("SELECT FieldKey, PropertyURI, SortOrder FROM ").append(schema.getTableInfoPlateSetProperty(), "PP")
                 .unsafeAppend(" INNER JOIN ").append(schema.getTableInfoPlate(), "PL").unsafeAppend(" ON PL.PlateSet = PP.PlateSetId")
                 .unsafeAppend(" WHERE PL.RowId = ?").add(plateId);
 
-        List<PlateCustomField> fields = new ArrayList<>();
+        List<SortedCustomField> fields = new ArrayList<>();
         TableInfo wellTable = getWellTable(container, User.getAdminServiceUser());
         new SqlSelector(schema.getSchema(), sql).forEach(result -> {
+            Integer sortOrder = result.getObject("SortOrder", Integer.class);
             String fieldKey = result.getString("FieldKey");
             if (fieldKey != null)
-                fields.add(new PlateCustomField(wellTable.getColumn(FieldKey.fromParts(fieldKey))));
+                fields.add(new SortedCustomField(new PlateCustomField(wellTable.getColumn(FieldKey.fromParts(fieldKey))), sortOrder));
             else
             {
                 String propertyURI = result.getString("PropertyURI");
                 DomainProperty dp = metadataDomain.getPropertyByURI(propertyURI);
                 if (dp != null)
-                    fields.add(new PlateCustomField(dp));
+                    fields.add(new SortedCustomField(new PlateCustomField(dp), sortOrder));
                 else
-                    fields.add(new PlateCustomField(propertyURI));
+                    fields.add(new SortedCustomField(new PlateCustomField(propertyURI), sortOrder));
             }
         });
 
-        // For now, we have a static sorting of the columns
-        return sortCustomFields(fields);
+        return fields.stream()
+                .sorted(Comparator.comparing(SortedCustomField::sortOrder, Comparator.nullsFirst(Comparator.naturalOrder()))
+                        .thenComparing(SortedCustomField::field, DEFAULT_CUSTOM_FIELD_ORDER))
+                .map(SortedCustomField::field)
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
-    private List<PlateCustomField> sortCustomFields(List<PlateCustomField> fields)
+    private record SortedCustomField(PlateCustomField field, @Nullable Integer sortOrder) {}
+
+    private record FieldToAdd(PlateCustomField field, @Nullable Integer propertyId) {}
+
+    private static @Nullable String builtInFieldKeyName(PlateCustomField field)
     {
-        Map<FieldKey, Integer> order = new HashMap<>();
-        order.put(WellTable.Column.Type.fieldKey(), 0);
-        order.put(WellTable.Column.WellGroup.fieldKey(), 1);
-        order.put(WellTable.Column.ReplicateGroup.fieldKey(), 2);
-        order.put(WellTable.Column.SampleID.fieldKey(), 3);
-        Comparator<PlateCustomField> nameComparator = Comparator.comparing((k) -> k.getName().toLowerCase(), Comparator.nullsLast(String::compareTo));
-
-        fields.sort((f1, f2) -> {
-            if (f1.isBuiltIn() && f2.isBuiltIn())
-                return order.get(f1.getFieldKey()).compareTo(order.get(f2.getFieldKey()));
-            else if (f1.isBuiltIn())
-                return -1;
-            else if (f2.isBuiltIn())
-                return 1;
-
-            return nameComparator.compare(f1, f2);
-        });
-
-        return fields;
+        if (field.isBuiltIn())
+            return field.getFieldKey().getName();
+        return null;
     }
+
+    private static final List<FieldKey> BUILT_IN_FIELD_ORDER = List.of(
+        WellTable.Column.Type.fieldKey(),
+        WellTable.Column.WellGroup.fieldKey(),
+        WellTable.Column.ReplicateGroup.fieldKey(),
+        WellTable.Column.SampleID.fieldKey()
+    );
+
+    private static final Comparator<PlateCustomField> CUSTOM_FIELD_NAME_ORDER = Comparator.comparing(f -> f.getName().toLowerCase(), Comparator.nullsLast(String::compareTo));
+
+    // Order for fields without a SortOrder: built-in fields first, then by name
+    private static final Comparator<PlateCustomField> DEFAULT_CUSTOM_FIELD_ORDER = (f1, f2) -> {
+        if (f1.isBuiltIn() && f2.isBuiltIn())
+            return Integer.compare(BUILT_IN_FIELD_ORDER.indexOf(f1.getFieldKey()), BUILT_IN_FIELD_ORDER.indexOf(f2.getFieldKey()));
+        else if (f1.isBuiltIn())
+            return -1;
+        else if (f2.isBuiltIn())
+            return 1;
+
+        return CUSTOM_FIELD_NAME_ORDER.compare(f1, f2);
+    };
 
     public @NotNull List<WellCustomField> getWellCustomFields(User user, Plate plate, Integer wellId)
     {
@@ -2738,11 +2743,12 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
 
     public List<PlateCustomField> setFields(Container container, User user, Long plateRowId, List<PlateCustomField> fields) throws SQLException, ValidationException
     {
-        requirePlate(container, plateRowId, "Failed to set plate custom fields.");
+        Plate plate = requirePlate(container, plateRowId, "Failed to set plate custom fields.");
         List<PlateCustomField> allFields = getPlateMetadataFields(container, user, true);
-        Set<PlateCustomField> currentFields = new HashSet<>(getFields(container, plateRowId));
+        List<PlateCustomField> currentOrder = getFields(container, plateRowId);
+        Set<PlateCustomField> currentFields = new HashSet<>(currentOrder);
 
-        Set<PlateCustomField> desiredFields = new HashSet<>();
+        Set<PlateCustomField> desiredFields = new LinkedHashSet<>();
         List<PlateCustomField> fieldsToAdd = new ArrayList<>();
         List<PlateCustomField> fieldsToRemove = new ArrayList<>();
 
@@ -2773,7 +2779,7 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
                 fieldsToRemove.add(currentField);
         }
 
-        if (!fieldsToAdd.isEmpty() || !fieldsToRemove.isEmpty())
+        if (!fieldsToAdd.isEmpty() || !fieldsToRemove.isEmpty() || !currentOrder.equals(List.copyOf(desiredFields)))
         {
             try (DbScope.Transaction tx = ExperimentService.get().ensureTransaction())
             {
@@ -2781,11 +2787,30 @@ public class PlateManager implements PlateService, AssayListener, ExperimentList
                     removeFields(container, user, plateRowId, fieldsToRemove);
                 if (!fieldsToAdd.isEmpty())
                     addFields(container, user, plateRowId, fieldsToAdd);
+                PlateSet plateSet = requirePlateSet(plate, "Failed to set plate custom fields.");
+                if (!desiredFields.isEmpty())
+                    setFieldsSortOrder(plateSet, desiredFields);
+                tx.addCommitTask(new PlateSetPlatesUncacheTask(container, plateSet.getRowId()), DbScope.CommitTaskOption.POSTCOMMIT);
                 tx.commit();
             }
         }
 
         return getFields(container, plateRowId);
+    }
+
+    private void setFieldsSortOrder(PlateSet plateSet, Collection<PlateCustomField> fields) throws SQLException
+    {
+        AssayDbSchema schema = AssayDbSchema.getInstance();
+
+        List<List<?>> params = new ArrayList<>();
+        int sortOrder = 0;
+        for (PlateCustomField field : fields)
+            params.add(Arrays.asList(sortOrder++, plateSet.getRowId(), builtInFieldKeyName(field), field.getPropertyURI()));
+
+        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(schema.getTableInfoPlateSetProperty())
+                .unsafeAppend(" SET SortOrder = ? WHERE PlateSetId = ? AND (FieldKey = CAST(? AS VARCHAR) OR PropertyURI = CAST(? AS VARCHAR))");
+
+        Table.batchExecute(schema.getSchema(), sql, params);
     }
 
     @Override

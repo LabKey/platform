@@ -1817,6 +1817,35 @@ public final class PlateManagerTest
     }
 
     @Test
+    public void testSetFieldsOrder() throws Exception
+    {
+        PlateSetImpl plateSet = new PlateSetImpl();
+        plateSet.setType(PlateSetType.assay);
+        Long plateRowId = createPlate(PLATE_TYPE_96_WELLS, "FieldOrder", createPlateSet(plateSet, null, null).getRowId(), null).getRowId();
+        String sampleId = WellTable.Column.SampleID.name();
+        String type = WellTable.Column.Type.name();
+        String barcode = PlateMetadataFields.barcode.name();
+        String opacity = PlateMetadataFields.opacity.name();
+
+        // Each case is applied in turn: add and reorder, reorder only, then remove
+        for (List<String> names : List.of(
+            List.of(opacity, sampleId, barcode, type),
+            List.of(barcode, type, opacity, sampleId),
+            List.of(type, barcode)))
+        {
+            List<PlateCustomField> fields = names.stream().map(name -> {
+                PlateCustomField field = new PlateCustomField();
+                field.setName(name);
+                return field;
+            }).toList();
+
+            List<PlateCustomField> returned = PlateManager.get().setFields(container, user, plateRowId, fields);
+            assertEquals(names.toString(), names, returned.stream().map(PlateCustomField::getName).toList());
+            assertEquals(names.toString(), names, PlateManager.get().getFields(container, plateRowId).stream().map(PlateCustomField::getName).toList());
+        }
+    }
+
+    @Test
     public void testEnsureSampleWellTypeTriggerPopulates() throws Exception
     {
         // Arrange

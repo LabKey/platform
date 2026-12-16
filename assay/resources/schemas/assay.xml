@@ -118,6 +118,7 @@
       <column columnName="PropertyURI"/>
       <column columnName="PropertyId"/>
       <column columnName="FieldKey"/>
+      <column columnName="SortOrder"/>
     </columns>
   </table>
   <table tableName="PlateSet" tableDbType="TABLE">
