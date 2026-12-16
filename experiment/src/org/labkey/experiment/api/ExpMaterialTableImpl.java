@@ -1917,6 +1917,12 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
         }
 
         @Override
+        protected boolean isSourceDropped()
+        {
+            return !new TableSelector(ExperimentService.get().getTinfoSampleType(), new SimpleFilter(FieldKey.fromParts("LSID"), _lsid), null).exists();
+        }
+
+        @Override
         protected Materialized createMaterialized(String txCacheKey)
         {
             DbSchema temp = DbSchema.getTemp();
@@ -3213,6 +3219,29 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 assertNotNull(st.getName() + " was not materialized in the background", table.getOrCreateMQH().tryGetFromSqlIfLoaded(null));
                 assertCacheMatchesFreshDerivation(table, st.getLSID());
             }
+        }
+
+        @Test
+        public void testRefreshAfterSampleTypeDelete() throws Exception
+        {
+            // GH Issue 1904: a refresh queued behind its sample type's delete reaches the dropped table once the delete commits
+            ExpSampleType st = createSampleType("IncrUpdDroppedType");
+            insertRoots(st, "R1");
+            ExpMaterialTableImpl table = getSamplesTable(st);
+            assertCacheMatchesFreshDerivation(table, st.getLSID());
+            _MaterializedQueryHelper mqh = table.getOrCreateMQH();
+
+            SampleTypeService.get().deleteSampleType(st.getRowId(), _c, _user, null);
+            // Background indexing reads through the view and can apply a real insert's refresh before the delete
+            getInvalidateCounters(st.getLSID()).insert.incrementAndGet();
+
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> mqh.getFromSql("_bg_"));
+            assertTrue("Expected a missing-table failure, got " + failure, SqlDialect.isObjectNotFoundException(failure));
+            assertTrue("A deleted sample type's missing table must not be treated as an error", mqh.isDroppedSourceFailure(failure));
+            assertFalse("A failed refresh must drop the cached view", isMaterialized(st.getLSID()));
+
+            ExpSampleType live = createSampleType("IncrUpdLiveType");
+            assertFalse("A live sample type's missing table must be treated as an error", getSamplesTable(live).getOrCreateMQH().isDroppedSourceFailure(failure));
         }
 
         /** Pins the exact indexes built on the materialized table, including mirrored domain indices. */

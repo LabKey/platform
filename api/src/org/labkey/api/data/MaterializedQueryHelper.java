@@ -25,6 +25,7 @@ import io.opentracing.tag.Tags;
 import io.opentracing.util.GlobalTracer;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 import org.jetbrains.annotations.NotNull;
@@ -37,6 +38,7 @@ import org.junit.Test;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.cache.CacheListener;
 import org.labkey.api.cache.CacheManager;
+import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.test.TestWhen;
 import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.GUID;
@@ -47,6 +49,7 @@ import org.labkey.api.util.TracedOperation;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.logging.LogHelper;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -524,6 +527,18 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
         return false;
     }
 
+    /** @return true if this view's source tables were dropped after it was built */
+    protected boolean isSourceDropped()
+    {
+        return false;
+    }
+
+    /** @return true if t is a refresh failing to find a source that was dropped, which is expected rather than an error */
+    public boolean isDroppedSourceFailure(Throwable t)
+    {
+        return t instanceof Exception e && SqlDialect.isObjectNotFoundException(e) && isSourceDropped();
+    }
+
     /**
      * Submits a background task to build or incrementally update the materialized view.
      * Only one background task runs at a time per MQH instance (guarded by CAS on _backgroundTaskRunning).
@@ -565,7 +580,10 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                 {
                     Tags.ERROR.set(span, true);
                     span.log(Map.of(Fields.ERROR_OBJECT, t));
-                    LOG.warn("Background materialization failed.", t);
+                    if (isDroppedSourceFailure(t))
+                        LOG.debug("Background materialization of {} stopped; its source was dropped.", getMaterializationName(), t);
+                    else
+                        LOG.warn("Background materialization failed.", t);
                     // Broad enough to tag an Error on the span, but only Exceptions are swallowed
                     if (t instanceof Error e)
                         throw e;
@@ -668,9 +686,17 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     /** Execute an incremental update against this specific view's table, skipping the cache lookup. */
     protected int upsert(Materialized m, Function<SQLFragment, SQLFragment> sql)
     {
+        SQLFragment statement = sql.apply(m.getTableSql());
         try (var ignored = SpringActionController.ignoreSqlUpdates())
         {
-            return new SqlExecutor(_scope).execute(sql.apply(m.getTableSql()));
+            // Logged here instead, once a dropped source can be told apart from a real failure
+            return new SqlExecutor(_scope).setLogLevel(Level.OFF).execute(statement);
+        }
+        catch (RuntimeException e)
+        {
+            if (e.getCause() instanceof SQLException sqlx && !isDroppedSourceFailure(e))
+                Table.logException(statement, null, sqlx, Level.WARN);
+            throw e;
         }
     }
 
