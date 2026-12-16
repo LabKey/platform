@@ -1700,7 +1700,8 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 .addIndex(Index.on("container"))
                 .addDeferredIndex(Index.on("rootmaterialrowid"))
                 // Deferred despite being UNIQUE. Source data guarantees uniqueness, and this is very expensive to build
-                .addDeferredIndex(Index.uniqueOn("lsid"));
+                .addDeferredIndex(Index.uniqueOn("lsid"))
+                .addDeferredIndex(Index.on("name"));
 
             getDomainIndexes().forEach(builder::addDeferredIndex);
 
