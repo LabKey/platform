@@ -33,7 +33,6 @@ import org.labkey.api.audit.AuditTypeEvent;
 import org.labkey.api.audit.SampleTimelineAuditEvent;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
-import org.labkey.api.collections.CsvSet;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.collections.LongHashMap;
 import org.labkey.api.collections.ResultSetRowMapFactory;
@@ -122,7 +121,6 @@ import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.ViewBackgroundInfo;
 import org.labkey.api.view.ViewContext;
 import org.labkey.study.StudySchema;
-import org.labkey.study.StudyServiceImpl;
 import org.labkey.study.assay.query.PublishAuditProvider;
 import org.labkey.study.controllers.publish.PublishController;
 import org.labkey.study.model.DatasetDefinition;
@@ -1436,20 +1434,7 @@ public class StudyPublishManager implements StudyPublishService
     @Override
     public Set<DatasetDefinition> getDatasetsForPublishSource(long publishSourceId, Dataset.PublishSource publishSource)
     {
-        TableInfo datasetTable = StudySchema.getInstance().getTableInfoDataset();
-        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("publishSourceId"), publishSourceId);
-        filter.addCondition(FieldKey.fromParts("publishSourceType"), publishSource.name());
-
-        Set<DatasetDefinition> result = new HashSet<>();
-        Collection<Map<String, Object>> rows = new TableSelector(datasetTable, new CsvSet("container,datasetid"), filter, null).getMapCollection();
-        for (Map<String, Object> row : rows)
-        {
-            String containerId = (String) row.get("container");
-            int datasetId = ((Number) row.get("datasetid")).intValue();
-            Container container = ContainerManager.getForId(containerId);
-            result.add(StudyServiceImpl.INSTANCE.getDataset(container, datasetId));
-        }
-        return result;
+        return StudyManager.getInstance().getDatasetsForPublishSource(publishSourceId, publishSource);
     }
 
     @Override

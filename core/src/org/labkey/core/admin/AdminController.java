@@ -4866,14 +4866,18 @@ public class AdminController extends SpringActionController
             if (form.getOverrideDefault())
             {
                 LabKeyScriptEngineManager mgr = LabKeyScriptEngineManager.get();
+                boolean any = false;
                 for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
                 {
                     Integer rowId = form.getEngine(context);
-                    if (rowId == null)
-                        errors.reject(ERROR_MSG, "Please select an engine configuration for " + RConfigForm.contextLabel(context));
-                    else
+                    if (rowId != null)
+                    {
+                        any = true;
                         rejectUnsupportedContext(mgr, rowId, context, errors);
+                    }
                 }
+                if (!any)
+                    errors.reject(ERROR_MSG, "Please select an engine configuration for at least one of reports, transform scripts or pipelines");
             }
         }
 
@@ -4905,17 +4909,15 @@ public class AdminController extends SpringActionController
                 {
                     for (LabKeyScriptEngineManager.EngineContext context : LabKeyScriptEngineManager.EngineContext.values())
                     {
-                        if (rConfigForm.getOverrideDefault())
-                        {
-                            ExternalScriptEngineDefinition engine = mgr.getEngineDefinition(rConfigForm.getEngine(context), ExternalScriptEngineDefinition.Type.R);
-                            if (engine != null)
-                                mgr.setEngineScope(getContainer(), engine, context);
-                        }
+                        Integer rowId = rConfigForm.getOverrideDefault() ? rConfigForm.getEngine(context) : null;
+                        ExternalScriptEngineDefinition engine = rowId != null ? mgr.getEngineDefinition(rowId, ExternalScriptEngineDefinition.Type.R) : null;
+                        if (engine != null)
+                            mgr.setEngineScope(getContainer(), engine, context);
                         else
                         {
-                            ExternalScriptEngineDefinition engine = mgr.getScopedEngine(getContainer(), "r", context, false);
-                            if (engine != null)
-                                mgr.removeEngineScope(getContainer(), engine, context);
+                            ExternalScriptEngineDefinition scoped = mgr.getScopedEngine(getContainer(), "r", context, false);
+                            if (scoped != null)
+                                mgr.removeEngineScope(getContainer(), scoped, context);
                         }
                     }
                     transaction.commit();

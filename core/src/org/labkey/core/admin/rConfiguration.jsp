@@ -108,7 +108,7 @@
     <% boolean first = true;
        for (EngineContext context : EngineContext.values())
        {
-           String current = getScopedEngineName(form.getEngine(context), container, context); %>
+           String current = getScopedEngineName(form.getOverrideDefault(), form.getEngine(context), container, context); %>
     <div class="row engine-row">
         <div class="col-md-4">
             <% if (first) { %><label for="overrideDefault">Use folder level R Configuration</label><% } %>
@@ -185,8 +185,8 @@
             // validation
             if ($("input[name='overrideDefault']:checked").val() === 'override'){
 
-                if (engineSelects.filter(function() { return !$(this).val(); }).length > 0) {
-                    LABKEY.Utils.alert("Update failed", "For folder level configurations, you must specify an engine for reports, transform scripts and pipelines (they can be the same engine).");
+                if (engineSelects.filter(function() { return !!$(this).val(); }).length === 0) {
+                    LABKEY.Utils.alert("Update failed", "For folder level configurations, you must specify an engine for at least one of reports, transform scripts or pipelines.");
                     return;
                 }
             }
@@ -269,16 +269,16 @@
 
     // helper to return the name of the currently configured engine
     @Nullable
-    String getScopedEngineName(Integer reshowId, Container container, LabKeyScriptEngineManager.EngineContext context)
+    String getScopedEngineName(boolean reshow, @Nullable Integer reshowId, Container container, LabKeyScriptEngineManager.EngineContext context)
     {
         try
         {
             LabKeyScriptEngineManager mgr = LabKeyScriptEngineManager.get();
             ExternalScriptEngineDefinition engine;
-            if (reshowId != null)
+            if (reshow)
             {
-                // form reshow
-                engine = mgr.getEngineDefinition(reshowId, ExternalScriptEngineDefinition.Type.R);
+                // A blank context on reshow means the user chose to inherit
+                engine = reshowId != null ? mgr.getEngineDefinition(reshowId, ExternalScriptEngineDefinition.Type.R) : null;
                 if (engine != null)
                     return engine.getName();
             }
