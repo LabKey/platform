@@ -44,6 +44,7 @@ import org.labkey.api.gwt.client.model.GWTDomain;
 import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
 import org.labkey.api.module.Module;
 import org.labkey.api.pipeline.PipelineProvider;
+import org.labkey.api.query.DefaultSchema;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.study.assay.ParticipantVisitResolverType;
@@ -93,6 +94,14 @@ public interface AssayProvider extends Handler<ExpProtocol>
 
     /** Get a schema that includes queries like Batch, Run, Results, and any additional tables. */
     AssayProtocolSchema createProtocolSchema(User user, Container container, @NotNull ExpProtocol protocol, @Nullable Container targetStudy);
+
+    /** Resolves lookups through defaultSchema, sharing its cached schemas and tables with other schemas created from it */
+    default AssayProtocolSchema createProtocolSchema(@NotNull DefaultSchema defaultSchema, @NotNull ExpProtocol protocol, @Nullable Container targetStudy)
+    {
+        AssayProtocolSchema schema = createProtocolSchema(defaultSchema.getUser(), defaultSchema.getContainer(), protocol, targetStudy);
+        schema.setDefaultSchema(defaultSchema);
+        return schema;
+    }
 
     /** Get a domain that is not intended to be mutated */
     Domain getBatchDomain(ExpProtocol protocol);
