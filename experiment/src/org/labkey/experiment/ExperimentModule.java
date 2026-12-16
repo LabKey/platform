@@ -1168,6 +1168,7 @@ public class ExperimentModule extends SpringModule
             SampleMergeTestCase.class,
             SampleProvidedAmountAuditTestCase.class,
             SampleIndexDocumentTestCase.class,
+            SamplesSchema.TestCase.class,
             SampleTypeFilterSuggestionProvider.TestCase.class,
             SampleTypeServiceImpl.TestCase.class,
             SpecialCharacterMetricsMaintenanceTask.TestCase.class,

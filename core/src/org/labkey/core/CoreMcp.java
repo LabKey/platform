@@ -27,6 +27,8 @@ import org.labkey.api.data.ContainerManager;
 import org.labkey.api.mcp.DocumentationService;
 import org.labkey.api.mcp.McpService;
 import org.labkey.api.module.ModuleLoader;
+import org.labkey.api.products.Product;
+import org.labkey.api.products.ProductRegistry;
 import org.labkey.api.security.RequiresNoPermission;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.SecurityManager;
@@ -146,6 +148,40 @@ public class CoreMcp implements McpService.McpImpl
             "permissions", permissions,
             "siteRoles", roleNames(ContainerManager.getRoot(), user)
         )).toString();
+    }
+
+    @Tool(description = """
+        Tell which LabKey product the user is working in and what their edition includes. Call this at the start \
+        of a conversation and again after the user moves to another folder. Returns:
+        - `folderProduct`: the application the current folder belongs to (`SampleManager`, `LIMS`, or `Biologics`), or null \
+        when the folder isn't an application folder, such as Home.
+        - `serverProduct`: the product edition the server is licensed for, as `key` (`sampleManagerStarter`, \
+        `sampleManagerProfessional`, `limsStarter`, `limsEnterprise`, or `biologics`) and display `name`. It can differ from \
+        `folderProduct`, for example a Sample Manager folder on a Biologics server, and it still applies in non-application folders.
+        - `features`: the features enabled on this server. Only describe features on this list.
+        - `appOnly`: true when users can only use the application and can't reach the LabKey Server interface. When true, never \
+        give steps that are done in LabKey Server.
+        Use this instead of inferring the product from installed modules; LabKey Server's core modules are installed everywhere.""")
+    @RequiresPermission(ReadPermission.class)
+    String getProductInfo(ToolContext context)
+    {
+        Container container = getContext(context).getContainer();
+
+        Product serverProduct = ProductRegistry.getCurrentProduct();
+
+        JSONObject result = new JSONObject();
+        // Matches the client's isLKSSupportEnabled()
+        ModuleLoader loader = ModuleLoader.getInstance();
+        result.put("appOnly", !loader.hasModule("Premium") && !loader.hasModule("Biologics"));
+        result.put("folderProduct", Objects.requireNonNullElse(ProductRegistry.get().getPrimaryApplicationId(container), JSONObject.NULL));
+
+        if (serverProduct == null)
+            result.put("serverProduct", JSONObject.NULL);
+        else
+            result.put("serverProduct", new JSONObject(Map.of("key", serverProduct.getKey(), "name", serverProduct.getName())));
+        result.put("features", ProductRegistry.getProductFeatureSet().stream().sorted().toList());
+
+        return result.toString();
     }
 
     private static List<String> roleNames(Container container, User user)

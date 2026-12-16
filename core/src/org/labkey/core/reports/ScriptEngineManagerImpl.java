@@ -241,8 +241,12 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
         remote,
         pandocEnabled,
         docker,
-        kind
+        kind,
+        defaultContexts
     }
+
+    // Pre-context startup property: true makes the engine the site default for every context
+    private static final String LEGACY_DEFAULT_PROP = "default";
 
     ScriptEngineFactory rhino;
 
@@ -725,6 +729,7 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
             : ExternalScriptEngineDefinitionImpl.kindFromFlags(Boolean.parseBoolean(props.get(Props.docker.name())), Boolean.parseBoolean(props.get(Props.remote.name())), type);
         if (kind == null)
             throw new IllegalArgumentException("Unknown script engine kind '" + kindStr + "', expected one of " + Arrays.toString(EngineKind.values()));
+        Set<EngineContext> defaultContexts = isFromStartupProps ? parseDefaultContexts(props) : null;
 
         if ((key != null || isFromStartupProps) && name != null && extensionStr != null && (kind != EngineKind.LOCAL || exePath != null))
         {
@@ -735,6 +740,8 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                 // BeanUtils 1.x has no enum converter
                 Map<String, String> beanProps = new HashMap<>(props);
                 beanProps.remove(Props.kind.name());
+                beanProps.remove(Props.defaultContexts.name());
+                beanProps.remove(LEGACY_DEFAULT_PROP);
                 BeanUtils.populate(def, beanProps);
                 def.setKind(kind);
                 def.setExternal(true);
@@ -742,6 +749,7 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                 def.setEnabled(!BooleanUtils.toBoolean(props.get(Props.disabled.name())));
                 if (pathMapStr != null)
                     def.setPathMap(pathMapStr);
+                def.setDefaultContextsInput(defaultContexts);
 
                 return def;
             }
@@ -751,6 +759,26 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
             }
         }
         throw new IllegalArgumentException("Unable to create an engine definition from the specified properties : " + props);
+    }
+
+    private static @Nullable Set<EngineContext> parseDefaultContexts(Map<String, String> props)
+    {
+        String contextsStr = props.get(Props.defaultContexts.name());
+        if (contextsStr != null)
+        {
+            Set<EngineContext> contexts = EnumSet.noneOf(EngineContext.class);
+            for (String name : StringUtils.split(contextsStr, ","))
+            {
+                EngineContext context = EnumUtils.getEnumIgnoreCase(EngineContext.class, name.trim());
+                if (context == null)
+                    throw new IllegalArgumentException("Unknown script engine context '" + name + "', expected one of " + Arrays.toString(EngineContext.values()));
+                contexts.add(context);
+            }
+            return contexts;
+        }
+        if (BooleanUtils.toBoolean(props.get(LEGACY_DEFAULT_PROP)))
+            return EnumSet.allOf(EngineContext.class);
+        return null;
     }
 
     @Override
@@ -941,7 +969,8 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                         new StartupPropertyEntry("Rtest.name", SCRIPT_ENGINE_NAME, "bootstrap", SCOPE_SCRIPT_ENGINE_DEFINITION),
                         new StartupPropertyEntry("Rtest.extensions", "Rtest,rtest", "bootstrap", SCOPE_SCRIPT_ENGINE_DEFINITION),
                         new StartupPropertyEntry("Rtest.languageName", "Rtest", "bootstrap", SCOPE_SCRIPT_ENGINE_DEFINITION),
-                        new StartupPropertyEntry("Rtest.exePath", ".", "bootstrap", SCOPE_SCRIPT_ENGINE_DEFINITION)
+                        new StartupPropertyEntry("Rtest.exePath", ".", "bootstrap", SCOPE_SCRIPT_ENGINE_DEFINITION),
+                        new StartupPropertyEntry("Rtest.defaultContexts", "report,pipeline", "bootstrap", SCOPE_SCRIPT_ENGINE_DEFINITION)
                     );
                 }
 
@@ -953,11 +982,36 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
             });
 
             // now check that the expected changes occurred to the Scripting Engine Definitions on the server
-            defList = svc.getEngineDefinitions();
-            assertTrue("The script engine defined in the startup properties was not setup: " + SCRIPT_ENGINE_NAME, defList.stream().anyMatch((ExternalScriptEngineDefinition def) -> def.getName().equals(SCRIPT_ENGINE_NAME))) ;
+            ExternalScriptEngineDefinition created = svc.getEngineDefinitions().stream().filter(def -> def.getName().equals(SCRIPT_ENGINE_NAME)).findAny().orElse(null);
+            assertNotNull("The script engine defined in the startup properties was not setup: " + SCRIPT_ENGINE_NAME, created);
+            try
+            {
+                assertTrue(isSiteDefault(created, EngineContext.report));
+                assertTrue(isSiteDefault(created, EngineContext.pipeline));
+                assertFalse(isSiteDefault(created, EngineContext.transform));
+            }
+            finally
+            {
+                svc.deleteDefinition(User.getSearchUser(), created);
+            }
+        }
 
-            // restore the Script Engine Definitions to how they were originally
-            svc.deleteDefinition(User.getSearchUser(), defList.stream().filter((ExternalScriptEngineDefinition def) -> def.getName().equals(SCRIPT_ENGINE_NAME)).findAny().get());
+        @Test
+        public void testStartupDefaultContexts()
+        {
+            assertEquals(EnumSet.of(EngineContext.report, EngineContext.transform), startupDefaults(Map.of("defaultContexts", "Report, transform")));
+            assertEquals(EnumSet.of(EngineContext.pipeline), startupDefaults(Map.of("defaultContexts", "pipeline", "default", "true")));
+            assertEquals(EnumSet.allOf(EngineContext.class), startupDefaults(Map.of("default", "true")));
+            assertNull(startupDefaults(Map.of("default", "false")));
+            assertNull(startupDefaults(Map.of()));
+            assertThrows(IllegalArgumentException.class, () -> startupDefaults(Map.of("defaultContexts", "bogus")));
+        }
+
+        private static Set<EngineContext> startupDefaults(Map<String, String> extra)
+        {
+            Map<String, String> props = new HashMap<>(Map.of("name", "R Scripting Engine Test", "extensions", "r", "exePath", "/usr/bin/R"));
+            props.putAll(extra);
+            return ((ExternalScriptEngineDefinitionImpl) createDefinition(props, true)).getDefaultContextsInput();
         }
 
         @Test

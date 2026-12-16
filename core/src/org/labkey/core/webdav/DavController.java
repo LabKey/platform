@@ -6752,6 +6752,23 @@ public class DavController extends SpringActionController
             assertTrue("Destination file should exist after a successful move", FileUtil.appendName(targetDir, "moved.txt").exists());
         }
 
+        // A path under a container that doesn't exist resolves to an UnboundResource
+        @Test
+        public void testMissingContainerRefusesCreate() throws Exception
+        {
+            Path missing = WebdavService.getPath().append(GUID.makeGUID()).append(FileContentService.FILES_LINK);
+            WebdavResource resource = WebdavService.get().lookup(missing.append("x.txt"));
+            assertNotNull(resource);
+            assertFalse(resource.canCreate(getAdmin(), true));
+            assertFalse(resource.canCreateCollection(getAdmin(), true));
+            assertFalse(resource.canWrite(getAdmin(), true));
+
+            File srcFile = writeFile(ensureFilesDir(_folder));
+            MockHttpServletResponse resp = doMove(_folder, filesPath(_folder).append("secret.txt"), missing.append("moved.txt"), getAdmin());
+            assertEquals("A MOVE into a missing container must be refused, not fail", HttpServletResponse.SC_FORBIDDEN, resp.getStatus());
+            assertTrue(srcFile.exists());
+        }
+
         // A file that backs experiment data (used by a run) can be moved but not deleted. Test via Java API
         @Test
         public void testImportedFileCanMoveButNotDelete() throws Exception
