@@ -182,7 +182,7 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
                             .append(_fromSql).unsafeAppend("\nFROM (\n");
                     selectInto.append(selectQuery);
                     selectInto.unsafeAppend("\n) _sql_");
-                    new SqlExecutor(_mqh._scope).execute(selectInto);
+                    _mqh.executeRefresh(selectInto);
 
                     try (var ignored = SpringActionController.ignoreSqlUpdates())
                     {
@@ -536,7 +536,19 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     /** @return true if t is a refresh failing to find a source that was dropped, which is expected rather than an error */
     public boolean isDroppedSourceFailure(Throwable t)
     {
-        return t instanceof Exception e && SqlDialect.isObjectNotFoundException(e) && isSourceDropped();
+        // After a failure Postgres rejects every statement in the transaction, so the lookup can't run there
+        if (!(t instanceof Exception e) || !SqlDialect.isObjectNotFoundException(e) || _scope.isTransactionActive())
+            return false;
+
+        try
+        {
+            return isSourceDropped();
+        }
+        catch (RuntimeException lookupFailure)
+        {
+            t.addSuppressed(lookupFailure);
+            return false;
+        }
     }
 
     /**
@@ -686,10 +698,17 @@ public class MaterializedQueryHelper implements CacheListener, AutoCloseable
     /** Execute an incremental update against this specific view's table, skipping the cache lookup. */
     protected int upsert(Materialized m, Function<SQLFragment, SQLFragment> sql)
     {
-        SQLFragment statement = sql.apply(m.getTableSql());
         try (var ignored = SpringActionController.ignoreSqlUpdates())
         {
-            // Logged here instead, once a dropped source can be told apart from a real failure
+            return executeRefresh(sql.apply(m.getTableSql()));
+        }
+    }
+
+    /** Run SQL that reads this view's source, logging a failure as {@link SqlExecutor} would unless a dropped source explains it */
+    private int executeRefresh(SQLFragment statement)
+    {
+        try
+        {
             return new SqlExecutor(_scope).setLogLevel(Level.OFF).execute(statement);
         }
         catch (RuntimeException e)
