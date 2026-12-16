@@ -190,7 +190,7 @@ public abstract class ContainerFilter
         }
         else
         {
-            sql = new SQLFragment().append(containerColumnFieldKey);
+            sql = new SQLFragment().appendIdentifier(containerColumnFieldKey.getName());
         }
         return getSQLFragment(schema, sql);
     }
@@ -545,7 +545,7 @@ public abstract class ContainerFilter
 
         public final SQLFragment getSQLFragment(DbSchema schema, FieldKey containerColumnFieldKey, Class<? extends Permission> permission, @NotNull Set<Role> contextualRoles)
         {
-            return getSQLFragment(schema, new SQLFragment().append(containerColumnFieldKey), permission, contextualRoles, true);
+            return getSQLFragment(schema, new SQLFragment().appendIdentifier(containerColumnFieldKey.getName()), permission, contextualRoles, true);
         }
 
         public SQLFragment getSQLFragment(DbSchema schema, SQLFragment containerColumnSQL, Class<? extends Permission> permission, @NotNull Set<Role> contextualRoles, boolean allowNulls)
