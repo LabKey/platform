@@ -162,6 +162,10 @@ public interface SampleTypeService
     @Nullable
     ExpSampleType getSampleType(long rowId);
 
+    /** Lookups return locked instances shared through a cache; edit this fresh copy instead */
+    @Nullable
+    ExpSampleType getSampleTypeForUpdate(long rowId);
+
     @Nullable
     ExpSampleType getSampleType(String lsid);
 

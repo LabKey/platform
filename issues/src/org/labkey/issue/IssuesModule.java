@@ -83,7 +83,7 @@ public class IssuesModule extends DefaultModule implements SearchService.Documen
     @Override
     public Double getSchemaVersion()
     {
-        return 26.000;
+        return 26.001;
     }
 
     @Override
@@ -189,6 +189,7 @@ public class IssuesModule extends DefaultModule implements SearchService.Documen
     {
         return Set.of(
             org.labkey.issue.model.IssueManager.TestCase.class,
+            org.labkey.issue.actions.ChangeSummary.TestCase.class,
             org.labkey.issue.IssuesController.MoveActionContainerScopingTestCase.class,
             org.labkey.issue.IssuesController.GetUsersForGroupScopingTestCase.class,
             org.labkey.issue.IssuesController.GetIssuePermissionTestCase.class
