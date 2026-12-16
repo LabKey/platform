@@ -2106,7 +2106,9 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
         return _standardAnalyzer;
     }
 
-    // GH Issue 260: Lucene checks for a leading '*' after unescaping, but the grammar only yields one in a prefix term when it was escaped
+    // GH Issue 260: getPrefixQuery() rejects a leading '*' after the parser has unescaped it, yet the grammar only yields such a
+    // prefix term from an escaped '\*', and PrefixQuery matches it literally ("\*abc*" finds "*abcd", never "xabcd").
+    // Unescaped leading wildcards take the getWildcardQuery() path, which still rejects them.
     private static class LiteralPrefixQueryParser extends MultiFieldQueryParser
     {
         LiteralPrefixQueryParser(String[] fields, Analyzer analyzer, Map<String, Float> boosts)
@@ -2458,7 +2460,7 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
             index("testresource:identifiersHi", "Test identifiersHi", body, props);
 
             props = new HashMap<>();
-            props.put(PROPERTY.identifiersMed.toString(), "789GHI running coding dancing 012jkl");
+            props.put(PROPERTY.identifiersMed.toString(), "789GHI running coding dancing 012jkl 901STU foo901STU");
             index("testresource:identifiersMed", "Test identifiersMed", body, props);
 
             props = new HashMap<>();
