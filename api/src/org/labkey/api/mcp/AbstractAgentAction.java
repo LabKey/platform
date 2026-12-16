@@ -17,6 +17,7 @@ package org.labkey.api.mcp;
 
 import jakarta.servlet.http.HttpSession;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -622,17 +623,18 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
 
     private static boolean isExternalUrl(String href)
     {
+        if (!Strings.CI.startsWithAny(href, "http://", "https://"))
+            return false;
+
+        // The renderer doesn't percent-encode, so URI rejects some valid links and drops non-ASCII hosts; treat those as external
         try
         {
-            URI uri = new URI(href);
-            String scheme = uri.getScheme();
-            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                    && uri.getHost() != null
-                    && !uri.getHost().equalsIgnoreCase(AppProps.getInstance().getServerName());
+            String host = new URI(href).getHost();
+            return host == null || !host.equalsIgnoreCase(AppProps.getInstance().getServerName());
         }
         catch (URISyntaxException x)
         {
-            return false;
+            return true;
         }
     }
 
@@ -861,6 +863,8 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
             for (Case c : List.of(
                     new Case("[Docs](https://example.com/docs)", List.of(true)),
                     new Case("See http://example.com/docs for more.", List.of(true)),
+                    new Case("[Search](https://example.com/search?filter[name]=x)", List.of(true)),
+                    new Case("[München](https://münchen.example/)", List.of(true)),
                     new Case("[Docs](https://example.com/docs) and [Home](" + homePath + ")", List.of(true, false)),
                     new Case("[Home](" + homePath + ")", List.of(false)),
                     new Case("[Home](https://" + AppProps.getInstance().getServerName() + homePath + ")", List.of(false)),
