@@ -89,6 +89,7 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryAction;
 import org.labkey.api.query.QueryForm;
 import org.labkey.api.query.QueryService;
+import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.query.QueryView;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
@@ -2427,15 +2428,7 @@ public class IssuesController extends SpringActionController
             ensureIssuesEnabled(source);
 
             // Create an issue in the source folder (as the site admin)
-            IssueObject issue = new IssueObject();
-            issue.open(source, admin);
-            issue.setAssignedTo(admin.getUserId());
-            issue.setTitle("Scoping test issue");
-            issue.setPriority("3");
-            issue.setIssueDefName(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
-            ObjectFactory.Registry.getFactory(IssueObject.class).toMap(issue, issue.getProperties());
-            IssueManager.saveIssue(admin, source, issue);
-            int issueId = issue.getIssueId();
+            int issueId = createTestIssue(source, admin, "Scoping test issue");
 
             // A folder admin in exactly one of the two folders; drive the action through that folder
             Container moverFolder = moverScope == MoverScope.SOURCE ? source : dest;
@@ -2463,14 +2456,7 @@ public class IssuesController extends SpringActionController
                 c.setActiveModules(newActiveModules);
             }
             if (IssueManager.getIssueListDef(c, IssueListDef.DEFAULT_ISSUE_LIST_NAME) == null)
-            {
-                IssueListDef def = new IssueListDef();
-                def.setName(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
-                def.setLabel(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
-                def.setKind(IssueDefDomainKind.NAME);
-                def.beforeInsert(TestContext.get().getUser(), c.getId());
-                def.save(TestContext.get().getUser());
-            }
+                createTestIssueListDef(c, TestContext.get().getUser());
         }
     }
 
@@ -2559,8 +2545,9 @@ public class IssuesController extends SpringActionController
         @Test
         public void testSubmitterCannotReadIssue() throws Exception
         {
-            Container c = createIssuesContainer("Submitter");
-            int issueId = createIssue(c);
+            Container c = createContainer("Submitter", ModuleLoader.getInstance().getModule(IssuesModule.NAME));
+            createTestIssueListDef(c, getAdmin());
+            int issueId = createTestIssue(c, getAdmin(), ISSUE_TITLE);
 
             // A reader should be able to access the issue
             User reader = createUserInRole(c, ReaderRole.class);
@@ -2573,34 +2560,73 @@ public class IssuesController extends SpringActionController
             assertNull("Submitter should not be able to read an issue", IssueManager.getIssue(c, submitter, issueId));
             assertNull("Submitter should not be able to read an issue in an unspecified container", IssueManager.getIssue(null, submitter, issueId));
         }
+    }
 
-        private Container createIssuesContainer(String name)
-        {
-            Container c = createContainer(name, ModuleLoader.getInstance().getModule(IssuesModule.NAME));
-
-            IssueListDef def = new IssueListDef();
-            def.setName(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
-            def.setLabel(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
-            def.setKind(IssueDefDomainKind.NAME);
-            def.beforeInsert(getAdmin(), c.getId());
-            def.save(getAdmin());
-
-            return c;
-        }
-
-        private int createIssue(Container c)
+    /**
+     * GitHub Issue 2029 regression test.
+     */
+    public static class TruncateRelatedIssuesTestCase extends AbstractContainerScopingTest
+    {
+        @Test
+        public void testFolderAdminCannotTruncateAcrossFolders() throws Exception
         {
             User admin = getAdmin();
-            IssueObject issue = new IssueObject();
-            issue.open(c, admin);
-            issue.setAssignedTo(admin.getUserId());
-            issue.setTitle(ISSUE_TITLE);
-            issue.setPriority("3");
-            issue.setIssueDefName(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
-            ObjectFactory.Registry.getFactory(IssueObject.class).toMap(issue, issue.getProperties());
-            IssueManager.saveIssue(admin, c, issue);
+            Module issuesModule = ModuleLoader.getInstance().getModule(IssuesModule.NAME);
+            Container mine = createContainer("Mine", issuesModule);
+            Container other = createContainer("Other", issuesModule);
+            createTestIssueListDef(mine, admin);
+            createTestIssueListDef(other, admin);
+            int myIssueId = createRelatedIssuePair(mine, admin);
+            int otherIssueId = createRelatedIssuePair(other, admin);
 
-            return issue.getIssueId();
+            User folderAdmin = createUserInRole(mine, FolderAdminRole.class);
+            UserSchema schema = QueryService.get().getUserSchema(folderAdmin, mine, IssuesQuerySchema.SCHEMA_NAME);
+            TableInfo table = schema.getTable(IssuesQuerySchema.TableType.RelatedIssues.name());
+            QueryUpdateService qus = table.getUpdateService();
+            assertNotNull(qus);
+
+            // The related-issues table has no container column, so a truncate would reach every folder
+            assertThrows(UnauthorizedException.class, () -> qus.truncateRows(folderAdmin, mine, null, null));
+
+            assertEquals("Links in the folder admin's own folder should remain", 1, countRelatedIssues(myIssueId));
+            assertEquals("Links in another folder should remain", 1, countRelatedIssues(otherIssueId));
         }
+
+        // Returns the id of the issue that carries the link
+        private int createRelatedIssuePair(Container c, User user)
+        {
+            int target = createTestIssue(c, user, "Truncate target");
+            return createTestIssue(c, user, "Truncate source", target);
+        }
+
+        private long countRelatedIssues(int issueId)
+        {
+            return new TableSelector(IssuesSchema.getInstance().getTableInfoRelatedIssues(),
+                    new SimpleFilter(FieldKey.fromParts("IssueId"), issueId), null).getRowCount();
+        }
+    }
+
+    private static void createTestIssueListDef(Container c, User user)
+    {
+        IssueListDef def = new IssueListDef();
+        def.setName(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
+        def.setLabel(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
+        def.setKind(IssueDefDomainKind.NAME);
+        def.beforeInsert(user, c.getId());
+        def.save(user);
+    }
+
+    private static int createTestIssue(Container c, User user, String title, Integer... relatedIssueIds)
+    {
+        IssueObject issue = new IssueObject();
+        issue.open(c, user);
+        issue.setAssignedTo(user.getUserId());
+        issue.setTitle(title);
+        issue.setPriority("3");
+        issue.setIssueDefName(IssueListDef.DEFAULT_ISSUE_LIST_NAME);
+        issue.setRelatedIssues(List.of(relatedIssueIds));
+        ObjectFactory.Registry.getFactory(IssueObject.class).toMap(issue, issue.getProperties());
+        IssueManager.saveIssue(user, c, issue);
+        return issue.getIssueId();
     }
 }
