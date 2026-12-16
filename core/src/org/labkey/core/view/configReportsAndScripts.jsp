@@ -312,8 +312,9 @@
                 return false;
             }
 
-            if ((record.defaultContexts || []).length > 0 && getOtherEngines(record).length > 0) {
-                // deletion of a site default engine is not allowed, unless it is the only engine of its language
+            var replacements = getOtherEngines(record).filter(function(other) { return (other.defaultContexts || []).length === 0; });
+            if ((record.defaultContexts || []).length > 0 && replacements.length > 0) {
+                // a site default can be deleted only when no other engine of its language is free to replace it
                 Ext4.Msg.show({title: 'Delete Engine Configuration', msg: 'A site default engine cannot be deleted. Please choose another engine as the site default prior to deleting this configuration.', buttons: Ext4.Msg.OK, width: 400});
                 return false;
             }
