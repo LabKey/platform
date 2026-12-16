@@ -193,7 +193,7 @@ public class IssuesModule extends DefaultModule implements SearchService.Documen
             org.labkey.issue.IssuesController.MoveActionContainerScopingTestCase.class,
             org.labkey.issue.IssuesController.GetUsersForGroupScopingTestCase.class,
             org.labkey.issue.IssuesController.GetIssuePermissionTestCase.class,
-            org.labkey.issue.IssuesController.TruncateRelatedIssuesTestCase.class
+            org.labkey.issue.IssuesController.TruncateIssuesTestCase.class
         );
     }
 
