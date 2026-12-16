@@ -438,9 +438,7 @@ public class ListController extends SpringActionController
             ListDef listDef = ListManager.get().getList(listContainer, listId);
             ListDefinitionImpl list = ListDefinitionImpl.of(listDef);
 
-            // Without this an admin truncating someone else's private picklist gets a silent no-op, since the
-            // query table they'd truncate through is no longer resolvable for them
-            if (list == null || !list.getAllowDelete() || !list.isVisible(getUser()))
+            if (list == null || !list.getAllowDelete())
                 return false;
 
             return list.getContainer().hasPermission(getUser(), AdminPermission.class);
@@ -505,7 +503,8 @@ public class ListController extends SpringActionController
                     {
                         try
                         {
-                            TableInfo table = listDef.getTable(getUser(), listDefContainer);
+                            // An admin may truncate a private picklist they can't see
+                            TableInfo table = ListManager.getMaintenanceTable(listDefContainer, listDef.getName(), getUser());
                             if (table != null && table.getUpdateService() != null)
                                 table.getUpdateService().truncateRows(getUser(), containerDataToDelete, null, null);
                         }

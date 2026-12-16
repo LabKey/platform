@@ -83,8 +83,8 @@ public class ListQuerySchema extends UserSchema
         _enforceVisibility = enforceVisibility;
     }
 
-    /** Sample delete and search index cleanup must reach every list in the container, including private picklists they don't own. */
-    public static ListQuerySchema forMaintenance(User user, Container container)
+    /** Server-side maintenance only; reached through {@link ListManager#getMaintenanceTable} so the set of such callers stays enumerable. */
+    static ListQuerySchema forMaintenance(User user, Container container)
     {
         return new ListQuerySchema(user, container, false);
     }
@@ -92,7 +92,10 @@ public class ListQuerySchema extends UserSchema
     private @Nullable ListDefinition getVisibleList(String name)
     {
         ListDefinition list = ListService.get().getList(getContainer(), name, true);
-        return null != list && (!_enforceVisibility || list.isVisible(getUser())) ? list : null;
+        if (null == list || !_enforceVisibility || list.isVisible(getUser()))
+            return list;
+
+        return null;
     }
 
     @Override

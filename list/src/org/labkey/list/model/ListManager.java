@@ -313,6 +313,7 @@ public class ListManager implements SearchService.DocumentProvider
             ListDef old = getList(c, def.getListId());
             ret = Table.update(user, getListMetadataTable(), def, new Object[]{c, def.getListId()});
             handleIndexSettingChanges(scope, def, old, ret);
+            handleCategoryChange(scope, def, categoryName(old.getCategory()), categoryName(ret.getCategory()));
 
             String oldName = old.getName();
             String updatedName = ret.getName();
@@ -338,6 +339,7 @@ public class ListManager implements SearchService.DocumentProvider
             updated = Table.update(user, getListMetadataTable(), listProps, new Object[]{c, listProps.getListId()});
             ListDef listDef = getList(c, listProps.getListId());
             handleIndexSettingChanges(scope, listDef, old, listProps);
+            handleCategoryChange(scope, listDef, old.getCategory(), updated.getCategory());
             String oldName = old.getName();
             String updatedName = updated.getName();
             queryChangeUpdate(user, c, oldName, updatedName);
@@ -346,6 +348,19 @@ public class ListManager implements SearchService.DocumentProvider
         }
 
         return updated;
+    }
+
+    private static @Nullable String categoryName(@Nullable ListDefinition.Category category)
+    {
+        return null == category ? null : category.name();
+    }
+
+    private void handleCategoryChange(DbScope scope, ListDef listDef, String oldCategory, String newCategory)
+    {
+        if (Objects.equals(oldCategory, newCategory) || !ListDefinition.Category.PrivatePicklist.name().equals(newCategory))
+            return;
+
+        scope.addCommitTask(() -> deleteIndexedList(ListDefinitionImpl.of(listDef)), DbScope.CommitTaskOption.POSTCOMMIT);
     }
 
     // Queue up one-time operations related to turning indexing on or off
@@ -458,6 +473,20 @@ public class ListManager implements SearchService.DocumentProvider
         }, DbScope.CommitTaskOption.POSTCOMMIT);
     }
 
+    /**
+     * A list's table for server-side maintenance: container teardown, cascading row deletes and search index cleanup.
+     * These run as the search user or as whoever triggered a cascade, so the visibility gate that hides a private
+     * picklist from everyone but its creator would otherwise turn them into silent no-ops. Never hand the result to a
+     * QueryView or to a QueryUpdateService acting on the request user's behalf.
+     */
+    public static @Nullable TableInfo getMaintenanceTable(@Nullable Container container, @Nullable String listName, User user)
+    {
+        if (null == container || null == listName)
+            return null;
+
+        return ListQuerySchema.forMaintenance(user, container).getTable(listName);
+    }
+
     private void queryChangeUpdate(User user, Container c, String oldName, String updatedName)
     {
         _listDefCache.remove(c);
@@ -466,7 +495,7 @@ public class ListManager implements SearchService.DocumentProvider
 
     void deleteList(User user, @NotNull ListDefinitionImpl list, @Nullable String auditUserComment) throws DomainNotFoundException
     {
-        var table = list.getTable(user);
+        var table = getMaintenanceTable(list.getContainer(), list.getName(), user);
         var container = list.getContainer();
         var listName = list.getName();
 
@@ -518,7 +547,7 @@ public class ListManager implements SearchService.DocumentProvider
                     continue;
                 }
 
-                var table = listDef.getTable(user);
+                var table = getMaintenanceTable(listDef.getContainer(), listDef.getName(), user);
                 if (table == null)
                     continue;
 
@@ -610,8 +639,16 @@ public class ListManager implements SearchService.DocumentProvider
         }
     }
 
+    private static boolean isIndexable(ListDefinition list)
+    {
+        return list.getCategory() != ListDefinition.Category.PrivatePicklist;
+    }
+
     private void indexList(SearchService.TaskIndexingQueue queue, ListDefinition list, final boolean reindex)
     {
+        if (!isIndexable(list))
+            return;
+
         Domain domain = list.getDomain();
 
         // List might have just been deleted
@@ -869,6 +906,9 @@ public class ListManager implements SearchService.DocumentProvider
 
     private void indexEntireList(SearchService.TaskIndexingQueue queue, final ListDefinition list, boolean reindex)
     {
+        if (!isIndexable(list))
+            return;
+
         if (list.getEntireListIndex())
         {
             IndexSetting setting = list.getEntireListIndexSetting();
@@ -1004,7 +1044,7 @@ public class ListManager implements SearchService.DocumentProvider
         if (null == listContainer)
             return;
         // include private picklist for index clean up
-        TableInfo listTable = ListQuerySchema.forMaintenance(User.getSearchUser(), listContainer).getTable(list.getName());
+        TableInfo listTable = getMaintenanceTable(listContainer, list.getName(), User.getSearchUser());
         if (null == listTable)
             return;
 
