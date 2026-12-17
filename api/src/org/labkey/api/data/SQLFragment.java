@@ -27,7 +27,6 @@ import org.junit.Test;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.ontology.Quantity;
 import org.labkey.api.query.AliasManager;
-import org.labkey.api.query.FieldKey;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.Pair;
@@ -932,14 +931,6 @@ public class SQLFragment
         if (StringUtils.containsAny(name, "'\"\\;\r\n\0 "))
             throw new IllegalStateException("Unexpected character in Enum.name(): " + name);
         getStringBuilder().append("'").append(name).append("'");
-        return this;
-    }
-
-    public SQLFragment append(FieldKey fk)
-    {
-        if (null == fk)
-            return appendNull();
-        append(String.valueOf(fk));
         return this;
     }
 

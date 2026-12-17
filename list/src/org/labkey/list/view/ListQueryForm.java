@@ -86,6 +86,7 @@ public class ListQueryForm extends QueryForm
 
     public ListDefinition getList()
     {
-        return _primaryDef == null ? _reflectionBoundDef : _primaryDef;
+        ListDefinition list = _primaryDef == null ? _reflectionBoundDef : _primaryDef;
+        return null != list && list.isVisible(getUser()) ? list : null;
     }
 }
