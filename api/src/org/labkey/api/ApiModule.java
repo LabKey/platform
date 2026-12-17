@@ -168,7 +168,6 @@ import org.labkey.api.reports.report.ReportType;
 import org.labkey.api.reports.report.r.RReport;
 import org.labkey.api.search.SearchScope;
 import org.labkey.api.security.ApiKeyManager;
-import org.labkey.api.security.ApiKeyManager.ApiKeyMaintenanceTask;
 import org.labkey.api.security.AuthenticationConfiguration;
 import org.labkey.api.security.AuthenticationLogoType;
 import org.labkey.api.security.AuthenticationManager;
@@ -324,7 +323,6 @@ public class ApiModule extends CodeOnlyModule
     @Override
     protected void doStartup(ModuleContext moduleContext)
     {
-        SystemMaintenance.addTask(new ApiKeyMaintenanceTask());
         SystemMaintenance.addTask(new NightlyRecalculatingSuppliers.RecalculationMaintenanceTask());
         AuthenticationManager.registerMetricsProvider();
         ContentSecurityPolicyFilter.registerMetricsProvider();

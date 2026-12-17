@@ -868,6 +868,14 @@ public class AuthenticationManager
                 errors.reject(ERROR_MSG, "The API key you provided is invalid.");
             }
         },
+        ExpiredApiKey
+        {
+            @Override
+            public void addUserErrorMessage(BindException errors, PrimaryAuthenticationResult result, @Nullable String fullEmailAddress, @Nullable URLHelper returnUrl, DisplayLocation location)
+            {
+                errors.reject(ERROR_MSG, "The API key you provided has expired.");
+            }
+        },
         BadCredentials
         {
             @Override
@@ -1144,7 +1152,7 @@ public class AuthenticationManager
                     return result;
             }
             result = _authenticate(request, id, password, returnUrl, logFailures, reauth);
-            if (result.getStatus() == AuthenticationStatus.BadApiKey && isApiKeyAddressOverLimit(request))
+            if ((result.getStatus() == AuthenticationStatus.BadApiKey || result.getStatus() == AuthenticationStatus.ExpiredApiKey) && isApiKeyAddressOverLimit(request))
                 result = new PrimaryAuthenticationResult(AuthenticationStatus.LoginPaused);
             return result;
         }
@@ -1230,7 +1238,11 @@ public class AuthenticationManager
                     // id might not be a valid email address, e.g., "apikey" with no default domain set
                 }
 
-                String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + " (" + getReportedAddr(request) + ")";
+                if (null != firstFailure.getFailureOwner())
+                    user = firstFailure.getFailureOwner();
+
+                String details = firstFailure.getFailureDetails();
+                String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + (StringUtils.isNotBlank(details) ? " (\"" + details + "\")" : "") + " (" + getReportedAddr(request) + ")";
                 String displayName = null != user ? user.getEmail() : null != emailAddress ? emailAddress : "Unknown user";
 
                 // When the user doesn't exist, there's no user to associate with the event, so use guest
