@@ -30,12 +30,12 @@ import org.labkey.api.query.QueryService;
 import org.labkey.api.security.User;
 import org.labkey.api.util.Pair;
 
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 public class PicklistSampleCompareType extends CompareType
 {
@@ -68,16 +68,15 @@ public class PicklistSampleCompareType extends CompareType
         if (sampleIdColumn == null)
             return new SimpleFilter.FalseClause();
 
-        // The query table applies the picklist's container filter and permissions
-        Collection<Integer> sampleIds = new LinkedHashSet<>(Arrays.asList(new TableSelector(listTable, Collections.singleton(sampleIdColumn.getName())).getArray(Integer.class)));
+        // The query table applies the picklist's container filter and permissions.
+        Collection<Integer> sampleIds = new TableSelector(listTable, Collections.singleton(sampleIdColumn.getName()))
+                .getCollection(Integer.class).stream()
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
 
         return new PicklistSamplesClause(this, fieldKey, listName, container, sampleIds);
     }
 
-    /**
-     * GH Issue 2021: an IN over the picklist's sample ids, not a subquery. The semi-join a subquery produces makes a
-     * sorted, paged sample grid scan the rowid index backward past every sample newer than the picklist's oldest.
-     */
     private static class PicklistSamplesClause extends SimpleFilter.InClause
     {
         private final CompareType _compareType;
@@ -90,6 +89,12 @@ public class PicklistSampleCompareType extends CompareType
             _compareType = compareType;
             _listName = listName;
             _container = container;
+        }
+
+        @Override
+        public CompareType getCompareType()
+        {
+            return _compareType;
         }
 
         /** Keeps the URL as the picklist's name rather than expanding to every sample id */
