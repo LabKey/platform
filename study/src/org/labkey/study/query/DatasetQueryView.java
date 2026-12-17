@@ -851,7 +851,7 @@ public class DatasetQueryView extends StudyQueryView
                             .unsafeAppend(" FROM ").append(rootTable,"DS")
                             .unsafeAppend(" JOIN ").append(dataTable, "AT")
                             .unsafeAppend(" ON DS.").append(rootTable.getSqlDialect().getColumnSelectName(_dataset.getKeyPropertyName())).unsafeAppend(" = ").unsafeAppend("AT.").append(rootTable.getSqlDialect().getColumnSelectName(dataTable.getPkColumnNames().getFirst()))
-                            .unsafeAppend(" WHERE DS.").appendIdentifier(studyVisit).unsafeAppend(" <> AT.").append(_assayVisit).unsafeAppend(" OR ")
+                            .unsafeAppend(" WHERE ").appendDottedIdentifiers("DS", studyVisit).unsafeAppend(" <> ").appendDottedIdentifiers("AT", _assayVisit.getName()).unsafeAppend(" OR ")
                             .unsafeAppend(" DS.ParticipantId <> ").append(rootTable.getSqlDialect().getVarcharCast(SQLFragment.unsafe("AT.").append(rootTable.getSqlDialect().getColumnSelectName(_assaySubject.getName()))));
 
                     return sql;

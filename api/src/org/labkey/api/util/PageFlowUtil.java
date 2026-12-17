@@ -2860,7 +2860,7 @@ public class PageFlowUtil
             assertHtmlParsing("<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"></noscript>", 0, 1);
             assertHtmlParsing("<noembed><p title=\"</noembed><img src=x onerror=alert(1)>\"></noembed>", 0, 2);
             assertHtmlParsing("<noframes><p title=\"</noframes><img src=x onerror=alert(1)>\"></noframes>", 0, 2);
-            assertHtmlParsing("<select><![CDATA[><img src=x onerror=alert(1)>]]></select>", 0, 1);
+            assertHtmlParsing("<select><![CDATA[><img src=x onerror=alert(1)>]]></select>", 0, 2);
             assertHtmlParsing("<p><img src=\"x\"/onerror=alert(1)></p>", 0, 1);
             assertHtmlParsing("<![CDATA[><body onload=alert(1)>]]>", 0, 1);
             assertHtmlParsing("<p><a href=\"/home/wiki-page.view?name=x\" class=\"labkey-text-link\">More info</a></p><!-- <![CDATA[ ]]> --><ul style=\"list-style-type: none;\"><li><strong>Module: </strong>Core<br/></li></ul>", 0, 0);

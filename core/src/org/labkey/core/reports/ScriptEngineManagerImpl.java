@@ -433,10 +433,15 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                 .anyMatch(scoped -> Objects.equals(scoped.getRowId(), def.getRowId()));
     }
 
-    // As on the admin page, the last engine of a language can be deleted even when it is the site default
+    // A site default can be deleted when every other engine of its language is a site default too, as no engine is left to take its place
     public boolean isProtectedSiteDefault(@NotNull ExternalScriptEngineDefinition def)
     {
-        return Arrays.stream(EngineContext.values()).anyMatch(context -> isSiteDefault(def, context)) && hasOtherEngineOfLanguage(def);
+        return isAnySiteDefault(def) && getEngineDefinitions().stream().anyMatch(other -> other.isExternal() && !Objects.equals(other.getRowId(), def.getRowId()) && isSameLanguage(other, def) && !isAnySiteDefault(other));
+    }
+
+    private static boolean isAnySiteDefault(@NotNull ExternalScriptEngineDefinition def)
+    {
+        return Arrays.stream(EngineContext.values()).anyMatch(context -> isSiteDefault(def, context));
     }
 
     public boolean hasOtherEngineOfLanguage(@NotNull ExternalScriptEngineDefinition def)
@@ -1216,11 +1221,14 @@ public class ScriptEngineManagerImpl extends ScriptEngineManager implements LabK
                 assertFalse("B took over transform", isSiteDefault(a, EngineContext.transform));
                 assertTrue(isSiteDefault(b, EngineContext.transform));
                 assertFalse(isSiteDefault(b, EngineContext.report));
+                assertFalse("Defaults for different contexts don't block each other's delete", mgr.isProtectedSiteDefault(a));
+                assertFalse(mgr.isProtectedSiteDefault(b));
 
                 b.setDefaultContextsInput(EnumSet.noneOf(EngineContext.class));
                 mgr.saveDefinition(user, b);
                 assertFalse(isSiteDefault(b, EngineContext.transform));
                 assertTrue(isSiteDefault(a, EngineContext.report));
+                assertTrue("B could replace A", mgr.isProtectedSiteDefault(a));
 
                 ExternalScriptEngineDefinitionImpl unchanged = (ExternalScriptEngineDefinitionImpl) mgr.getEngineDefinition(a.getRowId(), ExternalScriptEngineDefinition.Type.External);
                 mgr.saveDefinition(user, Objects.requireNonNull(unchanged));
