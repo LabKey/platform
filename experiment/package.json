@@ -13,7 +13,7 @@
     "test-integration": "cross-env NODE_ENV=test jest --ci --runInBand -c test/js/jest.config.integration.js"
   },
   "dependencies": {
-    "@labkey/components": "7.83.2"
+    "@labkey/components": "7.83.3-fb-plate-in-storage-ux.0"
   },
   "devDependencies": {
     "@labkey/build": "10.1.7",
