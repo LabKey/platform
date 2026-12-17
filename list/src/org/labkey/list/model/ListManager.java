@@ -313,7 +313,6 @@ public class ListManager implements SearchService.DocumentProvider
             ListDef old = getList(c, def.getListId());
             ret = Table.update(user, getListMetadataTable(), def, new Object[]{c, def.getListId()});
             handleIndexSettingChanges(scope, def, old, ret);
-            handleCategoryChange(scope, def, categoryName(old.getCategory()), categoryName(ret.getCategory()));
 
             String oldName = old.getName();
             String updatedName = ret.getName();
@@ -339,7 +338,6 @@ public class ListManager implements SearchService.DocumentProvider
             updated = Table.update(user, getListMetadataTable(), listProps, new Object[]{c, listProps.getListId()});
             ListDef listDef = getList(c, listProps.getListId());
             handleIndexSettingChanges(scope, listDef, old, listProps);
-            handleCategoryChange(scope, listDef, old.getCategory(), updated.getCategory());
             String oldName = old.getName();
             String updatedName = updated.getName();
             queryChangeUpdate(user, c, oldName, updatedName);
@@ -348,19 +346,6 @@ public class ListManager implements SearchService.DocumentProvider
         }
 
         return updated;
-    }
-
-    private static @Nullable String categoryName(@Nullable ListDefinition.Category category)
-    {
-        return null == category ? null : category.name();
-    }
-
-    private void handleCategoryChange(DbScope scope, ListDef listDef, String oldCategory, String newCategory)
-    {
-        if (Objects.equals(oldCategory, newCategory) || !ListDefinition.Category.PrivatePicklist.name().equals(newCategory))
-            return;
-
-        scope.addCommitTask(() -> deleteIndexedList(ListDefinitionImpl.of(listDef)), DbScope.CommitTaskOption.POSTCOMMIT);
     }
 
     // Queue up one-time operations related to turning indexing on or off
@@ -644,10 +629,25 @@ public class ListManager implements SearchService.DocumentProvider
         return list.getCategory() != ListDefinition.Category.PrivatePicklist;
     }
 
+    private void unindexSuppressedList(ListDefinition list)
+    {
+        deleteIndexedList(list);
+
+        SQLFragment sql = SQLFragment.unsafe("UPDATE ")
+            .append(getListMetadataTable())
+            .unsafeAppend(" SET LastIndexed = NULL WHERE ListId = ? AND LastIndexed IS NOT NULL")
+            .add(list.getListId());
+
+        new SqlExecutor(getListMetadataSchema().getScope()).execute(sql);
+    }
+
     private void indexList(SearchService.TaskIndexingQueue queue, ListDefinition list, final boolean reindex)
     {
         if (!isIndexable(list))
+        {
+            unindexSuppressedList(list);
             return;
+        }
 
         Domain domain = list.getDomain();
 
