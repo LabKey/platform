@@ -2158,7 +2158,7 @@ public class LoginController extends SpringActionController
         String password = StringUtils.trimToEmpty(request.getParameter(PASSWORD1_TEXT_FIELD_NAME));
         String password2 = StringUtils.trimToEmpty(request.getParameter(PASSWORD2_TEXT_FIELD_NAME));
 
-        if (!DbLoginService.get().getPasswordRule().isValidToStoreIgnoringHistory(password, password2, user, true, messages))
+        if (!DbLoginService.get().getPasswordRule().isValidToStoreForAnyUser(password, password2, true, messages))
         {
             messages.forEach(message -> errors.reject("setPassword", message));
             return false;
@@ -2942,6 +2942,13 @@ public class LoginController extends SpringActionController
             SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(UserAuditProvider.COLUMN_NAME_USER), _user.getUserId());
             filter.addCondition(FieldKey.fromParts("Comment"), "failed to verify current password", CompareType.CONTAINS);
             assertEquals(1, AuditLogService.get().getAuditEvents(ContainerManager.getRoot(), getAdmin(), UserManager.USER_AUDIT_EVENT, filter, null).size());
+        }
+
+        @Test
+        public void testPersonalInfoRuleWaitsForOldPassword() throws Exception
+        {
+            JSONObject response = changePassword("wrong-" + _password, newStrongPassword() + _user.getEmail());
+            assertEquals("Incorrect old password.", response.getString("exception"));
         }
 
         @Test

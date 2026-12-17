@@ -64,12 +64,9 @@ import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.lang.reflect.InvocationTargetException;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -514,14 +511,9 @@ public class ViewServlet extends HttpServlet
             if (null == contentType || !contentType.startsWith("application/x-www-form-urlencoded") || null == content || content.length == 0)
                 return _actionURL.getParameterMap();
 
-            Map<String, List<String>> merged = new LinkedHashMap<>();
-            _actionURL.getParameterMap().forEach((name, values) -> merged.computeIfAbsent(name, _ -> new ArrayList<>()).addAll(Arrays.asList(values)));
-            PageFlowUtil.fromQueryString(new String(content, StringUtilsLabKey.DEFAULT_CHARSET))
-                .forEach(pair -> merged.computeIfAbsent(pair.first, _ -> new ArrayList<>()).add(pair.second));
-
-            Map<String, String[]> ret = new LinkedHashMap<>();
-            merged.forEach((name, values) -> ret.put(name, values.toArray(new String[0])));
-            return ret;
+            return _actionURL.clone()
+                .addParameters(PageFlowUtil.fromQueryString(new String(content, StringUtilsLabKey.DEFAULT_CHARSET)))
+                .getParameterMap();
         }
 
         @Override

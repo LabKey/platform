@@ -82,10 +82,15 @@ public enum PasswordRule
     }
 
     /**
-     * Every storage rule except password history. Before the user's current password is verified, check only these:
-     * the history check matches against the current password, so its message would confirm a guess.
+     * Storage rules that don't depend on the account. Before the current password is verified, check only these: the
+     * personal-information rules would reveal the account's email and name, and the history rule would confirm a guess.
      */
-    public boolean isValidToStoreIgnoringHistory(String password1, String password2, User user, boolean changeOperation, @NotNull Collection<String> messages)
+    public boolean isValidToStoreForAnyUser(String password1, String password2, boolean changeOperation, @NotNull Collection<String> messages)
+    {
+        return isValidToStoreIgnoringHistory(password1, password2, new User(), changeOperation, messages);
+    }
+
+    private boolean isValidToStoreIgnoringHistory(String password1, String password2, User user, boolean changeOperation, @NotNull Collection<String> messages)
     {
         if (StringUtils.isBlank(password1))
         {

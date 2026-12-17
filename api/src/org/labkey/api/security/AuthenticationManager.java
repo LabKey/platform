@@ -24,7 +24,10 @@ import org.apache.commons.lang3.mutable.MutableInt;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.After;
 import org.junit.Assert;
+import org.junit.Assume;
+import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.action.ApiResponseWriter.Format;
 import org.labkey.api.action.LabKeyError;
@@ -92,7 +95,6 @@ import org.labkey.api.util.GUID;
 import org.labkey.api.util.HeartBeat;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
-import org.labkey.api.util.HttpUtil;
 import org.labkey.api.util.LinkBuilder;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Rate;
@@ -1100,7 +1102,7 @@ public class AuthenticationManager
 
     public static void addAuditEvent(@NotNull User user, HttpServletRequest request, String msg)
     {
-        String key = user.getUserId() + "/" + StringUtils.defaultString(getClientAddr(request));
+        String key = user.getUserId() + "/" + (null == request ? "" : StringUtils.defaultString(request.getRemoteAddr()));
         String prevMessage = AUTH_MESSAGES.get(key);
         if (Strings.CS.equals(prevMessage, msg))
             return;
@@ -1130,17 +1132,26 @@ public class AuthenticationManager
     public static @NotNull PrimaryAuthenticationResult authenticate(HttpServletRequest request, String id, String password, URLHelper returnUrl, boolean logFailures, boolean reauth) throws InvalidEmailException
     {
         PrimaryAuthenticationResult result = null;
+        boolean apiKey = SecurityManager.API_KEY.equals(id);
         try
         {
-            result = _beforeAuthenticate(request, id, password);
-            if (null != result)
-                return result;
+            // API keys skip the up-front delay: valid keys are never throttled, and sleeping on each bad key would let
+            // a scanner tie up every request thread
+            if (!apiKey)
+            {
+                result = _beforeAuthenticate(request, id, password);
+                if (null != result)
+                    return result;
+            }
             result = _authenticate(request, id, password, returnUrl, logFailures, reauth);
+            if (result.getStatus() == AuthenticationStatus.BadApiKey && isApiKeyAddressOverLimit(request))
+                result = new PrimaryAuthenticationResult(AuthenticationStatus.LoginPaused);
             return result;
         }
         finally
         {
-            _afterAuthenticate(request, id, password, result);
+            if (!apiKey)
+                _afterAuthenticate(request, id, password, result);
         }
     }
 
@@ -1219,13 +1230,12 @@ public class AuthenticationManager
                     // id might not be a valid email address, e.g., "apikey" with no default domain set
                 }
 
-                String ipAddress = getClientAddr(request);
-                String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + " (" + ipAddress + ")";
+                String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + " (" + getReportedAddr(request) + ")";
                 String displayName = null != user ? user.getEmail() : null != emailAddress ? emailAddress : "Unknown user";
 
                 // When the user doesn't exist, there's no user to associate with the event, so use guest
                 addAuditEvent(null != user ? user : User.guest, request, displayName + message);
-                LoginFailureLogger.log(ipAddress, firstFailure.getFailureReason(), displayName);
+                logFailure(request, firstFailure.getFailureReason(), displayName);
 
                 // For now, redirectURL is only checked in the failure case, see #19778 for some history on redirect handling
                 ActionURL redirectURL = firstFailure.getRedirectURL();
@@ -1347,15 +1357,30 @@ public class AuthenticationManager
         return StringUtils.trimToEmpty(s).toLowerCase();
     }
 
-    // Behind a proxy, getRemoteAddr() is the proxy's address, so every client would share one limiter
-    private static @Nullable String getClientAddr(@Nullable HttpServletRequest request)
+    // Separate from addrLimiter so a key scanner can't slow password logins from the same address
+    private static final Cache<Integer, RateLimiter> apiKeyAddrLimiter = CacheManager.getCache(Integer.class, 1001, TimeUnit.MINUTES.toMillis(5), "API key limiter");
+    private static final CacheLoader<Integer, RateLimiter> apiKeyAddrLoader = (key, _) -> new RateLimiter("API key limiter: " + key, new Rate(60, TimeUnit.MINUTES));
+
+    private static boolean isApiKeyAddressOverLimit(HttpServletRequest request)
     {
-        return null == request ? null : HttpUtil.getRemoteAddr(request);
+        return apiKeyAddrLimiter.get(getIntCacheKey(request.getRemoteAddr()), request, apiKeyAddrLoader).tryAdd(1) > 0;
+    }
+
+    // For display only: any client can set X-Forwarded-For, so never key a limiter or throttle on it
+    private static String getReportedAddr(HttpServletRequest request)
+    {
+        return StringUtils.defaultIfBlank(request.getHeader("X-Forwarded-For"), request.getRemoteAddr());
+    }
+
+    private static void logFailure(HttpServletRequest request, FailureReason reason, String user)
+    {
+        LoginFailureLogger.log(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), reason, user);
     }
 
     /**
      * Checks a credential presented outside of login, such as the current password on a change-password form, under
-     * login's rate limits, lockout, and failure audit.
+     * login's rate limits, lockout, and failure audit. Only a caller signed in as {@code user} adds to that account's
+     * lockout, since an anonymous caller could otherwise lock out any account it can name.
      * @param check Returns true if the password is correct
      * @return Status is Success, BadCredentials, LoginPaused, or LoginDisabled
      */
@@ -1365,31 +1390,19 @@ public class AuthenticationManager
             return new PrimaryAuthenticationResult(AuthenticationStatus.BadCredentials);
 
         String id = user.getEmail();
-        PrimaryAuthenticationResult result = null;
-        try
-        {
-            result = _beforeAuthenticate(request, id, password);
-            if (null != result)
-                return result;
-
-            if (check.test(password))
-            {
-                result = new PrimaryAuthenticationResult(AuthenticationStatus.Success);
-            }
-            else
-            {
-                String ipAddress = getClientAddr(request);
-                addAuditEvent(user, request, id + " failed to verify current password (" + ipAddress + ")");
-                LoginFailureLogger.log(ipAddress, FailureReason.badPassword, id);
-                result = new PrimaryAuthenticationResult(AuthenticationStatus.BadCredentials);
-            }
-
+        PrimaryAuthenticationResult result = _beforeAuthenticate(request, id, password);
+        if (null != result)
             return result;
-        }
-        finally
-        {
-            _afterAuthenticate(request, id, password, result);
-        }
+
+        if (check.test(password))
+            return new PrimaryAuthenticationResult(AuthenticationStatus.Success);
+
+        addAuditEvent(user, request, id + " failed to verify current password (" + getReportedAddr(request) + ")");
+        logFailure(request, FailureReason.badPassword, id);
+        boolean signedInAsUser = request.getUserPrincipal() instanceof User caller && caller.getUserId() == user.getUserId();
+        addFailedAttempt(request, id, password, signedInAsUser);
+
+        return new PrimaryAuthenticationResult(AuthenticationStatus.BadCredentials);
     }
 
     private static PrimaryAuthenticationResult _beforeAuthenticate(HttpServletRequest request, String id, String pwd)
@@ -1400,7 +1413,7 @@ public class AuthenticationManager
         long delay = 0;
 
         // slow down login attempts when we detect more than 20/minute bad attempts per user, password, or ip address
-        rl = addrLimiter.get(getIntCacheKey(getClientAddr(request)));
+        rl = addrLimiter.get(getIntCacheKey(request == null ? null : request.getRemoteAddr()));
         if (null != rl)
             delay = Math.max(delay, rl.getDelay());
          rl = pwdLimiter.get(getIntCacheKey(pwd));
@@ -1445,18 +1458,7 @@ public class AuthenticationManager
             return;
         if (result.getStatus() ==  AuthenticationStatus.BadCredentials || result.getStatus() == AuthenticationStatus.InactiveUser)
         {
-            RateLimiter rl;
-            rl = addrLimiter.get(getIntCacheKey(getClientAddr(request)),request, addrLoader);
-            rl.tryAdd(1);
-            rl = pwdLimiter.get(getIntCacheKey(pwd),request, pwdLoader);
-            rl.tryAdd(1);
-
-            addUserLoginDelay(request, id);
-        }
-        else if (result.getStatus() == AuthenticationStatus.BadApiKey)
-        {
-            // Address only: random keys would fill all 1,000 password buckets, and every key shares the id "apikey"
-            addrLimiter.get(getIntCacheKey(getClientAddr(request)), request, addrLoader).tryAdd(1);
+            addFailedAttempt(request, id, pwd, true);
         }
         else if (result.getStatus() ==  AuthenticationStatus.Success)
         {
@@ -1469,6 +1471,15 @@ public class AuthenticationManager
         DisableLoginProvider provider = AuthenticationManager.getDisableLoginProviderForUser(id);
         if (provider != null)
             provider.resetUserDelay(id);
+    }
+
+    private static void addFailedAttempt(HttpServletRequest request, String id, String pwd, boolean countTowardUser)
+    {
+        addrLimiter.get(getIntCacheKey(request.getRemoteAddr()), request, addrLoader).tryAdd(1);
+        pwdLimiter.get(getIntCacheKey(pwd), request, pwdLoader).tryAdd(1);
+
+        if (countTowardUser)
+            addUserLoginDelay(request, id);
     }
 
     private static void addUserLoginDelay(HttpServletRequest request, String id)
@@ -2395,6 +2406,43 @@ public class AuthenticationManager
             elapsed = end-start;
             assertTrue("too fast: " + DateUtil.formatDuration(elapsed),
                     i<20 || elapsed > 30*1000);
+        }
+    }
+
+    public static class VerifyCredentialTestCase extends Assert
+    {
+        private User _user;
+
+        @Before
+        public void setUp() throws Exception
+        {
+            _user = SecurityManager.addUser(new ValidEmail("verifycredential-" + GUID.makeGUID().substring(0, 8) + "@labkey.test"), null).getUser();
+            LoginManager.setPassword(_user, "Lk-" + GUID.makeGUID());
+            Assume.assumeTrue("Lockout provider replaces the default user limiter", null == getDisableLoginProviderForUser(_user.getEmail()));
+        }
+
+        @After
+        public void tearDown() throws Exception
+        {
+            if (null != _user)
+                UserManager.deleteUser(_user.getUserId());
+        }
+
+        @Test
+        public void testOnlySignedInFailuresCountTowardLockout()
+        {
+            MockHttpServletRequest anonymous = new MockHttpServletRequest();
+            anonymous.setRemoteAddr("10.0.0." + _user.getUserId() % 256);
+            assertEquals(AuthenticationStatus.BadCredentials, LoginManager.verifyCurrentPassword(anonymous, _user, "wrong-" + GUID.makeGUID()).getStatus());
+            assertNull("Anonymous failure counted toward the account's lockout", userLimiter.get(getEmailCacheKey(_user.getEmail())));
+
+            MockHttpServletRequest signedIn = new MockHttpServletRequest();
+            signedIn.setRemoteAddr(anonymous.getRemoteAddr());
+            signedIn.setUserPrincipal(_user);
+            assertEquals(AuthenticationStatus.BadCredentials, LoginManager.verifyCurrentPassword(signedIn, _user, "wrong-" + GUID.makeGUID()).getStatus());
+            RateLimiter rl = userLimiter.get(getEmailCacheKey(_user.getEmail()));
+            assertNotNull("Signed-in failure didn't count toward the account's lockout", rl);
+            assertEquals(1, rl.getCount());
         }
     }
 }
