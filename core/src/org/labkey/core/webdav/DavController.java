@@ -84,7 +84,6 @@ import org.labkey.api.security.SecurityPolicyManager;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserManager;
 import org.labkey.api.security.permissions.AbstractContainerScopingTest;
-import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.AuthorRole;
 import org.labkey.api.security.roles.EditorRole;
@@ -2063,7 +2062,7 @@ public class DavController extends SpringActionController
         {
             xml.writeElement(null, "lockdiscovery", XMLWriter.OPENING);
             for (LockInfo lock : locksCovering(path))
-                lock.toXML(xml, null, lock.tokensCreatedBy(getUser()));
+                lock.toXML(xml, null);
             xml.writeElement(null, "lockdiscovery", XMLWriter.CLOSING);
         }
 
@@ -4013,9 +4012,7 @@ public class DavController extends SpringActionController
             WebdavResource resource = resolvePath();
             if (resource == null)
                 return notFound();
-            if (getUser().isGuest())
-                return unauthorized(resource);
-            if (resource.exists() ? !resource.canWrite(getUser(), true) : !resource.canCreate(getUser(), true))
+            if (!canLock(resource))
                 return unauthorized(resource);
 
             if (isStaticContent(getResourcePath()))
@@ -4425,7 +4422,7 @@ public class DavController extends SpringActionController
 
             generatedXML.writeElement("D", "lockdiscovery", XMLWriter.OPENING);
 
-            lock.toXML(generatedXML, "D", lock.tokensCreatedBy(getUser()));
+            lock.toXML(generatedXML, "D");
 
             generatedXML.writeElement("D", "lockdiscovery", XMLWriter.CLOSING);
 
@@ -4470,15 +4467,15 @@ public class DavController extends SpringActionController
 
             _log.debug("lock token: {}", lockTokenHeader);
 
-            // RFC 4918 Section 9.11.1: the token must name a lock covering the Request-URI, and only its creator or an admin may remove it
-            Integer creator = locksCovering(path).stream()
-                    .map(lock -> lock.tokens.get(Strings.CS.removeStart(lockTokenHeader, LOCK_TOKEN_SCHEME)))
-                    .filter(Objects::nonNull)
-                    .findFirst().orElse(null);
-            if (null == creator)
+            // RFC 4918 Section 9.11.1: the token must name a lock covering the Request-URI
+            String token = Strings.CS.removeStart(lockTokenHeader, LOCK_TOKEN_SCHEME);
+            LockInfo held = locksCovering(path).stream().filter(lock -> lock.tokens.containsKey(token)).findFirst().orElse(null);
+            if (null == held)
                 return sendPreconditionError(WebdavStatus.SC_CONFLICT, "lock-token-matches-request-uri");
-            if (creator != getUser().getUserId() && !canRemoveAnyLock())
-                throw new DavException(WebdavStatus.SC_FORBIDDEN, "Only the lock's creator or an administrator may remove it");
+            // Locks coordinate collaborators rather than protect anything, so anyone who could take the lock may remove it
+            WebdavResource root = resolvePath(held.path);
+            if (null == root || !canLock(root))
+                throw new DavException(WebdavStatus.SC_FORBIDDEN, "Removing a lock requires write access to " + held.path);
 
             // Checking resource locks
 
@@ -4487,7 +4484,7 @@ public class DavController extends SpringActionController
                 LockInfo lock = resourceLocks.get(path);
                 if (lock != null)
                 {
-                    lock.tokens.keySet().removeIf(token -> lockTokenHeader.equals(LOCK_TOKEN_SCHEME + token));
+                    lock.tokens.remove(token);
 
                     if (lock.tokens.isEmpty())
                     {
@@ -4505,7 +4502,7 @@ public class DavController extends SpringActionController
                 {
                     if (path.startsWith(lockColl.path))
                     {
-                        lockColl.tokens.keySet().removeIf(token -> lockTokenHeader.equals(LOCK_TOKEN_SCHEME + token));
+                        lockColl.tokens.remove(token);
 
                         if (lockColl.tokens.isEmpty())
                         {
@@ -4519,13 +4516,6 @@ public class DavController extends SpringActionController
             }// syncronized
 
             return getResponse().setStatus(WebdavStatus.SC_NO_CONTENT);
-        }
-
-        private boolean canRemoveAnyLock()
-        {
-            WebdavResource resource = resolvePath();
-            Container c = null == resource || null == resource.getContainerId() ? null : ContainerManager.getForId(resource.getContainerId());
-            return null != c ? c.hasPermission(getUser(), AdminPermission.class) : getUser().hasSiteAdminPermission();
         }
     }
 
@@ -4639,6 +4629,11 @@ public class DavController extends SpringActionController
             // UNLOCK reports a malformed Lock-Token; elsewhere it submits nothing
         }
         return tokens;
+    }
+
+    private boolean canLock(WebdavResource resource)
+    {
+        return !getUser().isGuest() && (resource.exists() ? resource.canWrite(getUser(), true) : resource.canCreate(getUser(), true));
     }
 
     /** LOCKED when any lock covering {@code path} lacks a submitted token (RFC 4918 Section 7.5) */
@@ -6139,10 +6134,10 @@ public class DavController extends SpringActionController
 
 
         /**
-         * Appends this lock's activelock element.
-         * @param visibleTokens the tokens to list: only their creator should see them, since anyone who can see the resource sees its locks
+         * Get an XML representation of this lock token. This method will
+         * append an XML fragment to the given XML writer.
          */
-        public void toXML(XMLWriter generatedXML, @Nullable String prefix, List<String> visibleTokens)
+        public void toXML(XMLWriter generatedXML, @Nullable String prefix)
         {
             generatedXML.writeElement(prefix, "activelock", XMLWriter.OPENING);
 
@@ -6171,17 +6166,14 @@ public class DavController extends SpringActionController
             generatedXML.writeText("Second-" + timeout);
             generatedXML.writeElement(prefix, "timeout", XMLWriter.CLOSING);
 
-            if (!visibleTokens.isEmpty())
+            generatedXML.writeElement(prefix, "locktoken", XMLWriter.OPENING);
+            for (String token : tokens.keySet())
             {
-                generatedXML.writeElement(prefix, "locktoken", XMLWriter.OPENING);
-                for (String token : visibleTokens)
-                {
-                    generatedXML.writeElement(prefix, "href", XMLWriter.OPENING);
-                    generatedXML.writeText(LOCK_TOKEN_SCHEME + token);
-                    generatedXML.writeElement(prefix, "href", XMLWriter.CLOSING);
-                }
-                generatedXML.writeElement(prefix, "locktoken", XMLWriter.CLOSING);
+                generatedXML.writeElement(prefix, "href", XMLWriter.OPENING);
+                generatedXML.writeText(LOCK_TOKEN_SCHEME + token);
+                generatedXML.writeElement(prefix, "href", XMLWriter.CLOSING);
             }
+            generatedXML.writeElement(prefix, "locktoken", XMLWriter.CLOSING);
 
             generatedXML.writeElement(prefix, "activelock", XMLWriter.CLOSING);
         }
@@ -6244,10 +6236,8 @@ public class DavController extends SpringActionController
     private static final int DEFAULT_TIMEOUT = 3600;
 
 
-    /**
-     * Maximum lock timeout.
-     */
-    private static final int MAX_TIMEOUT = 604800;
+    /** Maximum lock timeout: an abandoned lock blocks other writers until it expires */
+    private static final int MAX_TIMEOUT = 3600;
 
     /**
      * Default namespace.
@@ -6927,13 +6917,14 @@ public class DavController extends SpringActionController
             }
         }
 
-        // RFC 4918 Section 6.4: only a lock's creator may use its token, and only the creator or an admin may remove the lock
+        // RFC 4918 Section 6.4: only a lock's creator may write with its token, but any collaborator who could take the lock may remove it
         @Test
-        public void testLockBelongsToItsCreator() throws Exception
+        public void testOthersMayRemoveButNotUseALock() throws Exception
         {
             Container folder = getSharedContainer("Lock");
             User owner = createUserInRole(folder, EditorRole.class);
             User other = createUserInRole(folder, EditorRole.class);
+            User reader = createUserInRole(folder, ReaderRole.class);
             File file = MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(folder), "owned.txt");
             Path path = MoveActionContainerScopingTestCase.filesPath(folder).append(file.getName());
 
@@ -6943,18 +6934,18 @@ public class DavController extends SpringActionController
             assertNotNull(token);
             try
             {
-                String uri = IfHeader.parseCodedUrl(token);
-                assertTrue("The creator's PROPFIND shows the token", propfind(folder, path, owner).contains(uri));
-                assertFalse("Another user's PROPFIND shows the token", propfind(folder, path, other).contains(uri));
+                assertTrue("RFC 4918 Section 6.5: another user's PROPFIND shows the token", propfind(folder, path, reader).contains(IfHeader.parseCodedUrl(token)));
 
                 Map<String, Object> submit = Map.of("If", "(" + token + ")");
                 assertEquals("PUT with another user's token", WebdavStatus.SC_LOCKED.code, MoveActionContainerScopingTestCase.doRequest("PUT", folder, path, other, submit, "stolen").getStatus());
-                assertEquals("UNLOCK with another user's token", HttpServletResponse.SC_FORBIDDEN, MoveActionContainerScopingTestCase.doRequest("UNLOCK", folder, path, other, Map.of("Lock-Token", token), null).getStatus());
+                assertEquals("UNLOCK without write access", HttpServletResponse.SC_FORBIDDEN, MoveActionContainerScopingTestCase.doRequest("UNLOCK", folder, path, reader, Map.of("Lock-Token", token), null).getStatus());
                 assertEquals("secret", Files.readString(file.toPath()));
 
                 int put = MoveActionContainerScopingTestCase.doRequest("PUT", folder, path, owner, submit, "mine").getStatus();
                 assertTrue("PUT with the creator's own token got " + put, put < 300);
-                unlock(folder, path, getAdmin(), token);
+                unlock(folder, path, other, token);
+                put = MoveActionContainerScopingTestCase.doRequest("PUT", folder, path, other, Map.of(), "theirs").getStatus();
+                assertTrue("PUT after another user removed the lock got " + put, put < 300);
             }
             finally
             {
@@ -7011,6 +7002,7 @@ public class DavController extends SpringActionController
                     new Case("Second--1", DEFAULT_TIMEOUT),
                     new Case("Second--2147484", DEFAULT_TIMEOUT),
                     new Case("Second-4100000000", MAX_TIMEOUT),
+                    new Case("Second-7200", MAX_TIMEOUT),
                     new Case("Infinite", MAX_TIMEOUT),
                     new Case("Infinite, Second-4100000000", MAX_TIMEOUT),
                     new Case("Extend-5, Second-30", 30),
