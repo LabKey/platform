@@ -29,7 +29,10 @@ import java.net.FileNameMap;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * A mime type map that implements the java.net.FileNameMap interface.
@@ -45,7 +48,6 @@ public class MimeMap implements FileNameMap
     public static class MimeType
     {
         private final String _contentType;
-        private final boolean _inline;
         private final boolean _json;
 
         public MimeType(String contentType)
@@ -53,27 +55,15 @@ public class MimeMap implements FileNameMap
             this(contentType, false);
         }
 
-        public MimeType(String contentType, boolean inline)
-        {
-            this(contentType, inline, false);
-        }
-
-        public MimeType(String contentType, boolean inline, boolean json)
+        private MimeType(String contentType, boolean json)
         {
             _contentType = contentType;
-            _inline = inline;
             _json = json;
         }
 
         public String getContentType()
         {
             return _contentType;
-        }
-
-        // e.g. is displayable by all browsers
-        public boolean canInline()
-        {
-            return _inline;
         }
 
         public boolean isImage()
@@ -83,7 +73,7 @@ public class MimeMap implements FileNameMap
 
         public boolean isInlineImage()
         {
-            return canInline() && isImage();
+            return INLINE_IMAGE_TYPES.contains(_contentType);
         }
 
         @Override
@@ -98,35 +88,33 @@ public class MimeMap implements FileNameMap
             if (this == o) return true;
             if (o == null || getClass() != o.getClass()) return false;
 
-            MimeType mimeType = (MimeType) o;
-
-            if (_inline != mimeType._inline) return false;
-            return _contentType != null ? _contentType.equals(mimeType._contentType) : mimeType._contentType == null;
+            return Objects.equals(_contentType, ((MimeType) o)._contentType);
         }
 
         @Override
         public int hashCode()
         {
-            int result = _contentType != null ? _contentType.hashCode() : 0;
-            result = 31 * result + (_inline ? 1 : 0);
-            return result;
+            return Objects.hashCode(_contentType);
         }
 
         // Constants for a few common mime types. We could add a lot more. If you add/remove constants then modify the list below.
         // And if you can find a more official MimeType enum or constant list in one of our libraries then by all means get rid of these.
-        public static final MimeType GIF = new MimeType("image/gif", true);
-        public static final MimeType JPEG = new MimeType("image/jpeg", true);
-        public static final MimeType PDF = new MimeType("application/pdf", true);
-        public static final MimeType PNG = new MimeType("image/png", true);
-        public static final MimeType SVG = new MimeType("image/svg+xml", true);
+        public static final MimeType GIF = new MimeType("image/gif");
+        public static final MimeType JPEG = new MimeType("image/jpeg");
+        public static final MimeType PDF = new MimeType("application/pdf");
+        public static final MimeType PNG = new MimeType("image/png");
+        public static final MimeType SVG = new MimeType("image/svg+xml");
 
         public static final MimeType HTML = new MimeType("text/html");
         public static final MimeType PLAIN = new MimeType("text/plain");
         public static final MimeType XML = new MimeType("text/xml");
-        public static final MimeType JSON = new MimeType("application/json", false, true);
-        public static final MimeType TEXT_JSON = new MimeType("text/json", false, true);
-        public static final MimeType CSP_REPORT_URI_JSON = new MimeType("application/csp-report", false, true);
-        public static final MimeType CSP_REPORT_TO_JSON = new MimeType("application/reports+json", false, true);
+        public static final MimeType JSON = new MimeType("application/json", true);
+        public static final MimeType TEXT_JSON = new MimeType("text/json", true);
+        public static final MimeType CSP_REPORT_URI_JSON = new MimeType("application/csp-report", true);
+        public static final MimeType CSP_REPORT_TO_JSON = new MimeType("application/reports+json", true);
+
+        // Every browser displays these in an <img>
+        private static final Set<String> INLINE_IMAGE_TYPES = Set.of(GIF._contentType, JPEG._contentType, PNG._contentType, SVG._contentType);
     }
 
     static
@@ -161,17 +149,55 @@ public class MimeMap implements FileNameMap
     }
 
 
+    private static final Set<String> INLINE_TYPES = Set.of(MimeType.HTML.getContentType(), MimeType.PLAIN.getContentType(), MimeType.JSON.getContentType(),
+            MimeType.PDF.getContentType(), "text/csv", "text/comma-separated-values", "text/tab-separated-values");
+
+    private static final List<String> INLINE_TYPE_PREFIXES = List.of("image/", "audio/", "video/");
+
+    /** GH Issue 1972: true if a response of this content type may be served inline; any other type must be sent as an attachment */
+    public static boolean canInline(@Nullable String contentType)
+    {
+        String baseType = baseType(contentType);
+        return INLINE_TYPES.contains(baseType) || INLINE_TYPE_PREFIXES.stream().anyMatch(baseType::startsWith);
+    }
+
+    /**
+     * GH Issue 1972: true if a browser rendering this type may run script from it: HTML, or any XML, which can hold
+     * XHTML or SVG elements and XSLT. PDF script runs in the viewer's sandbox and JavaScript runs only when a page loads it.
+     */
+    public static boolean mayContainBrowserScript(@Nullable String contentType)
+    {
+        String baseType = baseType(contentType);
+        return baseType.contains("html") || isXmlType(baseType);
+    }
+
+    public static boolean mayContainBrowserScript(@NotNull MimeType type)
+    {
+        return mayContainBrowserScript(type.getContentType());
+    }
+
+    static boolean isXmlType(String baseType)
+    {
+        return "text/xml".equals(baseType) || "application/xml".equals(baseType) || "text/xsl".equals(baseType) || baseType.endsWith("+xml");
+    }
+
+    // Locale.ROOT, since a Turkish default locale lowercases "IMAGE/SVG+XML" to "ımage/svg+xml"
+    static String baseType(@Nullable String contentType)
+    {
+        return StringUtils.substringBefore(StringUtils.trimToEmpty(contentType), ";").trim().toLowerCase(Locale.ROOT);
+    }
+
     public MimeType getMimeType(String extn)
     {
         extn = extn.toLowerCase();
         return extensionMap.get(extn);
     }
 
-    public boolean canInlineFor(String filename)
+    public boolean allowInlineForFilenameDefault(String filename)
     {
         MimeType mime = getMimeTypeFor(filename);
-        // Don't allow inlining of HTML due to script injection concerns - see issue 38714
-        return mime != null && mime.canInline() && mime != MimeMap.MimeType.HTML;
+        // By default don't inline files with browser script
+        return null != mime && canInline(mime.getContentType()) && !mayContainBrowserScript(mime.getContentType());
     }
 
 
@@ -300,9 +326,13 @@ public class MimeMap implements FileNameMap
             assertTrue(m.isInlineImageFor("photo.jpg"));
             assertTrue(m.isInlineImageFor("photo.svg"));
             assertFalse(m.isInlineImageFor("file.html"));
+            assertTrue(m.allowInlineForFilenameDefault("photo.jpg"));
+            assertFalse(m.allowInlineForFilenameDefault("drawing.svg"));
+            assertFalse(m.allowInlineForFilenameDefault("file.html"));
             MimeType pdf = m.getMimeType("pdf");
-            assertTrue(pdf.canInline());
+            assertTrue(canInline(pdf.getContentType()));
             assertFalse(pdf.isInlineImage());
+            assertFalse(m.getMimeType("tiff").isInlineImage());
 
             assertTrue(m.isOfficeDocument("doc"));
             assertTrue(m.isOfficeDocument("docx"));
@@ -310,6 +340,30 @@ public class MimeMap implements FileNameMap
             assertTrue(m.isOfficeDocument("xlsx"));
             assertTrue(m.isOfficeDocument("ppt"));
             assertTrue(m.isOfficeDocument("pptx"));
+        }
+
+        @Test
+        public void testCanInline()
+        {
+            for (String type : Arrays.asList("text/html", "TEXT/PLAIN; charset=UTF-8", "application/json", "text/csv", "text/comma-separated-values",
+                    "text/tab-separated-values", "application/pdf", "image/png", "image/webp", "image/svg+xml", "audio/mpeg", "video/mp4"))
+                assertTrue(type, canInline(type));
+            for (String type : Arrays.asList(null, "", "text/xml", "application/xml", "application/xhtml+xml", "application/rss+xml", "text/xsl",
+                    "application/octet-stream", "application/javascript", "message/rfc822", "text/x-server-parsed-html"))
+                assertFalse(type, canInline(type));
+        }
+
+        @Test
+        public void testMayContainBrowserScript()
+        {
+            for (String type : Arrays.asList("text/html", "TEXT/HTML; charset=UTF-8", "text/x-server-parsed-html", "image/svg+xml", "text/xml",
+                    "application/xml", "application/xhtml+xml", "application/rss+xml", "text/xsl"))
+                assertTrue(type, mayContainBrowserScript(type));
+            for (String type : Arrays.asList(null, "", "text/plain", "application/json", "text/csv", "image/png", "application/pdf",
+                    "application/javascript", "text/javascript", "application/octet-stream"))
+                assertFalse(type, mayContainBrowserScript(type));
+            assertTrue(mayContainBrowserScript(MimeType.SVG));
+            assertFalse(mayContainBrowserScript(MimeType.PNG));
         }
     }
 }

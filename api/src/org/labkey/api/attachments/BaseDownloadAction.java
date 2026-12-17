@@ -43,19 +43,14 @@ public abstract class BaseDownloadAction<FORM extends BaseDownloadAction.InlineD
         Pair<AttachmentParent, String> attachment = getAttachment(form);
 
         if (null != attachment)
-            AttachmentService.get().download(response, attachment.first, attachment.second, form.getAlias(), form.isInline());
+            AttachmentService.get().download(response, attachment.first, attachment.second, form.getAlias());
     }
 
     public abstract @Nullable Pair<AttachmentParent, String> getAttachment(FORM form);
 
-    /**
-     * Optional URL parameter binding for forms. Use false to indicate that files should always be sent
-     * as a download instead of opening within the browser.
-     */
+    /** Optional URL parameter binding for forms: the filename to download the attachment as */
     public interface InlineDownloader
     {
-        default boolean isInline() { return true; }
-
         default String getAlias()
         {
             return null;

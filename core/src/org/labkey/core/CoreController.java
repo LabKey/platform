@@ -523,7 +523,7 @@ public class CoreController extends SpringActionController
             {
                 // If the URL has requested that the content be sent inline or not (instead of as an attachment), respect that
                 // Otherwise, default to sending as attachment
-                boolean canInline = MimeMap.DEFAULT.canInlineFor(file.getName());
+                boolean canInline = MimeMap.DEFAULT.allowInlineForFilenameDefault(file.getName());
                 // Default to rendering inline when possible, but let caller force download as an attachment
                 boolean asAttachment = !canInline || (form.getInline() != null && !form.getInline().booleanValue());
                 PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), asAttachment);
@@ -649,7 +649,7 @@ public class CoreController extends SpringActionController
             else
             {
                 CacheableWriter writer = new CacheableWriter();
-                AttachmentService.get().writeDocument(writer, parent, cssAttachment.getName(), false);
+                AttachmentService.get().writeDocument(writer, parent, cssAttachment.getName());
                 content = new Content(new String(writer.getBytes()));
                 content.dependencies = dependsOn;
                 content.compressed = compressCSS(content.content);
