@@ -92,6 +92,7 @@ import org.labkey.api.util.GUID;
 import org.labkey.api.util.HeartBeat;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
+import org.labkey.api.util.HttpUtil;
 import org.labkey.api.util.LinkBuilder;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Rate;
@@ -1099,7 +1100,7 @@ public class AuthenticationManager
 
     public static void addAuditEvent(@NotNull User user, HttpServletRequest request, String msg)
     {
-        String key = user.getUserId() + "/" + ((null==request||null==request.getLocalAddr())?"":request.getLocalAddr());
+        String key = user.getUserId() + "/" + StringUtils.defaultString(getClientAddr(request));
         String prevMessage = AUTH_MESSAGES.get(key);
         if (Strings.CS.equals(prevMessage, msg))
             return;
@@ -1218,28 +1219,13 @@ public class AuthenticationManager
                     // id might not be a valid email address, e.g., "apikey" with no default domain set
                 }
 
-                String ipAddress = request.getHeader("X-FORWARDED-FOR");
-                if (ipAddress == null)
-                    ipAddress = request.getRemoteAddr();
+                String ipAddress = getClientAddr(request);
                 String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + " (" + ipAddress + ")";
+                String displayName = null != user ? user.getEmail() : null != emailAddress ? emailAddress : "Unknown user";
 
-                if (null != user)
-                {
-                    addAuditEvent(user, request, user.getEmail() + message);
-                    _log.warn("{}{}", user.getEmail(), message);
-                }
-                else if (null != emailAddress)
-                {
-                    // Funny audit case -- user doesn't exist, so there's no user to associate with the event. Use guest.
-                    addAuditEvent(User.guest, request, emailAddress + message);
-                    _log.warn("{}{}", emailAddress, message);
-                }
-                else
-                {
-                    // Funny audit case -- user doesn't exist, so there's no user to associate with the event. Use guest.
-                    addAuditEvent(User.guest, request, "Unknown user" + message);
-                    _log.warn("Unknown user{}", message);
-                }
+                // When the user doesn't exist, there's no user to associate with the event, so use guest
+                addAuditEvent(null != user ? user : User.guest, request, displayName + message);
+                LoginFailureLogger.log(ipAddress, firstFailure.getFailureReason(), displayName);
 
                 // For now, redirectURL is only checked in the failure case, see #19778 for some history on redirect handling
                 ActionURL redirectURL = firstFailure.getRedirectURL();
@@ -1361,6 +1347,51 @@ public class AuthenticationManager
         return StringUtils.trimToEmpty(s).toLowerCase();
     }
 
+    // Behind a proxy, getRemoteAddr() is the proxy's address, so every client would share one limiter
+    private static @Nullable String getClientAddr(@Nullable HttpServletRequest request)
+    {
+        return null == request ? null : HttpUtil.getRemoteAddr(request);
+    }
+
+    /**
+     * Checks a credential presented outside of login, such as the current password on a change-password form, under
+     * login's rate limits, lockout, and failure audit.
+     * @param check Returns true if the password is correct
+     * @return Status is Success, BadCredentials, LoginPaused, or LoginDisabled
+     */
+    public static @NotNull PrimaryAuthenticationResult verifyCredential(@NotNull HttpServletRequest request, @NotNull User user, @Nullable String password, @NotNull Predicate<String> check)
+    {
+        if (StringUtils.isBlank(password))
+            return new PrimaryAuthenticationResult(AuthenticationStatus.BadCredentials);
+
+        String id = user.getEmail();
+        PrimaryAuthenticationResult result = null;
+        try
+        {
+            result = _beforeAuthenticate(request, id, password);
+            if (null != result)
+                return result;
+
+            if (check.test(password))
+            {
+                result = new PrimaryAuthenticationResult(AuthenticationStatus.Success);
+            }
+            else
+            {
+                String ipAddress = getClientAddr(request);
+                addAuditEvent(user, request, id + " failed to verify current password (" + ipAddress + ")");
+                LoginFailureLogger.log(ipAddress, FailureReason.badPassword, id);
+                result = new PrimaryAuthenticationResult(AuthenticationStatus.BadCredentials);
+            }
+
+            return result;
+        }
+        finally
+        {
+            _afterAuthenticate(request, id, password, result);
+        }
+    }
+
     private static PrimaryAuthenticationResult _beforeAuthenticate(HttpServletRequest request, String id, String pwd)
     {
         if (null == id || null == pwd)
@@ -1369,7 +1400,7 @@ public class AuthenticationManager
         long delay = 0;
 
         // slow down login attempts when we detect more than 20/minute bad attempts per user, password, or ip address
-        rl = addrLimiter.get(getIntCacheKey(request == null ? null : request.getRemoteAddr()));
+        rl = addrLimiter.get(getIntCacheKey(getClientAddr(request)));
         if (null != rl)
             delay = Math.max(delay, rl.getDelay());
          rl = pwdLimiter.get(getIntCacheKey(pwd));
@@ -1415,12 +1446,17 @@ public class AuthenticationManager
         if (result.getStatus() ==  AuthenticationStatus.BadCredentials || result.getStatus() == AuthenticationStatus.InactiveUser)
         {
             RateLimiter rl;
-            rl = addrLimiter.get(getIntCacheKey(request.getRemoteAddr()),request, addrLoader);
+            rl = addrLimiter.get(getIntCacheKey(getClientAddr(request)),request, addrLoader);
             rl.tryAdd(1);
             rl = pwdLimiter.get(getIntCacheKey(pwd),request, pwdLoader);
             rl.tryAdd(1);
 
             addUserLoginDelay(request, id);
+        }
+        else if (result.getStatus() == AuthenticationStatus.BadApiKey)
+        {
+            // Address only: random keys would fill all 1,000 password buckets, and every key shares the id "apikey"
+            addrLimiter.get(getIntCacheKey(getClientAddr(request)), request, addrLoader).tryAdd(1);
         }
         else if (result.getStatus() ==  AuthenticationStatus.Success)
         {

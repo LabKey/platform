@@ -36,6 +36,7 @@ import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.view.ActionURL;
@@ -258,6 +259,12 @@ public abstract class AbstractContainerScopingTest extends Assert
     protected MockHttpServletResponse post(ActionURL url, User user) throws Exception
     {
         return ViewServlet.POST(url, user, FORM_HEADERS, null);
+    }
+
+    /** Dispatch a POST as {@code user} with {@code parameters} in a form-encoded body, for values refused on a URL. */
+    protected MockHttpServletResponse postForm(ActionURL url, User user, Map<String, String> parameters) throws Exception
+    {
+        return ViewServlet.POST(url, user, FORM_HEADERS, PageFlowUtil.toQueryString(parameters.entrySet()));
     }
 
     /** Dispatch a JSON POST to a {@code @Marshal(Jackson)} API action, with {@code body} supplied as the request body. */
