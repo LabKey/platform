@@ -173,7 +173,7 @@ public class ListManagerTable extends FilteredTable<ListManagerSchema>
             }
         });
 
-        // exclude private picklists
+        // exclude private picklists not owned by current user
         addCondition(
             SQLFragment.unsafe("(Category IS NULL OR Category <> ")
                 .appendValue(ListDefinition.Category.PrivatePicklist)
