@@ -15,28 +15,91 @@
  */
 package org.labkey.api.mcp;
 
-public class PromptForm
+import lombok.Getter;
+import lombok.Setter;
+import org.jetbrains.annotations.Nullable;
+import org.json.JSONObject;
+import org.labkey.api.action.ApiJsonForm;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public class PromptForm implements ApiJsonForm
 {
+    private Object _rawAdditionalContext;
+    private Map<String, Map<String, String>> _additionalContext = Map.of();
+
+    /**
+     * Values are String or Map<String, String>
+     */
+    public Map<String, Map<String, String>> getAdditionalContext()
+    {
+        return _additionalContext;
+    }
+
+    @Setter
+    @Getter
     public String conversationId;
+
+    @Getter
+    @Setter
     public String prompt;
 
-    public String getConversationId()
+    public @Nullable String validateAdditionalContext()
     {
-        return conversationId;
+        if (_rawAdditionalContext == null || _rawAdditionalContext == JSONObject.NULL)
+            return null;
+
+        if (!(_rawAdditionalContext instanceof JSONObject context))
+            return "\"additionalContext\" must be an object";
+
+        Map<String, Map<String, String>> result = new LinkedHashMap<>();
+
+        for (String key : context.keySet())
+        {
+            Object value = context.get(key);
+
+
+            if (value == JSONObject.NULL)
+            {
+                // Null values are fine, the keys are used to lookup prompt resources, and the values are for hints
+                result.put(key, null);
+            }
+            else if (value instanceof JSONObject nested)
+            {
+                Map<String, String> nestedMap = new LinkedHashMap<>();
+
+                for (String nestedKey : nested.keySet())
+                {
+                    if (!(nested.get(nestedKey) instanceof String nv))
+                        return String.format("additionalContext.%s.%s must be a string.", key, nestedKey);
+                    nestedMap.put(nestedKey, nv);
+                }
+
+                result.put(key, nestedMap);
+            }
+            else
+            {
+                return String.format("additionalContext.%s must be null or an object of strings.", key);
+            }
+        }
+
+        _additionalContext = Collections.unmodifiableMap(result);
+
+        return null;
     }
 
-    public void setConversationId(String conversationId)
+    @Override
+    public void bindJson(JSONObject json)
     {
-        this.conversationId = conversationId;
-    }
+        if (json.has("conversationId"))
+            setConversationId(json.getString("conversationId"));
 
-    public void setPrompt(String prompt)
-    {
-        this.prompt = prompt;
-    }
+        if (json.has("prompt"))
+            setPrompt(json.getString("prompt"));
 
-    public String getPrompt()
-    {
-        return this.prompt;
+        if (json.has("additionalContext"))
+            _rawAdditionalContext = json.get("additionalContext");
     }
 }

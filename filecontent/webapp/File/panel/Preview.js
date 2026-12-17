@@ -98,6 +98,7 @@ Ext4.define('File.panel.Preview',
                         var id = 'iframePreview' + (++Ext4.Component.AUTO_ID);
                         var body = response.responseText;
                         body = Ext4.util.Format.stripScripts(body);
+                        // GH Issue 1972: without allow-scripts nothing runs; allow-same-origin keeps the session cookie on relative resources
                         me.previewMarkup = {
                             tag: 'iframe',
                             id: id,
@@ -105,7 +106,7 @@ Ext4.define('File.panel.Preview',
                             width: 600,
                             height: 400,
                             frameborder: 'no',
-                            src: (Ext4.isIE ? Ext4.SSL_SECURE_URL : "javascript:;")
+                            sandbox: 'allow-same-origin'
                         };
                         me.continueShow();
                         var frame = Ext4.getDom(id);
@@ -115,12 +116,9 @@ Ext4.define('File.panel.Preview',
                         }
                         else
                         {
-                            var doc = Ext4.isIE ? frame.contentWindow.document : frame.contentDocument || window.frames[id].document;
-                            doc.open();
                             if (base)
                                 body = '<base href="' + Ext4.util.Format.htmlEncode(base) + '" />' + body;
-                            doc.write(body);
-                            doc.close();
+                            frame.srcdoc = body;
                         }
                     }
                 }
