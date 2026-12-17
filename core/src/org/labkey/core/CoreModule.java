@@ -325,6 +325,7 @@ import org.labkey.core.view.template.bootstrap.PageTemplate;
 import org.labkey.core.view.template.bootstrap.ViewServiceImpl;
 import org.labkey.core.view.template.bootstrap.WarningServiceImpl;
 import org.labkey.core.webdav.DavController;
+import org.labkey.core.webdav.IfHeader;
 import org.labkey.core.webdav.ModuleStaticResolverImpl;
 import org.labkey.core.webdav.WebFilesResolverImpl;
 import org.labkey.core.webdav.WebdavServlet;
@@ -1559,6 +1560,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
     {
         List<Supplier<Class<?>>> ret = new ArrayList<>(super.getIntegrationTestFactories());
         ret.add(new JspTestCase("/org/labkey/core/data/ColumnInfoTests.jsp"));
+        ret.add(new JspTestCase("/org/labkey/core/webdav/WebdavRfcTestCase.jsp"));
         return ret;
     }
 
@@ -1572,6 +1574,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             CopyFileRootPipelineJob.TestCase.class,
             DeploymentMetrics.TestCase.class,
             ExternalScriptEngineDefinitionImpl.TestCase.class,
+            IfHeader.TestCase.class,
             LabKeyProxyServlet.TestCase.class,
             MultiChoice.TestCase.class,
             OutOfRangeDisplayColumn.TestCase.class,
