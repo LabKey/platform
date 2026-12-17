@@ -16,6 +16,7 @@
 package org.labkey.core.notification;
 
 import org.jetbrains.annotations.NotNull;
+import org.junit.Test;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.SQLFragment;
@@ -29,11 +30,16 @@ import org.labkey.api.message.settings.MessageConfigService.UserPreference;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserManager;
+import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.ReadPermission;
+import org.labkey.api.security.roles.ReaderRole;
+import org.labkey.api.util.GUID;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * User: klum
@@ -91,12 +97,11 @@ public class EmailPreferenceConfigManager
         sql.add(c);
 
         // Only return preferences for active users with read permissions in this folder
-        for (EmailPref ep : new SqlSelector(_core.getSchema(), sql).getCollection(EmailPref.class))
-        {
+        new SqlSelector(_core.getSchema(), sql).forEach(EmailPref.class, ep -> {
             User user = ep.getUser();
             if (c.hasPermission(user, ReadPermission.class) && user.isActive() && !user.isFirstLogin())
                 prefs.add(ep);
-        }
+        });
 
         return prefs;
     }
@@ -292,6 +297,67 @@ public class EmailPreferenceConfigManager
         public void setType(String type)
         {
             _type = type;
+        }
+    }
+
+    public static class TestCase extends AbstractContainerScopingTest
+    {
+        private record Row(String srcIdentifier, Integer emailOptionId) {}
+
+        private static List<Row> rowsFor(Collection<EmailPref> prefs, User user)
+        {
+            return prefs.stream()
+                .filter(p -> p.getUserId() == user.getUserId())
+                .map(p -> new Row(p.getSrcIdentifier(), p.getEmailOptionId()))
+                .sorted(Comparator.comparing(Row::srcIdentifier))
+                .toList();
+        }
+
+        private User loggedIn(User user)
+        {
+            UserManager.updateLogin(user);
+            return user;
+        }
+
+        @Test
+        public void testGetUserEmailPrefs() throws Exception
+        {
+            // Restricted, so only the roles granted below confer ReadPermission
+            Container c = createRestrictedContainer("prefs");
+            Container other = getSharedContainer("other");
+            EmailOption option = new TableSelector(_core.getTableInfoEmailOptions(), null, new Sort("EmailOptionId")).getArrayList(EmailOption.class).getFirst();
+            String type = option.getType();
+            int optionId = option.getEmailOptionId();
+            String threadId = GUID.makeGUID();
+
+            User noPref = loggedIn(createUserInRole(c, ReaderRole.class));
+            User folderPref = loggedIn(createUserInRole(c, ReaderRole.class));
+            User threadPref = loggedIn(createUserInRole(c, ReaderRole.class));
+            User inactive = loggedIn(createUserInRole(c, ReaderRole.class));
+            User noRead = loggedIn(createUserInRole(other, ReaderRole.class));
+            User firstLogin = createUserInRole(c, ReaderRole.class);
+
+            saveEmailPreference(getAdmin(), c, folderPref, type, optionId, c.getId());
+            saveEmailPreference(getAdmin(), c, threadPref, type, optionId, threadId);
+            for (User u : List.of(inactive, noRead, firstLogin))
+                saveEmailPreference(getAdmin(), c, u, type, optionId, threadId);
+            UserManager.setUserActive(getAdmin(), inactive, false);
+            UserManager.clearUserList();
+
+            Collection<EmailPref> prefs = getUserEmailPrefs(c, type);
+
+            record Case(String label, User user, List<Row> expected) {}
+            List<Row> threadRows = Stream.of(new Row(c.getId(), null), new Row(threadId, optionId)).sorted(Comparator.comparing(Row::srcIdentifier)).toList();
+            for (Case tc : List.of(
+                new Case("no folder pref", noPref, List.of(new Row(c.getId(), null))),
+                new Case("folder pref", folderPref, List.of(new Row(c.getId(), optionId))),
+                new Case("thread pref", threadPref, threadRows),
+                new Case("inactive user", inactive, List.of()),
+                new Case("no read permission", noRead, List.of()),
+                new Case("first login", firstLogin, List.of())))
+            {
+                assertEquals(tc.label(), tc.expected(), rowsFor(prefs, tc.user()));
+            }
         }
     }
 }

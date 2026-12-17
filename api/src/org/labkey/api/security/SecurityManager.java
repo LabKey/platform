@@ -19,6 +19,7 @@ package org.labkey.api.security;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
+import jakarta.servlet.SessionCookieConfig;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -98,6 +99,7 @@ import org.labkey.api.settings.StartupPropertyEntry;
 import org.labkey.api.usageMetrics.UsageMetricsProvider;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.DateUtil;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
@@ -149,6 +151,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -588,8 +591,12 @@ public class SecurityManager
                         // A URL can be planted in a victim's browser, so a URL parameter key must not set the session cookie
                         if (basicCredentials.shouldSetSessionCookie())
                         {
+                            // Match Tomcat's session cookie so this replaces any session cookie the client holds instead of shadowing it
+                            SessionCookieConfig cookieConfig = request.getServletContext().getSessionCookieConfig();
                             Cookie sessionCookie = new Cookie(JSESSIONID, session.getId());
-                            sessionCookie.setPath("/");
+                            sessionCookie.setPath(StringUtils.firstNonEmpty(cookieConfig.getPath(), request.getContextPath(), "/"));
+                            if (StringUtils.isNotEmpty(cookieConfig.getDomain()))
+                                sessionCookie.setDomain(cookieConfig.getDomain());
                             sessionCookie.setHttpOnly(true);
                             if (AppProps.getInstance().isSSLRequired() || request.isSecure())
                                 sessionCookie.setSecure(true);
@@ -1600,17 +1607,19 @@ public class SecurityManager
         return false;
     }
 
-    // TODO: getAddMemberError() now uses the cache (see #14383), but this is still an n^2 algorithm. Better would be for this
-    // method to validate an entire collection of candidates at once, and switch getAddMemberError() to call getValidPrincipals()
-    // with a singleton.
     public static <K extends UserPrincipal> Collection<K> getValidPrincipals(Group group, Collection<K> candidates)
     {
         Collection<K> valid = new LinkedList<>();
+        if (null == group)
+            return valid;
+
+        // One load of the group's members beats a membership lookup per candidate, since callers may pass every active user
+        PrincipalArray members = GroupMembershipCache.getGroupMembers(group);
 
         // don't suggest groups that will result in errors (i.e. circular relation, already member, etc.)
         for (K candidate : candidates)
         {
-            if (null == getAddMemberError(group, candidate))
+            if (null == getAddMemberError(group, candidate, p -> members.contains(p.getUserId())))
                 valid.add(candidate);
         }
 
@@ -1619,6 +1628,12 @@ public class SecurityManager
 
     // Return an error message if principal can't be added to the group, otherwise return null
     public static String getAddMemberError(Group group, UserPrincipal principal)
+    {
+        // The principal's own memberships are small; the group's member list may be huge
+        return getAddMemberError(group, principal, p -> GroupMembershipCache.getGroupMemberships(p.getUserId()).contains(group.getUserId()));
+    }
+
+    private static String getAddMemberError(Group group, UserPrincipal principal, Predicate<UserPrincipal> isMember)
     {
         if (null == group)
             return NULL_GROUP_ERROR_MESSAGE;
@@ -1629,9 +1644,7 @@ public class SecurityManager
         if (group.isGuests() || group.isUsers())
             return "Can't add a member to the " + group.getName() + " group";
 
-        Set<UserPrincipal> members = getGroupMembers(group, MemberType.ALL_GROUPS_AND_USERS);
-
-        if (members.contains(principal))
+        if (isMember.test(principal))
             return ALREADY_A_MEMBER_ERROR_MESSAGE;
 
         // End of checks for a user
@@ -3271,6 +3284,57 @@ public class SecurityManager
         private void addMemberToGroupVerifyResponse(Group group, UserPrincipal principal, String expectedResponse)
         {
             assertEquals(expectedResponse, getAddMemberError(group, principal));
+        }
+
+        // GH Issue 1990
+        @Test
+        public void testAddMemberErrorDoesNotLoadGroupMembers() throws Exception
+        {
+            User admin = TestContext.get().getUser();
+            List<User> users = new ArrayList<>();
+            try
+            {
+                User member = newTestUser("member", users);
+                User inactiveMember = newTestUser("inactive", users);
+                User nonMember = newTestUser("nonmember", users);
+
+                addMember(groupA, member);
+                addMember(groupA, inactiveMember);
+                addMember(groupA, groupB);
+                UserManager.setUserActive(admin, inactiveMember, false);
+                inactiveMember = UserManager.getUser(inactiveMember.getUserId());
+                assertNotNull(inactiveMember);
+                assertFalse(inactiveMember.isActive());
+
+                GroupMembershipCache.handleGroupChange(groupA, groupA);
+                assertFalse("Precondition: group member list should not be cached", GroupMembershipCache.isGroupMembersCached(groupA));
+
+                record Case(String label, UserPrincipal principal, String expected) {}
+                for (Case c : List.of(
+                    new Case("active user member", member, ALREADY_A_MEMBER_ERROR_MESSAGE),
+                    new Case("inactive user member", inactiveMember, ALREADY_A_MEMBER_ERROR_MESSAGE),
+                    new Case("group member", groupB, ALREADY_A_MEMBER_ERROR_MESSAGE),
+                    new Case("non-member user", nonMember, null)))
+                {
+                    assertEquals(c.label(), c.expected(), getAddMemberError(groupA, c.principal()));
+                }
+
+                assertFalse("getAddMemberError() loaded the group's full member list into GroupMembershipCache", GroupMembershipCache.isGroupMembersCached(groupA));
+
+                assertEquals(List.of(nonMember), new ArrayList<>(getValidPrincipals(groupA, List.of(member, inactiveMember, nonMember))));
+            }
+            finally
+            {
+                for (User user : users)
+                    UserManager.deleteUser(user.getUserId());
+            }
+        }
+
+        private static User newTestUser(String prefix, List<User> cleanup) throws Exception
+        {
+            User user = addUser(new ValidEmail(prefix + "-" + GUID.makeGUID() + "@localhost.xyz"), null).getUser();
+            cleanup.add(user);
+            return user;
         }
 
         @Test

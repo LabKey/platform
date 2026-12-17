@@ -101,6 +101,7 @@ import org.labkey.api.portal.ProjectUrls;
 import org.labkey.api.qc.DataState;
 import org.labkey.api.qc.DataStateManager;
 import org.labkey.api.query.BatchValidationException;
+import org.labkey.api.query.DefaultSchema;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryParam;
 import org.labkey.api.query.QueryService;
@@ -346,11 +347,13 @@ public class AssayController extends SpringActionController
     public static ApiResponse serializeAssayDefinitions(Map<ExpProtocol, AssayProvider> assayProtocols, Container c, User user)
     {
         List<Map<String, Object>> assayList = new ArrayList<>();
+        // Shared so lookup schemas and their cached TableInfos are reused across protocols
+        DefaultSchema defaultSchema = DefaultSchema.get(user, c);
         for (Map.Entry<ExpProtocol, AssayProvider> entry : assayProtocols.entrySet())
         {
             ExpProtocol protocol = entry.getKey();
             AssayProvider provider = entry.getValue();
-            Map<String, Object> assayProperties = serializeAssayDefinition(protocol, provider, c, user);
+            Map<String, Object> assayProperties = serializeAssayDefinition(protocol, provider, defaultSchema);
             assayList.add(assayProperties);
         }
         ApiSimpleResponse response = new ApiSimpleResponse();
@@ -360,7 +363,14 @@ public class AssayController extends SpringActionController
 
     public static Map<String, Object> serializeAssayDefinition(ExpProtocol protocol, AssayProvider provider, Container c, User user)
     {
-        AssayProtocolSchema schema = provider.createProtocolSchema(user, c, protocol, null);
+        return serializeAssayDefinition(protocol, provider, DefaultSchema.get(user, c));
+    }
+
+    private static Map<String, Object> serializeAssayDefinition(ExpProtocol protocol, AssayProvider provider, DefaultSchema defaultSchema)
+    {
+        Container c = defaultSchema.getContainer();
+        User user = defaultSchema.getUser();
+        AssayProtocolSchema schema = provider.createProtocolSchema(defaultSchema, protocol, null);
 
         Map<String, Object> assayProperties = new HashMap<>();
         assayProperties.put("type", provider.getName());
@@ -380,22 +390,31 @@ public class AssayController extends SpringActionController
         assayProperties.put("requireCommentOnQCStateChange", AssayQCService.getProvider().isRequireCommentOnQCStateChange(protocol.getContainer()));
         assayProperties.put("plateEnabled", provider.isPlateMetadataEnabled(protocol));
 
-        // XXX: UGLY: Get the TableInfo associated with the Domain -- loop over all tables and ask for the Domains.
-        Set<String> tableNames = schema.getTableNames();
+        // No API maps a Domain to its TableInfo, so create tables until every domain with properties is matched, standard tables first
+        List<Domain> protocolDomains = provider.getDomains(protocol);
+        Set<String> unmatched = new HashSet<>();
+        for (Domain domain : protocolDomains)
+        {
+            if (!domain.getProperties().isEmpty())
+                unmatched.add(domain.getTypeURI());
+        }
+        Set<String> schemaTableNames = schema.getTableNames();
+        Set<String> tableNames = new LinkedHashSet<>(List.of(AssayProtocolSchema.DATA_TABLE_NAME, AssayProtocolSchema.RUNS_TABLE_NAME, AssayProtocolSchema.BATCHES_TABLE_NAME));
+        tableNames.retainAll(schemaTableNames);
+        tableNames.addAll(schemaTableNames);
         Map<String, TableInfo> tableInfoMap = new HashMap<>();
         for (String tableName : tableNames)
         {
+            if (unmatched.isEmpty())
+                break;
             TableInfo table = schema.getTable(tableName, null, true, true);
-            if (table != null)
-            {
-                Domain domain = table.getDomain();
-                if (domain != null)
-                    tableInfoMap.put(domain.getTypeURI(), table);
-            }
+            Domain domain = null == table ? null : table.getDomain();
+            if (domain != null && unmatched.remove(domain.getTypeURI()))
+                tableInfoMap.put(domain.getTypeURI(), table);
         }
 
         Map<String, List<Map<String, Object>>> domains = new HashMap<>();
-        for (Domain domain : provider.getDomains(protocol))
+        for (Domain domain : protocolDomains)
         {
             TableInfo table = tableInfoMap.get(domain.getTypeURI());
             domains.put(domain.getName(), serializeDomain(domain, table, user));
