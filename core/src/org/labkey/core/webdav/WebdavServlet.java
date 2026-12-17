@@ -33,6 +33,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.labkey.api.miniprofiler.RequestInfo;
 import org.labkey.api.settings.AppProps;
+import org.labkey.api.util.CSRFException;
+import org.labkey.api.util.CSRFUtil;
 import org.labkey.api.util.MemTracker;
 import org.labkey.api.util.Path;
 import org.labkey.api.util.ResponseHelper;
@@ -46,6 +48,7 @@ import org.labkey.api.webdav.WebdavResolverImpl;
 
 import java.io.IOException;
 import java.net.URISyntaxException;
+import java.util.Set;
 
 
 public class WebdavServlet extends HttpServlet
@@ -104,13 +107,26 @@ public class WebdavServlet extends HttpServlet
             {
                 // POST can map to mutating methods, but GET can not
                 m = m.toUpperCase();
-                if ("POST".equals(method) || "PROPFIND".equals(m) || "OPTIONS".equals(m) || "JSON".equals(m) || "LASTERROR".equals(m) || "ZIP".equals(m) || "GET".equals(m) || "MD5SUM".equals(m))
-                    method = m;
-                else
+                boolean readOnly = Set.of("PROPFIND", "OPTIONS", "JSON", "LASTERROR", "ZIP", "GET", "MD5SUM").contains(m);
+                if (!readOnly && !"POST".equals(method))
                 {
                     response.sendError(HttpServletResponse.SC_BAD_REQUEST);
                     return;
                 }
+                // A cross-site form can POST, so a POST that becomes a method changing state needs the CSRF token
+                if (!readOnly && !"POST".equals(m))
+                {
+                    try
+                    {
+                        CSRFUtil.validate(request, response);
+                    }
+                    catch (CSRFException x)
+                    {
+                        response.sendError(HttpServletResponse.SC_FORBIDDEN, x.getMessage());
+                        return;
+                    }
+                }
+                method = m;
             }
         }
 

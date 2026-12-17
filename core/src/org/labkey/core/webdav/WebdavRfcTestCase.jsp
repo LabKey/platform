@@ -608,7 +608,7 @@
     }
 
     // RFC 3986 Section 3.3: sub-delims, ':' and '@' are legal in a path segment, and clients that compare hrefs as strings expect them unencoded.
-    // '+' stays encoded because LabKey decodes Destination with URLDecoder, which would read it as a space.
+    // '+' stays encoded because LabKey decodes Destination with URLDecoder, which would read it as a space, and ';' because Tomcat strips it as a path parameter.
     @Test
     public void testHrefKeepsPathCharactersUnencoded() throws Exception
     {
@@ -618,7 +618,7 @@
         assertEquals("RFC 4918 Section 9.1", 207, resp.getStatus());
         Document doc = XmlBeansUtil.newDocumentBuilder().parse(new InputSource(new StringReader(resp.getContentAsString())));
         String href = doc.getElementsByTagNameNS("DAV:", "href").item(0).getTextContent();
-        assertTrue("RFC 3986 Section 3.3: " + href, href.endsWith("/a@b:c;d=e,f$g&h'i(j)k*l!m%2Bn%20o.txt"));
+        assertTrue("RFC 3986 Section 3.3: " + href, href.endsWith("/a@b:c%3Bd=e,f$g&h'i(j)k*l!m%2Bn%20o.txt"));
     }
 
     // ---- helpers ----

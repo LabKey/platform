@@ -28,6 +28,7 @@ import jakarta.servlet.http.Part;
 import org.apache.commons.beanutils.ConversionException;
 import org.apache.commons.collections4.IteratorUtils;
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.time.FastDateFormat;
@@ -39,6 +40,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONWriter;
+import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.action.ApiUsageException;
@@ -73,12 +76,15 @@ import org.labkey.api.resource.Resource;
 import org.labkey.api.search.SearchService;
 import org.labkey.api.security.Group;
 import org.labkey.api.security.LoginUrls;
+import org.labkey.api.security.MutableSecurityPolicy;
 import org.labkey.api.security.RequiresNoPermission;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.SecurityManager;
+import org.labkey.api.security.SecurityPolicyManager;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserManager;
 import org.labkey.api.security.permissions.AbstractContainerScopingTest;
+import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.AuthorRole;
 import org.labkey.api.security.roles.EditorRole;
@@ -86,6 +92,7 @@ import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.settings.LookAndFeelProperties;
 import org.labkey.api.settings.OptionalFeatureService;
+import org.labkey.api.settings.WriteableAppProps;
 import org.labkey.api.test.TestWhen;
 import org.labkey.api.util.CSRFException;
 import org.labkey.api.util.CSRFUtil;
@@ -157,7 +164,6 @@ import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
-import java.io.DataOutput;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -212,10 +218,10 @@ import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-import static org.apache.commons.lang3.StringUtils.trimToEmpty;
 import static org.labkey.api.action.ApiJsonWriter.CONTENT_TYPE_JSON;
 import static org.labkey.api.files.FileContentService.UPLOADED_FILE;
 
@@ -2057,7 +2063,7 @@ public class DavController extends SpringActionController
         {
             xml.writeElement(null, "lockdiscovery", XMLWriter.OPENING);
             for (LockInfo lock : locksCovering(path))
-                lock.toXML(xml, null);
+                lock.toXML(xml, null, lock.tokensCreatedBy(getUser()));
             xml.writeElement(null, "lockdiscovery", XMLWriter.CLOSING);
         }
 
@@ -2868,8 +2874,7 @@ public class DavController extends SpringActionController
             if (null == resource || path.isEmpty())
                 throw new DavException(WebdavStatus.SC_FORBIDDEN, "Unauthorized: " + path);
 
-            if (StringUtils.trim(path.getName()).length() != path.getName().length())
-                throw new DavException(WebdavStatus.SC_CONFLICT, "Folder name may not have leading or trailing whitespace: '" + path.getName() + "'");
+            checkFolderName(path.getName());
 
             // MKCOL with missing intermediate should fail (RFC2518:8.3.1)
             Resource parent = resource.parent();
@@ -2877,6 +2882,8 @@ public class DavController extends SpringActionController
             createIntermediates = createIntermediates != null ? createIntermediates : false;
             if (!createIntermediates && (null == parent || !parent.isCollection()))
                 throw new DavException(WebdavStatus.SC_CONFLICT, path.getParent() + " is not a collection");
+            if (createIntermediates)
+                checkNewFolderNames(parent);
 
             boolean exists = resource.exists();
 
@@ -3053,6 +3060,33 @@ public class DavController extends SpringActionController
             }
         }
 
+        /** Spools the body first, so a body that doesn't fill the range exactly leaves the file untouched */
+        private void writeRange(RandomAccessFile raf, Range range, FileStream body) throws IOException, DavException
+        {
+            long length = range.end - range.start + 1;
+            File spool = FileUtil.createTempFile("webdavRange", null);
+            try
+            {
+                try (InputStream in = body.openInputStream(); OutputStream out = new FileOutputStream(spool))
+                {
+                    if (IOUtils.copyLarge(in, out, 0, length + 1) != length)
+                        throw new DavException(WebdavStatus.SC_BAD_REQUEST, "The body must fill Content-Range exactly");
+                }
+                raf.seek(range.start);
+                try (InputStream in = new FileInputStream(spool))
+                {
+                    byte[] buf = new byte[64 * 1024];
+                    for (int n; (n = in.read(buf)) > 0; )
+                        raf.write(buf, 0, n);
+                }
+                raf.getFD().sync();
+            }
+            finally
+            {
+                FileUtil.deleteTempFile(spool);
+            }
+        }
+
         FileStream getFileStream(String name) throws DavException, IOException
         {
             if (null == _fis)
@@ -3104,6 +3138,8 @@ public class DavController extends SpringActionController
         WebdavStatus doMethod() throws DavException, IOException, RedirectException
         {
             checkReadOnly();
+            if (PremiumService.get().isFileUploadDisabled())
+                throw new DavException(WebdavStatus.SC_METHOD_NOT_ALLOWED, "File upload is disabled");
             checkLocked();
 
             WebdavResource resource = getResource();
@@ -3125,10 +3161,12 @@ public class DavController extends SpringActionController
                 throw new DavException(WebdavStatus.SC_METHOD_NOT_ALLOWED, "Cannot overwrite folder");
 
             // RFC 4918 Section 9.7.1: no implicit parent collections unless a LabKey client asks for them
-            if (!exists && !Boolean.TRUE.equals(getBooleanParameter("createIntermediates")))
+            if (!exists)
             {
                 Resource parent = resource.parent();
-                if (null == parent || !parent.isCollection())
+                if (Boolean.TRUE.equals(getBooleanParameter("createIntermediates")))
+                    checkNewFolderNames(parent);
+                else if (null == parent || !parent.isCollection())
                     throw new DavException(WebdavStatus.SC_CONFLICT, resource.getPath().getParent() + " is not a collection");
             }
 
@@ -3165,20 +3203,13 @@ public class DavController extends SpringActionController
                         throw new DavException(WebdavStatus.SC_FORBIDDEN, "Partial writing of html files is not allowed");
                     if (null != AntiVirusService.get())
                         throw new DavException(WebdavStatus.SC_FORBIDDEN, "Partial writing not supported with virus scanner enabled");
-                    // CONSIDER: use temp file
-                    _ByteArrayOutputStream bos = new _ByteArrayOutputStream((int) (range.end - range.start + 1));
-                    FileUtil.copyData(getFileStream(resource.getName()).openInputStream(), bos);
-                    if (bos.size() != range.end - range.start + 1)
-                        throw new DavException(WebdavStatus.SC_BAD_REQUEST);
                     if (null == file)
                         return WebdavStatus.SC_NOT_IMPLEMENTED;
                     raf = new RandomAccessFile(file,"rw");
                     assert track(raf);
-                    if (range.start > raf.length() || (range.end - range.start + 1) > Integer.MAX_VALUE)
+                    if (range.start > raf.length())
                         throw new DavException(WebdavStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE);
-                    raf.seek(range.start);
-                    bos.writeTo(raf);
-                    raf.getFD().sync();
+                    writeRange(raf, range, getFileStream(resource.getName()));
                     resource.notify(getViewContext(), "modified range " + range);
                 }
                 else
@@ -3186,7 +3217,7 @@ public class DavController extends SpringActionController
 
                     if (resource.getContentType().startsWith("text/html") && !isBrowserDev)
                     {
-                        _ByteArrayOutputStream bos = new _ByteArrayOutputStream(4 * 1025);
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream(4 * 1025);
                         FileUtil.copyData(getFileStream(resource.getName()).openInputStream(), bos);
                         byte[] buf = bos.toByteArray();
                         String html = new String(buf, StringUtilsLabKey.DEFAULT_CHARSET);
@@ -3789,6 +3820,8 @@ public class DavController extends SpringActionController
             if (null == dest || dest.getPath().equals(src.getPath()))
                 throw new DavException(WebdavStatus.SC_FORBIDDEN);
             checkAllowedFileName(dest.getName(), !src.isCollection());
+            if (src.isCollection())
+                checkFolderName(dest.getName());
 
             // RFC 4918 Section 7.5, 9.9.4: every lock the MOVE touches needs its token, not just the source's
             checkLockedBelow(src.getPath());
@@ -4017,50 +4050,8 @@ public class DavController extends SpringActionController
                 }
             }
 
-            // Parsing timeout header
-
-            int lockDuration = DEFAULT_TIMEOUT;
-            String lockDurationStr = getRequest().getHeader("Timeout");
-            if (lockDurationStr != null)
-            {
-                int commaPos = lockDurationStr.indexOf(",");
-                // If multiple timeouts, just use the first
-                if (commaPos != -1)
-                {
-                    lockDurationStr = lockDurationStr.substring(0, commaPos);
-                }
-                if (lockDurationStr.startsWith("Second-"))
-                {
-                    lockDuration = Integer.parseInt(lockDurationStr.substring(7));
-                }
-                else
-                {
-                    if (lockDurationStr.equalsIgnoreCase("infinity"))
-                    {
-                        lockDuration = MAX_TIMEOUT;
-                    }
-                    else
-                    {
-                        try
-                        {
-                            lockDuration = Integer.parseInt(lockDurationStr);
-                        }
-                        catch (NumberFormatException e)
-                        {
-                            lockDuration = MAX_TIMEOUT;
-                        }
-                    }
-                }
-                if (lockDuration == 0)
-                {
-                    lockDuration = DEFAULT_TIMEOUT;
-                }
-                if (lockDuration > MAX_TIMEOUT)
-                {
-                    lockDuration = MAX_TIMEOUT;
-                }
-            }
-            lock.expiresAt = System.currentTimeMillis() + (lockDuration * 1000);
+            int lockDuration = parseLockTimeout(getRequest().getHeader("Timeout"));
+            lock.expiresAt = System.currentTimeMillis() + lockDuration * 1000L;
 
             int lockRequestType = LOCK_CREATION;
             boolean created = false;
@@ -4336,7 +4327,7 @@ public class DavController extends SpringActionController
                                     }
                                 }
 
-                                currentLock.tokens.add(lockToken);
+                                currentLock.tokens.put(lockToken, getUser().getUserId());
                                 lock = currentLock;
                                 addLock = false;
                             }
@@ -4344,7 +4335,7 @@ public class DavController extends SpringActionController
 
                         if (addLock)
                         {
-                            lock.tokens.add(lockToken);
+                            lock.tokens.put(lockToken, getUser().getUserId());
                             collectionLocks.add(lock);
                         }
                     } // synchronized
@@ -4369,7 +4360,7 @@ public class DavController extends SpringActionController
                             }
                             else
                             {
-                                presentLock.tokens.add(lockToken);
+                                presentLock.tokens.put(lockToken, getUser().getUserId());
                                 lock = presentLock;
                             }
                         }
@@ -4382,7 +4373,7 @@ public class DavController extends SpringActionController
                                 createEmptyResource(resource);
                                 created = true;
                             }
-                            lock.tokens.add(lockToken);
+                            lock.tokens.put(lockToken, getUser().getUserId());
                             resourceLocks.put(lock.path, lock);
                         }
                     } // synchronized
@@ -4401,34 +4392,21 @@ public class DavController extends SpringActionController
                     // Checking resource locks
                     LockInfo toRenew = resourceLocks.get(path);
 
-                    if (toRenew != null)
+                    if (toRenew != null && toRenew.isSubmittedBy(submitted, getUser()))
                     {
-                        // At least one of the tokens of the locks must have been given
-                        for (String token : toRenew.tokens.toArray(new String[0]))
-                        {
-                            if (submitted.contains(LOCK_TOKEN_SCHEME + token))
-                            {
-                                toRenew.expiresAt = lock.expiresAt;
-                                lock = toRenew;
-                                renewed = true;
-                            }
-                        }
+                        toRenew.expiresAt = lock.expiresAt;
+                        lock = toRenew;
+                        renewed = true;
                     }
 
                     // RFC 4918 Section 9.10.2: a collection lock may be refreshed through any resource in its scope
                     for (LockInfo toRenewColl : collectionLocks.toArray(new LockInfo[0]))
                     {
-                        if (path.startsWith(toRenewColl.path))
+                        if (path.startsWith(toRenewColl.path) && toRenewColl.isSubmittedBy(submitted, getUser()))
                         {
-                            for (String token : toRenewColl.tokens.toArray(new String[0]))
-                            {
-                                if (submitted.contains(LOCK_TOKEN_SCHEME + token))
-                                {
-                                    toRenewColl.expiresAt = lock.expiresAt;
-                                    lock = toRenewColl;
-                                    renewed = true;
-                                }
-                            }
+                            toRenewColl.expiresAt = lock.expiresAt;
+                            lock = toRenewColl;
+                            renewed = true;
                         }
                     }
                 }
@@ -4447,7 +4425,7 @@ public class DavController extends SpringActionController
 
             generatedXML.writeElement("D", "lockdiscovery", XMLWriter.OPENING);
 
-            lock.toXML(generatedXML, "D");
+            lock.toXML(generatedXML, "D", lock.tokensCreatedBy(getUser()));
 
             generatedXML.writeElement("D", "lockdiscovery", XMLWriter.CLOSING);
 
@@ -4478,25 +4456,29 @@ public class DavController extends SpringActionController
         }
 
         @Override
-        WebdavStatus doMethod() throws DavException
+        WebdavStatus doMethod() throws DavException, IOException
         {
             if (isStaticContent(getResourcePath()))
             {
                 return getResponse().sendError(WebdavStatus.SC_FORBIDDEN);
             }
 
-            // litmus test hack..., consider actually parsing and checking validity
-            if (LockResult.LOCKED == isLocked())
-            {
-                return getResponse().sendError(WebdavStatus.SC_LOCKED);
-            }
-
             Path path = getResourcePath();
-//            _log.info("UNLOCK " + path.toString());     // TODO: TEMP logging
-
-            String lockTokenHeader = Objects.toString(getLockTokenHeader(), "");
+            String lockTokenHeader = getLockTokenHeader();
+            if (null == lockTokenHeader)
+                throw new DavException(WebdavStatus.SC_BAD_REQUEST, "UNLOCK requires a Lock-Token header");
 
             _log.debug("lock token: {}", lockTokenHeader);
+
+            // RFC 4918 Section 9.11.1: the token must name a lock covering the Request-URI, and only its creator or an admin may remove it
+            Integer creator = locksCovering(path).stream()
+                    .map(lock -> lock.tokens.get(Strings.CS.removeStart(lockTokenHeader, LOCK_TOKEN_SCHEME)))
+                    .filter(Objects::nonNull)
+                    .findFirst().orElse(null);
+            if (null == creator)
+                return sendPreconditionError(WebdavStatus.SC_CONFLICT, "lock-token-matches-request-uri");
+            if (creator != getUser().getUserId() && !canRemoveAnyLock())
+                throw new DavException(WebdavStatus.SC_FORBIDDEN, "Only the lock's creator or an administrator may remove it");
 
             // Checking resource locks
 
@@ -4505,7 +4487,7 @@ public class DavController extends SpringActionController
                 LockInfo lock = resourceLocks.get(path);
                 if (lock != null)
                 {
-                    lock.tokens.removeIf(token -> lockTokenHeader.equals(LOCK_TOKEN_SCHEME + token));
+                    lock.tokens.keySet().removeIf(token -> lockTokenHeader.equals(LOCK_TOKEN_SCHEME + token));
 
                     if (lock.tokens.isEmpty())
                     {
@@ -4523,7 +4505,7 @@ public class DavController extends SpringActionController
                 {
                     if (path.startsWith(lockColl.path))
                     {
-                        lockColl.tokens.removeIf(token -> lockTokenHeader.equals(LOCK_TOKEN_SCHEME + token));
+                        lockColl.tokens.keySet().removeIf(token -> lockTokenHeader.equals(LOCK_TOKEN_SCHEME + token));
 
                         if (lockColl.tokens.isEmpty())
                         {
@@ -4537,6 +4519,13 @@ public class DavController extends SpringActionController
             }// syncronized
 
             return getResponse().setStatus(WebdavStatus.SC_NO_CONTENT);
+        }
+
+        private boolean canRemoveAnyLock()
+        {
+            WebdavResource resource = resolvePath();
+            Container c = null == resource || null == resource.getContainerId() ? null : ContainerManager.getForId(resource.getContainerId());
+            return null != c ? c.hasPermission(getUser(), AdminPermission.class) : getUser().hasSiteAdminPermission();
         }
     }
 
@@ -4591,7 +4580,7 @@ public class DavController extends SpringActionController
         String eTag = null != r && r.exists() && r.canRead(getUser(), false) ? r.getETag(true) : null;
         Set<String> tokens = new HashSet<>();
         for (LockInfo lock : locksCovering(path))
-            for (String token : lock.tokens.toArray(new String[0]))
+            for (String token : lock.tokens.keySet())
                 tokens.add(LOCK_TOKEN_SCHEME + token);
         return new IfHeader.ResourceState(eTag, tokens);
     }
@@ -4652,16 +4641,6 @@ public class DavController extends SpringActionController
         return tokens;
     }
 
-    /** LOCKED when a lock covers the request's resource and the request didn't submit its token */
-    private LockResult isLocked() throws DavException
-    {
-        String lockToken = getLockTokenHeader();
-        LockResult result = isLocked(getResourcePath());
-        if (null != lockToken && result == LockResult.NOT_LOCKED)
-            throw new DavException(WebdavStatus.SC_BAD_REQUEST);
-        return result;
-    }
-
     /** LOCKED when any lock covering {@code path} lacks a submitted token (RFC 4918 Section 7.5) */
     private LockResult isLocked(Path path)
     {
@@ -4671,10 +4650,7 @@ public class DavController extends SpringActionController
         Set<String> submitted = getSubmittedTokens();
         for (LockInfo lock : locks)
         {
-            boolean submittedToken = false;
-            for (String token : lock.tokens.toArray(new String[0]))
-                submittedToken |= submitted.contains(LOCK_TOKEN_SCHEME + token);
-            if (!submittedToken)
+            if (!lock.isSubmittedBy(submitted, getUser()))
             {
                 _log.debug("LOCKED {} by {}", path, lock.path);
                 return LockResult.LOCKED;
@@ -5387,7 +5363,7 @@ public class DavController extends SpringActionController
         if (_urlResourcePathStr == null)
         {
             ActionURL url = getViewContext().getActionURL();
-            String path = trimToEmpty(url.getParameter("path"));
+            String path = url.getParameter("path");
             if (path == null || path.isEmpty())
                 path = "/";
             _urlResourcePathStr = path;
@@ -5725,13 +5701,13 @@ public class DavController extends SpringActionController
             return null;
         // bytes is the only range unit supported (and I don't see the point
         // of adding new ones).
-        if (!rangeHeader.startsWith("bytes"))
+        if (!rangeHeader.startsWith("bytes="))
         {
             getResponse().setContentRange(fileLength);
             throw new DavException(WebdavStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE);
         }
 
-        rangeHeader = rangeHeader.substring(6);
+        rangeHeader = rangeHeader.substring("bytes=".length());
 
         // Vector which will contain all the ranges which are successfully
         // parsed.
@@ -5956,6 +5932,8 @@ public class DavController extends SpringActionController
         }
 
         checkAllowedFileName(destination.getName(), !destination.isCollection());
+        if (resource.isCollection())
+            checkFolderName(destination.getName());
         WebdavStatus successStatus = destination.exists() ? WebdavStatus.SC_NO_CONTENT : WebdavStatus.SC_CREATED;
 
         if (null != resource.getFile() && null != destination.getFile())
@@ -6011,6 +5989,13 @@ public class DavController extends SpringActionController
     private WebdavStatus copyResource(int depth, WebdavResource src, Map<Path,WebdavStatus> errorList, Path destPath) throws DavException
     {
         _log.debug("Copy: {} To: {}", src.getPath(), destPath);
+
+        // Checked per member, since a container's children include folders the user can't read
+        if (!src.canRead(getUser(), true))
+        {
+            errorList.put(src.getPath(), WebdavStatus.SC_FORBIDDEN);
+            return WebdavStatus.SC_FORBIDDEN;
+        }
 
         WebdavResource dest = resolvePath(destPath);
 
@@ -6089,7 +6074,8 @@ public class DavController extends SpringActionController
         String scope = "exclusive";
         int depth = 0;
         String owner = "";
-        final List<String> tokens = Collections.synchronizedList(new ArrayList<>());
+        /** Each token mapped to the id of the user who created it (RFC 4918 Section 6.4) */
+        final Map<String, Integer> tokens = new ConcurrentHashMap<>();
         long expiresAt = 0;
         final Date creationDate = new Date();
 
@@ -6113,7 +6099,7 @@ public class DavController extends SpringActionController
             result.append(owner);
             result.append("\nExpiration:");
             result.append(new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).format(expiresAt));
-            for (String token : tokens.toArray(new String[0]))
+            for (String token : tokens.keySet())
             {
                 result.append("\nToken:");
                 result.append(token);
@@ -6140,12 +6126,23 @@ public class DavController extends SpringActionController
             return (scope.equals("exclusive"));
         }
 
+        List<String> tokensCreatedBy(User user)
+        {
+            return tokens.entrySet().stream().filter(e -> e.getValue() == user.getUserId()).map(Map.Entry::getKey).toList();
+        }
+
+        /** RFC 4918 Section 6.4: a token submits the lock only for the user who created it */
+        boolean isSubmittedBy(Set<String> submitted, User user)
+        {
+            return tokensCreatedBy(user).stream().anyMatch(token -> submitted.contains(LOCK_TOKEN_SCHEME + token));
+        }
+
 
         /**
-         * Get an XML representation of this lock token. This method will
-         * append an XML fragment to the given XML writer.
+         * Appends this lock's activelock element.
+         * @param visibleTokens the tokens to list: only their creator should see them, since anyone who can see the resource sees its locks
          */
-        public void toXML(XMLWriter generatedXML, @Nullable String prefix)
+        public void toXML(XMLWriter generatedXML, @Nullable String prefix, List<String> visibleTokens)
         {
             generatedXML.writeElement(prefix, "activelock", XMLWriter.OPENING);
 
@@ -6174,14 +6171,17 @@ public class DavController extends SpringActionController
             generatedXML.writeText("Second-" + timeout);
             generatedXML.writeElement(prefix, "timeout", XMLWriter.CLOSING);
 
-            generatedXML.writeElement(prefix, "locktoken", XMLWriter.OPENING);
-            for (String token : tokens.toArray(new String[0]))
+            if (!visibleTokens.isEmpty())
             {
-                generatedXML.writeElement(prefix, "href", XMLWriter.OPENING);
-                generatedXML.writeText(LOCK_TOKEN_SCHEME + token);
-                generatedXML.writeElement(prefix, "href", XMLWriter.CLOSING);
+                generatedXML.writeElement(prefix, "locktoken", XMLWriter.OPENING);
+                for (String token : visibleTokens)
+                {
+                    generatedXML.writeElement(prefix, "href", XMLWriter.OPENING);
+                    generatedXML.writeText(LOCK_TOKEN_SCHEME + token);
+                    generatedXML.writeElement(prefix, "href", XMLWriter.CLOSING);
+                }
+                generatedXML.writeElement(prefix, "locktoken", XMLWriter.CLOSING);
             }
-            generatedXML.writeElement(prefix, "locktoken", XMLWriter.CLOSING);
 
             generatedXML.writeElement(prefix, "activelock", XMLWriter.CLOSING);
         }
@@ -6395,7 +6395,8 @@ public class DavController extends SpringActionController
      */
     private void checkPreconditions(@Nullable WebdavResource resource) throws DavException
     {
-        boolean exists = null != resource && resource.exists();
+        // An unreadable resource answers as a missing one, so a 412 can't reveal its modified time or size
+        boolean exists = null != resource && resource.exists() && resource.canRead(getUser(), false);
         String eTag = exists ? resource.getETag(true) : null;
 
         String ifMatch = getRequest().getHeader("If-Match");
@@ -6449,6 +6450,24 @@ public class DavController extends SpringActionController
         return status;
     }
 
+    /** RFC 4918 Section 10.7: the first Timeout value that parses, capped at MAX_TIMEOUT; DEFAULT_TIMEOUT when none does */
+    static int parseLockTimeout(@Nullable String header)
+    {
+        for (String value : StringUtils.split(StringUtils.defaultString(header), ','))
+        {
+            value = value.trim();
+            if (Strings.CI.equalsAny(value, "Infinite", "infinity"))
+                return MAX_TIMEOUT;
+            String seconds = Strings.CI.startsWith(value, "Second-") ? value.substring("Second-".length()) : "";
+            if (seconds.matches("[0-9]+"))
+            {
+                long n = seconds.length() > 9 ? MAX_TIMEOUT : Long.parseLong(seconds);
+                return 0 == n ? DEFAULT_TIMEOUT : (int) Math.min(n, MAX_TIMEOUT);
+            }
+        }
+        return DEFAULT_TIMEOUT;
+    }
+
     private void createEmptyResource(WebdavResource resource) throws DavException, IOException
     {
         Resource parent = resource.parent();
@@ -6474,11 +6493,14 @@ public class DavController extends SpringActionController
         List<LockInfo> locks = new ArrayList<>();
         synchronized (lockingLock)
         {
+            // Drop expired locks rather than skip them: LOCK reads the maps directly, and would refuse a lock an expired one still occupies
+            resourceLocks.values().removeIf(LockInfo::hasExpired);
+            collectionLocks.removeIf(LockInfo::hasExpired);
             LockInfo lock = resourceLocks.get(path);
-            if (null != lock && !lock.hasExpired())
+            if (null != lock)
                 locks.add(lock);
             for (LockInfo coll : collectionLocks.toArray(new LockInfo[0]))
-                if (path.startsWith(coll.path) && !coll.hasExpired())
+                if (path.startsWith(coll.path))
                     locks.add(coll);
         }
         return locks;
@@ -6511,11 +6533,11 @@ public class DavController extends SpringActionController
     }
 
 
-    /** Path chars RFC 3986 Section 3.3 allows unencoded, less '+', which {@link PageFlowUtil#decode} reads as a space */
+    /** Path chars RFC 3986 Section 3.3 allows unencoded, less '+', which {@link PageFlowUtil#decode} reads as a space, and ';', which starts a path parameter Tomcat strips */
     private static final BitSet PATH_SEGMENT_SAFE = new BitSet(128);
     static
     {
-        for (char c : "-._~!$&'()*,;=:@".toCharArray())
+        for (char c : "-._~!$&'()*,=:@".toCharArray())
             PATH_SEGMENT_SAFE.set(c);
         PATH_SEGMENT_SAFE.set('a', 'z' + 1);
         PATH_SEGMENT_SAFE.set('A', 'Z' + 1);
@@ -6523,7 +6545,7 @@ public class DavController extends SpringActionController
     }
 
     /**
-     * Percent-encodes one URL path segment, leaving the characters RFC 3986 allows there (e.g. '@', ':', ';') as-is.
+     * Percent-encodes one URL path segment, leaving the characters RFC 3986 allows there (e.g. '@', ':') as-is.
      * Unlike {@link PageFlowUtil#encodeURIComponent(String)} it doesn't encode "'", so don't use it for URLs placed in HTML or JavaScript.
      */
     static @NotNull String encodePathSegment(String s)
@@ -6598,18 +6620,6 @@ public class DavController extends SpringActionController
         }
     }
 
-    static class _ByteArrayOutputStream extends ByteArrayOutputStream
-    {
-        _ByteArrayOutputStream(int len)
-        {
-            super(len);
-        }
-
-        public synchronized void writeTo(DataOutput out) throws IOException
-        {
-            out.write(buf);
-        }
-    }
 
     private static final Set<String> _tempFiles = new ConcurrentSkipListSet<>();
     private static final Set<Path> _tempResources = new ConcurrentHashSet<>();
@@ -6804,6 +6814,20 @@ public class DavController extends SpringActionController
         throw new DavException(WebdavStatus.SC_BAD_REQUEST, msg);
     }
 
+    // Issue 35021
+    static void checkFolderName(String name) throws DavException
+    {
+        if (StringUtils.trim(name).length() != name.length())
+            throw new DavException(WebdavStatus.SC_CONFLICT, "Folder name may not have leading or trailing whitespace: '" + name + "'");
+    }
+
+    /** Checks each collection a request would create, from this one up to the first that exists */
+    static void checkNewFolderNames(@Nullable Resource collection) throws DavException
+    {
+        for (Resource r = collection; null != r && !r.exists(); r = r.parent())
+            checkFolderName(r.getName());
+    }
+
     @TestWhen(TestWhen.When.BVT)
     public static class TestCase extends AbstractContainerScopingTest
     {
@@ -6813,7 +6837,8 @@ public class DavController extends SpringActionController
             record Case(String plain, String encoded) {}
             for (Case c : List.of(
                     new Case("@files", "@files"),
-                    new Case("a:b;c=d,e$f&g'h(i)j*k!l~m_n-o.p", "a:b;c=d,e$f&g'h(i)j*k!l~m_n-o.p"),
+                    new Case("a:b=d,e$f&g'h(i)j*k!l~m_n-o.p", "a:b=d,e$f&g'h(i)j*k!l~m_n-o.p"),
+                    new Case("a;b", "a%3Bb"),
                     new Case("a+b c", "a%2Bb%20c"),
                     new Case("a/b?c#d%e", "a%2Fb%3Fc%23d%25e"),
                     new Case("<\"snow☃man\">", "%3C%22snow%E2%98%83man%22%3E")))
@@ -6842,6 +6867,301 @@ public class DavController extends SpringActionController
             assertFalse(XMLWriter.isValidXmlElementName(".name"));
             assertTrue(XMLWriter.isValidXmlElementName("_xml"));
             assertFalse(XMLWriter.isValidXmlElementName("xml_"));
+        }
+
+        private File _scratchDir;
+
+        @After
+        public void deleteScratchDir()
+        {
+            if (null != _scratchDir)
+                FileUtil.deleteDir(_scratchDir);
+        }
+
+        // Issue 35021: no way of creating a folder over WebDAV may give it leading or trailing whitespace
+        @Test
+        public void testFolderNameWhitespace() throws Exception
+        {
+            Container folder = getSharedContainer("FolderNames");
+            User editor = createUserInRole(folder, EditorRole.class);
+            _scratchDir = FileUtil.appendName(MoveActionContainerScopingTestCase.ensureFilesDir(folder), GUID.makeHash());
+            File source = FileUtil.appendName(_scratchDir, "source");
+            Path base = MoveActionContainerScopingTestCase.filesPath(folder).append(_scratchDir.getName());
+            Path sourcePath = base.append(source.getName());
+            Map<String, String> intermediates = Map.of("createIntermediates", "true");
+
+            interface Request { MockHttpServletResponse send(String name) throws Exception; }
+            record Op(String method, Request request) {}
+            List<Op> ops = List.of(
+                    new Op("MKCOL", name -> MoveActionContainerScopingTestCase.doRequest("MKCOL", folder, base.append(name), editor, Map.of(), null)),
+                    new Op("MKCOL collection", name -> MoveActionContainerScopingTestCase.doRequest("MKCOL", folder, base.append(name, true), editor, Map.of(), null)),
+                    new Op("MKCOL intermediate", name -> MoveActionContainerScopingTestCase.doRequest("MKCOL", folder, base.append(name, "child"), editor, Map.of(), null, intermediates)),
+                    new Op("PUT intermediate", name -> MoveActionContainerScopingTestCase.doRequest("PUT", folder, base.append(name, "a.txt"), editor, Map.of(), "x", intermediates)),
+                    new Op("COPY", name -> MoveActionContainerScopingTestCase.doRequest("COPY", folder, sourcePath, editor, Map.of("Destination", base.append(name).encode(null, null, DavController::encodePathSegment)), null)),
+                    new Op("MOVE", name -> MoveActionContainerScopingTestCase.doRequest("MOVE", folder, sourcePath, editor, Map.of("Destination", base.append(name).encode(null, null, DavController::encodePathSegment)), null)));
+
+            // The plain-name row runs last: it proves each request is well formed, and its MOVE takes the source away
+            record Case(String prefix, String suffix, WebdavStatus expected) {}
+            for (Case c : List.of(
+                    new Case("\n", "", WebdavStatus.SC_CONFLICT),
+                    new Case("\r", "", WebdavStatus.SC_CONFLICT),
+                    new Case("\t", "", WebdavStatus.SC_CONFLICT),
+                    new Case("", "\n", WebdavStatus.SC_CONFLICT),
+                    new Case("", "\r", WebdavStatus.SC_CONFLICT),
+                    new Case("", "\t", WebdavStatus.SC_CONFLICT),
+                    new Case("", "", WebdavStatus.SC_CREATED)))
+            {
+                for (int i = 0; i < ops.size(); i++)
+                {
+                    String name = c.prefix() + "folder" + i + c.suffix();
+                    String label = ops.get(i).method() + " " + JSONObject.quote(name);
+                    FileUtil.mkdirs(source);
+                    assertEquals(label, c.expected().code, ops.get(i).request().send(name).getStatus());
+                    if (c.expected() == WebdavStatus.SC_CONFLICT)
+                    {
+                        assertFalse(label + " created it", FileUtil.appendName(_scratchDir, name).exists());
+                        assertFalse(label + " created it trimmed", FileUtil.appendName(_scratchDir, name.strip()).exists());
+                        assertTrue(label + " lost the source", source.isDirectory());
+                    }
+                }
+            }
+        }
+
+        // RFC 4918 Section 6.4: only a lock's creator may use its token, and only the creator or an admin may remove the lock
+        @Test
+        public void testLockBelongsToItsCreator() throws Exception
+        {
+            Container folder = getSharedContainer("Lock");
+            User owner = createUserInRole(folder, EditorRole.class);
+            User other = createUserInRole(folder, EditorRole.class);
+            File file = MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(folder), "owned.txt");
+            Path path = MoveActionContainerScopingTestCase.filesPath(folder).append(file.getName());
+
+            MockHttpServletResponse lock = doLock(folder, path, owner);
+            assertEquals(HttpServletResponse.SC_OK, lock.getStatus());
+            String token = lock.getHeader("Lock-Token");
+            assertNotNull(token);
+            try
+            {
+                String uri = IfHeader.parseCodedUrl(token);
+                assertTrue("The creator's PROPFIND shows the token", propfind(folder, path, owner).contains(uri));
+                assertFalse("Another user's PROPFIND shows the token", propfind(folder, path, other).contains(uri));
+
+                Map<String, Object> submit = Map.of("If", "(" + token + ")");
+                assertEquals("PUT with another user's token", WebdavStatus.SC_LOCKED.code, MoveActionContainerScopingTestCase.doRequest("PUT", folder, path, other, submit, "stolen").getStatus());
+                assertEquals("UNLOCK with another user's token", HttpServletResponse.SC_FORBIDDEN, MoveActionContainerScopingTestCase.doRequest("UNLOCK", folder, path, other, Map.of("Lock-Token", token), null).getStatus());
+                assertEquals("secret", Files.readString(file.toPath()));
+
+                int put = MoveActionContainerScopingTestCase.doRequest("PUT", folder, path, owner, submit, "mine").getStatus();
+                assertTrue("PUT with the creator's own token got " + put, put < 300);
+                unlock(folder, path, getAdmin(), token);
+            }
+            finally
+            {
+                MoveActionContainerScopingTestCase.doRequest("UNLOCK", folder, path, owner, Map.of("Lock-Token", token), null);
+            }
+        }
+
+        private static String propfind(Container folder, Path path, User user) throws Exception
+        {
+            return MoveActionContainerScopingTestCase.doRequest("PROPFIND", folder, path, user, Map.of("Depth", "0"), null).getContentAsString();
+        }
+
+        // RFC 4918 Section 6.6: an expired lock is gone, so it can't block a new one
+        @Test
+        public void testExpiredLockIsGone() throws Exception
+        {
+            Container folder = getSharedContainer("Lock");
+            User first = createUserInRole(folder, EditorRole.class);
+            User second = createUserInRole(folder, EditorRole.class);
+            File file = MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(folder), "expiring.txt");
+            Path path = MoveActionContainerScopingTestCase.filesPath(folder).append(file.getName());
+
+            assertEquals(HttpServletResponse.SC_OK, doLock(folder, path, first).getStatus());
+            synchronized (lockingLock)
+            {
+                LockInfo stale = resourceLocks.get(path);
+                assertNotNull("The first lock", stale);
+                stale.expiresAt = 0;
+            }
+
+            MockHttpServletResponse lock = doLock(folder, path, second);
+            String token = lock.getHeader("Lock-Token");
+            try
+            {
+                assertEquals("LOCK over an expired lock", HttpServletResponse.SC_OK, lock.getStatus());
+            }
+            finally
+            {
+                if (null != token)
+                    unlock(folder, path, second, token);
+            }
+        }
+
+        @Test
+        public void testLockTimeoutParsing()
+        {
+            record Case(@Nullable String header, int seconds) {}
+            for (Case c : List.of(
+                    new Case(null, DEFAULT_TIMEOUT),
+                    new Case("Second-30", 30),
+                    new Case("second-30", 30),
+                    new Case("Second-0", DEFAULT_TIMEOUT),
+                    new Case("Second-abc", DEFAULT_TIMEOUT),
+                    new Case("Second--1", DEFAULT_TIMEOUT),
+                    new Case("Second--2147484", DEFAULT_TIMEOUT),
+                    new Case("Second-4100000000", MAX_TIMEOUT),
+                    new Case("Infinite", MAX_TIMEOUT),
+                    new Case("Infinite, Second-4100000000", MAX_TIMEOUT),
+                    new Case("Extend-5, Second-30", 30),
+                    new Case("bogus", DEFAULT_TIMEOUT)))
+            {
+                assertEquals(c.header(), c.seconds(), parseLockTimeout(c.header()));
+            }
+        }
+
+        // Conditional headers must not reveal the modified time or size of a file the user can't read
+        @Test
+        public void testPreconditionsNeedRead() throws Exception
+        {
+            Container folder = createRestrictedContainer("Unreadable");
+            User outsider = createUser();
+            File file = MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(folder));
+            Path path = MoveActionContainerScopingTestCase.filesPath(folder).append(file.getName());
+            String copy = MoveActionContainerScopingTestCase.filesPath(folder).append("copy.txt").encode(null, null, DavController::encodePathSegment);
+
+            for (String since : List.of("Thu, 01 Jan 1970 00:00:00 GMT", "Fri, 31 Dec 9999 23:59:59 GMT"))
+            {
+                for (String method : List.of("PUT", "DELETE", "COPY", "MOVE"))
+                {
+                    Map<String, Object> headers = Map.of("If-Unmodified-Since", since, "Destination", copy);
+                    int status = MoveActionContainerScopingTestCase.doRequest(method, folder, path, outsider, headers, "x").getStatus();
+                    assertEquals(method + " If-Unmodified-Since " + since, HttpServletResponse.SC_FORBIDDEN, status);
+                }
+            }
+            assertEquals("secret", Files.readString(file.toPath()));
+        }
+
+        // A cross-site form can POST, so a POST that becomes a method changing state needs the CSRF token
+        @Test
+        public void testMethodOverrideNeedsCsrfToken() throws Exception
+        {
+            Container folder = getSharedContainer("Files");
+            User editor = createUserInRole(folder, EditorRole.class);
+            File file = MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(folder), "forged.txt");
+            Path path = MoveActionContainerScopingTestCase.filesPath(folder).append(file.getName());
+
+            MockHttpServletRequest read = MoveActionContainerScopingTestCase.davRequest("POST", folder, path, editor, Map.of("Depth", "0"), null, Map.of("method", "PROPFIND"));
+            read.removeHeader(CSRFUtil.csrfHeader);
+            assertEquals("PROPFIND by POST without a token", WebdavStatus.SC_MULTI_STATUS.code, MoveActionContainerScopingTestCase.send(read).getStatus());
+
+            MockHttpServletRequest forged = MoveActionContainerScopingTestCase.davRequest("POST", folder, path, editor, Map.of(), null, Map.of("method", "DELETE"));
+            forged.removeHeader(CSRFUtil.csrfHeader);
+            assertEquals("DELETE by POST without a token", HttpServletResponse.SC_FORBIDDEN, MoveActionContainerScopingTestCase.send(forged).getStatus());
+            assertTrue("The file survives a forged DELETE", file.exists());
+
+            assertEquals("DELETE by POST with the token", HttpServletResponse.SC_NO_CONTENT, MoveActionContainerScopingTestCase.doRequest("POST", folder, path, editor, Map.of(), null, Map.of("method", "DELETE")).getStatus());
+            assertFalse(file.exists());
+        }
+
+        // COPY recurses into a container's children, which include folders the user can't read
+        @Test
+        public void testCopySkipsUnreadableMembers() throws Exception
+        {
+            Container source = createContainer("CopySource");
+            Container hidden = createChildContainer(source, "Hidden");
+            MutableSecurityPolicy policy = new MutableSecurityPolicy(hidden);
+            policy.addRoleAssignment(getAdmin(), ReaderRole.class);
+            SecurityPolicyManager.savePolicyForTests(policy, getAdmin());
+            MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(hidden), "hidden.txt");
+            MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(source), "visible.txt");
+            Container target = createContainer("CopyTarget");
+            File targetDir = MoveActionContainerScopingTestCase.ensureFilesDir(target);
+            User user = createUserInRole(source, ReaderRole.class);
+            grantRole(user, target, EditorRole.class);
+
+            Path from = WebdavService.getPath().append(source.getParsedPath());
+            String to = MoveActionContainerScopingTestCase.filesPath(target).append("copied").encode(null, null, DavController::encodePathSegment);
+            MockHttpServletResponse copy = MoveActionContainerScopingTestCase.doRequest("COPY", source, from, user, Map.of("Destination", to, "Depth", "infinity"), null);
+
+            Set<String> copied;
+            try (var files = Files.walk(targetDir.toPath()))
+            {
+                copied = files.map(p -> p.getFileName().toString()).collect(Collectors.toSet());
+            }
+            assertTrue("COPY got " + copy.getStatus() + " " + copy.getContentAsString() + " and copied " + copied, copied.contains("visible.txt"));
+            assertFalse("COPY copied a file from a folder the user can't read", copied.contains("hidden.txt"));
+        }
+
+        @Test
+        public void testPutHonorsDisabledUpload() throws Exception
+        {
+            Assume.assumeTrue("Needs a premium module", PremiumService.get().isDisableFileUploadSupported());
+            Container folder = getSharedContainer("Files");
+            User editor = createUserInRole(folder, EditorRole.class);
+            File dir = MoveActionContainerScopingTestCase.ensureFilesDir(folder);
+            Path path = MoveActionContainerScopingTestCase.filesPath(folder).append("blocked.txt");
+
+            boolean disabled = AppProps.getInstance().isFileUploadDisabled();
+            setFileUploadDisabled(true);
+            try
+            {
+                assertEquals("PUT while upload is disabled", HttpServletResponse.SC_METHOD_NOT_ALLOWED, MoveActionContainerScopingTestCase.doRequest("PUT", folder, path, editor, Map.of(), "x").getStatus());
+                assertFalse(FileUtil.appendName(dir, path.getName()).exists());
+            }
+            finally
+            {
+                setFileUploadDisabled(disabled);
+            }
+        }
+
+        private void setFileUploadDisabled(boolean disabled)
+        {
+            WriteableAppProps props = AppProps.getWriteableInstance();
+            props.setFileUploadDisabled(disabled);
+            props.save(getAdmin());
+        }
+
+        // A PUT with Content-Range changes the file only when the body fills the range exactly
+        @Test
+        public void testPartialPut() throws Exception
+        {
+            Container folder = getSharedContainer("Files");
+            User editor = createUserInRole(folder, EditorRole.class);
+            File file = MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(folder), "partial.txt");
+            Path path = MoveActionContainerScopingTestCase.filesPath(folder).append(file.getName());
+
+            record Case(String range, String body, int status, String content) {}
+            for (Case c : List.of(
+                    new Case("bytes 1-3/*", "EC", HttpServletResponse.SC_BAD_REQUEST, "secret"),
+                    new Case("bytes 1-3/*", "ECRE", HttpServletResponse.SC_BAD_REQUEST, "secret"),
+                    new Case("bytes 0-2147483000/*", "ECR", HttpServletResponse.SC_BAD_REQUEST, "secret"),
+                    new Case("bytes 7-8/*", "xx", WebdavStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE.code, "secret"),
+                    new Case("bytes 1-3/*", "ECR", HttpServletResponse.SC_CREATED, "sECRet"),
+                    new Case("bytes 6-8/*", "ive", HttpServletResponse.SC_CREATED, "sECRetive")))
+            {
+                String label = c.range() + " with " + c.body();
+                assertEquals(label, c.status(), MoveActionContainerScopingTestCase.doRequest("PUT", folder, path, editor, Map.of("Content-Range", c.range()), c.body()).getStatus());
+                assertEquals(label, c.content(), Files.readString(file.toPath()));
+            }
+        }
+
+        // Malformed headers get a client error, not a 500
+        @Test
+        public void testMalformedRangeAndTimeout() throws Exception
+        {
+            Container folder = getSharedContainer("Files");
+            User editor = createUserInRole(folder, EditorRole.class);
+            File file = MoveActionContainerScopingTestCase.writeFile(MoveActionContainerScopingTestCase.ensureFilesDir(folder), "ranged.txt");
+            Path path = MoveActionContainerScopingTestCase.filesPath(folder).append(file.getName());
+
+            assertEquals("Range: bytes", WebdavStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE.code, MoveActionContainerScopingTestCase.doRequest("GET", folder, path, editor, Map.of("Range", "bytes"), null).getStatus());
+
+            MockHttpServletResponse lock = MoveActionContainerScopingTestCase.doRequest("LOCK", folder, path, editor, Map.of("Depth", "0", "Timeout", "Second-abc"), LOCK_BODY);
+            String token = lock.getHeader("Lock-Token");
+            if (null != token)
+                unlock(folder, path, editor, token);
+            assertEquals("Timeout: Second-abc", HttpServletResponse.SC_OK, lock.getStatus());
         }
 
         // GH Issue 1392: LOCK requires a login plus write (or, for a new name, create) access, and OPTIONS offers it only then
@@ -6957,16 +7277,17 @@ public class DavController extends SpringActionController
             return doLock(folder, path, user, "0");
         }
 
+        private static final String LOCK_BODY = """
+                <?xml version="1.0" encoding="utf-8" ?>
+                <D:lockinfo xmlns:D="DAV:">
+                  <D:lockscope><D:exclusive/></D:lockscope>
+                  <D:locktype><D:write/></D:locktype>
+                  <D:owner>junit</D:owner>
+                </D:lockinfo>""";
+
         private static MockHttpServletResponse doLock(Container folder, Path path, User user, String depth) throws Exception
         {
-            String body = """
-                    <?xml version="1.0" encoding="utf-8" ?>
-                    <D:lockinfo xmlns:D="DAV:">
-                      <D:lockscope><D:exclusive/></D:lockscope>
-                      <D:locktype><D:write/></D:locktype>
-                      <D:owner>junit</D:owner>
-                    </D:lockinfo>""";
-            return MoveActionContainerScopingTestCase.doRequest("LOCK", folder, path, user, Map.of("Depth", depth, "Timeout", "Second-60"), body);
+            return MoveActionContainerScopingTestCase.doRequest("LOCK", folder, path, user, Map.of("Depth", depth, "Timeout", "Second-60"), LOCK_BODY);
         }
 
         // Locks live in static maps, so release each one rather than leave it for later tests
@@ -7215,21 +7536,37 @@ public class DavController extends SpringActionController
 
         private static MockHttpServletResponse doRequest(String method, Container c, Path resource, User user, Map<String, Object> headers, @Nullable String body) throws Exception
         {
-            String webdav = resource.toString();
-            String servletPath = "/" + WebdavService.getServletPath();
+            return doRequest(method, c, resource, user, headers, body, Map.of());
+        }
 
-            HttpServletRequest base = ViewServlet.mockRequest(method, new ActionURL(name, method.toLowerCase(), c), user, headers, body);
-            MockHttpServletRequest req = (MockHttpServletRequest) base;
-            req.setServletPath(servletPath);
-            req.setPathInfo(webdav.substring(servletPath.length()));
-            req.setRequestURI(webdav);
-            // mockRequest() attaches a body only to POST
-            if (null != body)
-                req.setContent(body.getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
+        private static MockHttpServletResponse doRequest(String method, Container c, Path resource, User user, Map<String, Object> headers, @Nullable String body, Map<String, String> parameters) throws Exception
+        {
+            return send(davRequest(method, c, resource, user, headers, body, parameters));
+        }
 
+        private static MockHttpServletResponse send(MockHttpServletRequest req) throws Exception
+        {
             MockHttpServletResponse resp = new MockHttpServletResponse();
             new WebdavServlet(false).service(req, resp);
             return resp;
+        }
+
+        private static MockHttpServletRequest davRequest(String method, Container c, Path resource, User user, Map<String, Object> headers, @Nullable String body, Map<String, String> parameters)
+        {
+            String servletPath = "/" + WebdavService.getServletPath();
+
+            // The mock request's query string comes from this URL
+            ActionURL url = new ActionURL(name, method.toLowerCase(), c);
+            parameters.forEach(url::addParameter);
+            HttpServletRequest base = ViewServlet.mockRequest(method, url, user, headers, body);
+            MockHttpServletRequest req = (MockHttpServletRequest) base;
+            req.setServletPath(servletPath);
+            req.setPathInfo(resource.toString().substring(servletPath.length()));
+            req.setRequestURI(resource.encode(null, null, DavController::encodePathSegment));
+            // mockRequest() attaches a body only to POST
+            if (null != body)
+                req.setContent(body.getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
+            return req;
         }
     }
 }
