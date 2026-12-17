@@ -1330,11 +1330,11 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         return createAuditRecord(c, tInfo, getCommentDetailed(action, !existingRow.isEmpty()), userComment, action, row, existingRow, providedValues);
     }
 
-    /** GH Issue 1884: storage-only updates would otherwise add an empty "Sample was updated." timeline event */
+    /** GH Issue 1884: storage-only updates would otherwise add an empty "Sample was updated." timeline event; keep it for a comment or a re-entered amount */
     @Override
-    protected boolean isUnchangedUpdateAudited(DetailedAuditTypeEvent event)
+    protected boolean isUnchangedUpdateAudited(DetailedAuditTypeEvent event, @Nullable Map<String, Object> providedValues)
     {
-        return StringUtils.isNotBlank(event.getUserComment());
+        return StringUtils.isNotBlank(event.getUserComment()) || (providedValues != null && !providedValues.isEmpty());
     }
 
     @Override
