@@ -68,6 +68,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 public abstract class AbstractWebdavResource extends AbstractResource implements WebdavResource
 {
@@ -220,8 +221,15 @@ public abstract class AbstractWebdavResource extends AbstractResource implements
     @NotNull
     public String getLocalHref(ViewContext context)
     {
+        return getLocalHref(context, PageFlowUtil::encodeURIComponent);
+    }
+
+    @Override
+    @NotNull
+    public String getLocalHref(ViewContext context, Function<String, String> segmentEncoder)
+    {
         String contextPath = null==context ? AppProps.getInstance().getContextPath() : context.getContextPath();
-        String href = c(contextPath, getPath().encode());
+        String href = c(contextPath, getPath().encode(null, null, segmentEncoder));
         if (isCollection() && !href.endsWith("/"))
             href += "/";
         return href;

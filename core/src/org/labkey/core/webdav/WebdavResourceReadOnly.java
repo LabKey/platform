@@ -37,6 +37,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 public class WebdavResourceReadOnly implements WebdavResource
 {
@@ -183,6 +184,13 @@ public class WebdavResourceReadOnly implements WebdavResource
     public String getLocalHref(ViewContext context)
     {
         return getDelegate().getLocalHref(context);
+    }
+
+    @Override
+    @NotNull
+    public String getLocalHref(ViewContext context, Function<String, String> segmentEncoder)
+    {
+        return getDelegate().getLocalHref(context, segmentEncoder);
     }
 
     @Override

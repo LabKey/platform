@@ -37,6 +37,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 public interface WebdavResource extends Resource
 {
@@ -103,6 +104,10 @@ public interface WebdavResource extends Resource
 
     @NotNull
     String getLocalHref(ViewContext context);
+
+    /** The local href with each path segment encoded by {@code segmentEncoder} */
+    @NotNull
+    String getLocalHref(ViewContext context, Function<String, String> segmentEncoder);
 
     /**
      * for files should return the location of the rendered version of this file

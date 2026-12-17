@@ -31,6 +31,7 @@ import java.io.Serializable;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -630,6 +631,11 @@ public class Path implements Serializable, Comparable<Path>, Iterable<String>
 
     public String encode(String start, String end)
     {
+        return encode(start, end, PageFlowUtil::encodeURIComponent);
+    }
+
+    public String encode(String start, String end, Function<String, String> segmentEncoder)
+    {
         if (start == null)
             start = isAbsolute() ? "/" : "";
         if (_length == 0)
@@ -642,7 +648,7 @@ public class Path implements Serializable, Comparable<Path>, Iterable<String>
         for (int i=0 ; i<_length ; i++)
         {
             sb.append(slash);
-            sb.append(PageFlowUtil.encodeURIComponent(_path[i]));
+            sb.append(segmentEncoder.apply(_path[i]));
             slash = "/";
         }
         sb.append(end);

@@ -18,6 +18,7 @@
 
 package org.labkey.core.webdav;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -106,7 +107,6 @@ import org.labkey.api.util.ShutdownListener;
 import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.URIUtil;
 import org.labkey.api.util.URLHelper;
-import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.XmlBeansUtil;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
@@ -147,14 +147,11 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
-import org.xml.sax.Attributes;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
-import org.xml.sax.helpers.DefaultHandler;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.ParserConfigurationException;
-import javax.xml.parsers.SAXParser;
 import java.io.BufferedInputStream;
 import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
@@ -186,13 +183,12 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.channels.WritableByteChannel;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.attribute.FileTime;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
@@ -201,6 +197,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
@@ -1451,7 +1448,7 @@ public class DavController extends SpringActionController
                 {
                     if (is.available() > 0)
                     {
-                        DocumentBuilder documentBuilder = XmlBeansUtil.DOCUMENT_BUILDER_FACTORY.newDocumentBuilder();
+                        DocumentBuilder documentBuilder = XmlBeansUtil.newDocumentBuilder();
                         Document document = documentBuilder.parse(is);
 
                         // Get the root element of the document
@@ -2065,14 +2062,10 @@ public class DavController extends SpringActionController
         }
 
         XMLWriter xml;
-        boolean gvfs = false;
 
         XMLResourceWriter(Writer writer)
         {
             xml = new XMLWriter(writer);
-            String userAgent = getRequest().getHeader("User-Agent");
-            if (null != userAgent && userAgent.contains("gvfs"))
-                gvfs = true;
         }
 
         @Override
@@ -2107,10 +2100,7 @@ public class DavController extends SpringActionController
             String status = "HTTP/1.1 " + WebdavStatus.SC_OK;
 
             xml.writeElement(null, "href", XMLWriter.OPENING);
-            String href = resource.getLocalHref(getViewContext());
-            if (gvfs)
-                href = href.replace("%40", "@"); // gvfs workaround
-            xml.writeText(href);
+            xml.writeText(davHref(resource));
             xml.writeElement(null, "href", XMLWriter.CLOSING);
 
             String displayName = resource.getPath().toString().equals("/") ? "/" : resource.getName();
@@ -2405,7 +2395,7 @@ public class DavController extends SpringActionController
                             case "href" ->
                             {
                                 xml.writeElement(null, "href", XMLWriter.OPENING);
-                                xml.writeText(resource.getLocalHref(getViewContext()));
+                                xml.writeText(davHref(resource));
                                 xml.writeElement(null, "href", XMLWriter.CLOSING);
                             }
                             case "iconHref" -> xml.writeProperty(null, "iconHref", resource.getIconHref());
@@ -2915,7 +2905,7 @@ public class DavController extends SpringActionController
                 {
                     try
                     {
-                        DocumentBuilder documentBuilder = XmlBeansUtil.DOCUMENT_BUILDER_FACTORY.newDocumentBuilder();
+                        DocumentBuilder documentBuilder = XmlBeansUtil.newDocumentBuilder();
                         // TODO : Process this request body
                         documentBuilder.parse(new InputSource(is));
                         throw new DavException(WebdavStatus.SC_NOT_IMPLEMENTED);
@@ -3605,146 +3595,150 @@ public class DavController extends SpringActionController
             checkReadOnly();
             checkLocked();
 
-            if (!HttpUtil.isWindowsExplorer(getRequest()))
-            {
-                throw new DavException(WebdavStatus.SC_METHOD_NOT_ALLOWED);
-            }
-
             WebdavResource resource = resolvePath();
-            if (null == resource)
-            {
-                throw new DavException(WebdavStatus.SC_NOT_FOUND);
-            }
-
+            if (null == resource || !resource.exists())
+                return notFound();
             if (!resource.canWrite(getUser(), true))
-            {
-                throw new DavException(WebdavStatus.SC_FORBIDDEN);
-            }
+                return unauthorized(resource);
+            checkPreconditions(resource);
 
-            FileTime lastModified = getLastModified(getRequest().getInputStream());
-
-            if (lastModified != null)
+            List<PropUpdate> updates = parsePropertyUpdate();
+            Map<PropUpdate, WebdavStatus> results = new LinkedHashMap<>();
+            Long lastModified = null;
+            for (PropUpdate u : updates)
             {
-                try
+                WebdavStatus status = WebdavStatus.SC_FORBIDDEN;
+                if (u.set() && WIN32_NAMESPACE.equals(u.namespace()) && WIN32_PROPERTIES.contains(u.name()))
                 {
-                    resource.setLastModified(lastModified.toMillis());
+                    status = WebdavStatus.SC_OK;
+                    if (WIN32_LAST_MODIFIED.equals(u.name()))
+                    {
+                        lastModified = parseWin32Time(u.value());
+                        if (null == lastModified)
+                            status = WebdavStatus.SC_CONFLICT;
+                    }
                 }
-                catch (ConversionException ignored) {}
+                results.put(u, status);
             }
 
-            // Windows will consider uploads unsuccessful if this doesn't return a minimal response. See issue 33197
+            // RFC 4918 Section 9.2: all or nothing, and the rest report 424
+            boolean failed = results.values().stream().anyMatch(st -> st != WebdavStatus.SC_OK);
+            if (failed)
+                results.replaceAll((_, st) -> st == WebdavStatus.SC_OK ? WebdavStatus.SC_FAILED_DEPENDENCY : st);
+            else if (null != lastModified)
+                resource.setLastModified(lastModified);
+
             Writer writer = getResponse().getWriter();
             assert track(writer);
             try
             {
                 XMLResourceWriter resourceWriter = new XMLResourceWriter(writer);
                 resourceWriter.beginResponse(getResponse());
-
-                resourceWriter.xml.writeElement(null, "response", XMLWriter.OPENING);
-                String status = "HTTP/1.1 " + WebdavStatus.SC_OK;
-
-                resourceWriter.xml.writeElement(null, "href", XMLWriter.OPENING);
-                resourceWriter.xml.writeText(resource.getLocalHref(getViewContext()));
-                resourceWriter.xml.writeElement(null, "href", XMLWriter.CLOSING);
-
-                resourceWriter.xml.writeElement(null, "propstat", XMLWriter.OPENING);
-                resourceWriter.xml.writeElement(null, "status", XMLWriter.OPENING);
-                resourceWriter.xml.writeText(status);
-                resourceWriter.xml.writeElement(null, "status", XMLWriter.CLOSING);
-                resourceWriter.xml.writeElement(null, "propstat", XMLWriter.CLOSING);
-                resourceWriter.xml.writeElement(null, "response", XMLWriter.CLOSING);
-
+                XMLWriter xml = resourceWriter.xml;
+                xml.writeElement(null, "response", XMLWriter.OPENING);
+                xml.writeElement(null, "href", XMLWriter.OPENING);
+                xml.writeText(davHref(resource));
+                xml.writeElement(null, "href", XMLWriter.CLOSING);
+                for (WebdavStatus status : new LinkedHashSet<>(results.values()))
+                {
+                    xml.writeElement(null, "propstat", XMLWriter.OPENING);
+                    xml.writeElement(null, "prop", XMLWriter.OPENING);
+                    for (Map.Entry<PropUpdate, WebdavStatus> e : results.entrySet())
+                        if (e.getValue() == status)
+                            writePropName(xml, e.getKey());
+                    xml.writeElement(null, "prop", XMLWriter.CLOSING);
+                    xml.writeElement(null, "status", XMLWriter.OPENING);
+                    xml.writeText("HTTP/1.1 " + status);
+                    xml.writeElement(null, "status", XMLWriter.CLOSING);
+                    xml.writeElement(null, "propstat", XMLWriter.CLOSING);
+                }
+                xml.writeElement(null, "response", XMLWriter.CLOSING);
                 resourceWriter.endResponse();
                 resourceWriter.sendData();
-
                 return WebdavStatus.SC_MULTI_STATUS;
-            }
-            catch (Exception e)
-            {
-                throw new DavException(e);
             }
             finally
             {
                 close(writer, "response writer");
             }
         }
+
+        /** RFC 4918 Section 14.19: propertyupdate holds set and remove instructions, applied in document order */
+        private List<PropUpdate> parsePropertyUpdate() throws DavException, IOException
+        {
+            Document document;
+            try
+            {
+                document = XmlBeansUtil.newDocumentBuilder().parse(new InputSource(getRequest().getInputStream()));
+            }
+            catch (SAXException | ParserConfigurationException x)
+            {
+                throw new DavException(WebdavStatus.SC_BAD_REQUEST, "Malformed propertyupdate");
+            }
+            Element root = document.getDocumentElement();
+            if (!isDav(root, "propertyupdate"))
+                throw new DavException(WebdavStatus.SC_BAD_REQUEST, "Expected propertyupdate");
+
+            List<PropUpdate> updates = new ArrayList<>();
+            for (Element instruction : childElements(root))
+            {
+                boolean set = isDav(instruction, "set");
+                if (!set && !isDav(instruction, "remove"))
+                    continue;
+                for (Element prop : childElements(instruction))
+                    if (isDav(prop, "prop"))
+                        for (Element property : childElements(prop))
+                            updates.add(new PropUpdate(set, Objects.toString(property.getNamespaceURI(), ""), property.getLocalName(), property.getTextContent()));
+            }
+            if (updates.isEmpty())
+                throw new DavException(WebdavStatus.SC_BAD_REQUEST, "No properties to update");
+            return updates;
+        }
+
+        private void writePropName(XMLWriter xml, PropUpdate u)
+        {
+            if (DAV_NAMESPACE.equals(u.namespace()))
+                xml.writeElement(null, u.name(), XMLWriter.NO_CONTENT);
+            else if (u.namespace().isEmpty())
+                xml.writeElement(null, u.name() + " xmlns=\"\"", XMLWriter.NO_CONTENT);
+            else
+                xml.writeElement("ns0", PageFlowUtil.filter(u.namespace()), u.name(), XMLWriter.NO_CONTENT);
+        }
     }
 
-    /**
-     * Handle modified time here. Example posted XML from Windows WebDAV
-     * <?xml version="1.0" encoding="utf-8" ?>
-     * <D:propertyupdate xmlns:D="DAV:" xmlns:Z="urn:schemas-microsoft-com:">
-     *  <D:set>
-     *    <D:prop>
-     *      <Z:Win32LastModifiedTime>Tue, 23 Oct 2018 00:53:45 GMT</Z:Win32LastModifiedTime>
-     *    </D:prop>
-     *  </D:set>
-     * </D:propertyupdate>
-     */
-    @Nullable
-    private static FileTime getLastModified(InputStream in) throws IOException
+    private static final String DAV_NAMESPACE = "DAV:";
+    // Windows Explorer sets these on every upload and treats any failure as a failed upload (Issue 33197); only the modified time is kept
+    private static final String WIN32_NAMESPACE = "urn:schemas-microsoft-com:";
+    private static final String WIN32_LAST_MODIFIED = "Win32LastModifiedTime";
+    private static final Set<String> WIN32_PROPERTIES = Set.of(WIN32_LAST_MODIFIED, "Win32CreationTime", "Win32LastAccessTime", "Win32FileAttributes");
+
+    private record PropUpdate(boolean set, String namespace, String name, String value) {}
+
+    private static boolean isDav(Element e, String localName)
+    {
+        return DAV_NAMESPACE.equals(e.getNamespaceURI()) && localName.equals(e.getLocalName());
+    }
+
+    private static List<Element> childElements(Element parent)
+    {
+        List<Element> elements = new ArrayList<>();
+        for (Node n = parent.getFirstChild(); null != n; n = n.getNextSibling())
+            if (n instanceof Element e)
+                elements.add(e);
+        return elements;
+    }
+
+    /** @return millis, or null when the value isn't an RFC 1123 date such as "Tue, 23 Oct 2018 00:53:45 GMT" */
+    private static @Nullable Long parseWin32Time(String value)
     {
         try
         {
-            SAXParser saxParser = XmlBeansUtil.SAX_PARSER_FACTORY.newSAXParser();
-            final List<StringBuilder> lastModifieds = new ArrayList<>();
-
-            saxParser.parse(new InputSource(in), new DefaultHandler()
-            {
-                private static final String WINDOWS_LAST_MODIFIED_TIME_ELEMENT = "Win32LastModifiedTime";
-                boolean _inLastModified = false;
-
-                @Override
-                public void startElement(String uri, String localName, String qName, Attributes attributes)
-                {
-                    if (WINDOWS_LAST_MODIFIED_TIME_ELEMENT.equalsIgnoreCase(localName) || (qName != null && qName.endsWith(":" + WINDOWS_LAST_MODIFIED_TIME_ELEMENT)))
-                    {
-                        _inLastModified = true;
-                        lastModifieds.add(new StringBuilder());
-                    }
-                }
-
-                @Override
-                public void endElement(String uri, String localName, String qName)
-                {
-                    if (WINDOWS_LAST_MODIFIED_TIME_ELEMENT.equalsIgnoreCase(localName) || (qName != null && qName.endsWith(":" + WINDOWS_LAST_MODIFIED_TIME_ELEMENT)))
-                    {
-                        _inLastModified = false;
-                    }
-
-                }
-
-                @Override
-                public void characters(char[] ch, int start, int length)
-                {
-                    if (_inLastModified)
-                    {
-                        lastModifieds.getLast().append(ch, start, length);
-                    }
-                }
-            });
-            if (lastModifieds.size() == 1)
-            {
-                String lastModified = lastModifieds.getFirst().toString();
-                try
-                {
-                    return FileTime.fromMillis(DateUtil.parseDateTime(lastModified, "EEE, dd MMM yyyy HH:mm:ss zzz").getTime());
-                }
-                catch (ConversionException | ParseException e)
-                {
-                    _log.debug("Bad LastModified value for PROPPATCH: {}", lastModified, e);
-                }
-            }
+            return DateUtil.parseDateTime(value.trim(), "EEE, dd MMM yyyy HH:mm:ss zzz").getTime();
         }
-        catch (ParserConfigurationException e)
+        catch (ConversionException | ParseException x)
         {
-            throw UnexpectedException.wrap(e);
+            return null;
         }
-        catch (SAXException e)
-        {
-            _log.debug("Bad XML for PROPPATCH", e);
-        }
-        return null;
     }
 
     @RequiresNoPermission
@@ -3996,11 +3990,6 @@ public class DavController extends SpringActionController
                 return getResponse().sendError(WebdavStatus.SC_FORBIDDEN);
             }
 
-            if (LockResult.LOCKED == isLocked())
-            {
-                return getResponse().sendError(WebdavStatus.SC_LOCKED);
-            }
-
             Path path1 = getResourcePath();
 //            _log.info("LOCK " + path1.toString()); // TODO: TEMP logging
 
@@ -4081,7 +4070,7 @@ public class DavController extends SpringActionController
 
             try
             {
-                DocumentBuilder documentBuilder = XmlBeansUtil.DOCUMENT_BUILDER_FACTORY.newDocumentBuilder();
+                DocumentBuilder documentBuilder = XmlBeansUtil.newDocumentBuilder();
                 Document document = documentBuilder.parse(new InputSource(getRequest().getInputStream()));
 
                 // Get the root element of the document
@@ -4244,6 +4233,11 @@ public class DavController extends SpringActionController
 
             if (lockRequestType == LOCK_CREATION)
             {
+                // RFC 4918 Section 6.1/6.2: a new lock needs no other lock's token, it just can't conflict: shared locks coexist
+                for (LockInfo existing : locksCovering(lock.path))
+                    if (existing.isExclusive() || lock.isExclusive())
+                        return getResponse().sendError(WebdavStatus.SC_LOCKED);
+
                 // Generating lock id, lockCounter is just for human debugging
                 // the { } are just for quick validation of lock-token header
                 String lockToken = "{" + lockCounter.incrementAndGet() + "_" + GUID.makeHash(path.toString()) + "}";
@@ -4303,7 +4297,7 @@ public class DavController extends SpringActionController
                         {
                             generatedXML.writeElement("D", "response", XMLWriter.OPENING);
                             generatedXML.writeElement("D", "href", XMLWriter.OPENING);
-                            generatedXML.writeText(getRequest().getContextPath() + lockPath.encode());
+                            generatedXML.writeText(getRequest().getContextPath() + lockPath.encode(null, null, DavController::encodePathSegment));
                             generatedXML.writeElement("D", "href", XMLWriter.CLOSING);
                             generatedXML.writeElement("D", "status", XMLWriter.OPENING);
                             generatedXML.writeText("HTTP/1.1 " + WebdavStatus.SC_LOCKED + " " + WebdavStatus.SC_LOCKED.message);
@@ -4371,7 +4365,7 @@ public class DavController extends SpringActionController
                             {
                                 // If either lock is exclusive, the lock can't be
                                 // granted
-                                return getResponse().sendError(WebdavStatus.SC_PRECONDITION_FAILED);
+                                return getResponse().sendError(WebdavStatus.SC_LOCKED);
                             }
                             else
                             {
@@ -4390,11 +4384,10 @@ public class DavController extends SpringActionController
                             }
                             lock.tokens.add(lockToken);
                             resourceLocks.put(lock.path, lock);
-                            // Add the Lock-Token header as by RFC 2518 8.10.1
-                            // - only do this for newly created locks
-                            getResponse().addLockToken(lockToken);
                         }
                     } // synchronized
+                    // RFC 4918 Section 10.5: every new lock, including one joining a shared lock, returns its token
+                    getResponse().addLockToken(lockToken);
                 }
             }
 
@@ -5131,13 +5124,13 @@ public class DavController extends SpringActionController
                         }
                     }
 
-                    InputStream is = getResourceInputStream(gz==null?resource:gz,getUser());
-                    if (ostream != null)
+                    try (InputStream is = getResourceInputStream(gz==null?resource:gz,getUser()))
                     {
-                        copy(is, ostream);
+                        if (ostream != null)
+                            copy(is, ostream);
+                        else if (writer != null)
+                            copy(is, writer);
                     }
-                    else if (writer != null)
-                        copy(is, writer);
                 }
             }
         }
@@ -5164,7 +5157,12 @@ public class DavController extends SpringActionController
 
                 // UNDONE: allow resource subclass to handle ranges.  See org.jclouds.blobstore.options.GetOptions
                 if (content)
-                    copy(getResourceInputStream(resource, getUser()), ostream, range.start, range.end);
+                {
+                    try (InputStream is = getResourceInputStream(resource, getUser()))
+                    {
+                        copy(is, ostream, range.start, range.end);
+                    }
+                }
             }
             else
             {
@@ -5254,11 +5252,6 @@ public class DavController extends SpringActionController
     {
         while (ranges.hasNext())
         {
-            InputStream resourceInputStream = getResourceInputStream(resource,getUser());
-            assert track(resourceInputStream);
-            InputStream istream = new BufferedInputStream(resourceInputStream, 16*1024);
-            assert track(istream);
-
             Range currentRange = ranges.next();
 
             // Writing MIME header.
@@ -5269,7 +5262,11 @@ public class DavController extends SpringActionController
             println(ostream, "Content-Range: bytes " + currentRange.start + "-" + currentRange.end + "/" + currentRange.length);
             println(ostream);
 
-            copy(istream, ostream, currentRange.start, currentRange.end);
+            try (InputStream resourceInputStream = getResourceInputStream(resource, getUser());
+                 InputStream istream = new BufferedInputStream(resourceInputStream, 16*1024))
+            {
+                copy(istream, ostream, currentRange.start, currentRange.end);
+            }
         }
         println(ostream);
         print(ostream, "--" + mimeSeparation + "--");
@@ -5289,13 +5286,13 @@ public class DavController extends SpringActionController
 
     void print(OutputStream stream, String s) throws IOException
     {
-        stream.write(s.getBytes(StandardCharsets.UTF_8));
+        stream.write(s.getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
     }
 
 
     protected void copy(InputStream istream, Writer writer) throws IOException
     {
-        Reader reader = new InputStreamReader(istream, StandardCharsets.UTF_8);
+        Reader reader = new InputStreamReader(istream, StringUtilsLabKey.DEFAULT_CHARSET);
         try
         {
             assert track(reader);
@@ -5353,6 +5350,8 @@ public class DavController extends SpringActionController
             if (lock)
                 methodsAllowed.append(", LOCK, UNLOCK");
             methodsAllowed.append(", PROPFIND");
+            if (resource.canWrite(user,false))
+                methodsAllowed.append(", PROPPATCH");
 
             if (resource.isCollection())
             {
@@ -6512,7 +6511,43 @@ public class DavController extends SpringActionController
     }
 
 
+    /** Path chars RFC 3986 Section 3.3 allows unencoded, less '+', which {@link PageFlowUtil#decode} reads as a space */
+    private static final BitSet PATH_SEGMENT_SAFE = new BitSet(128);
+    static
+    {
+        for (char c : "-._~!$&'()*,;=:@".toCharArray())
+            PATH_SEGMENT_SAFE.set(c);
+        PATH_SEGMENT_SAFE.set('a', 'z' + 1);
+        PATH_SEGMENT_SAFE.set('A', 'Z' + 1);
+        PATH_SEGMENT_SAFE.set('0', '9' + 1);
+    }
+
+    /**
+     * Percent-encodes one URL path segment, leaving the characters RFC 3986 allows there (e.g. '@', ':', ';') as-is.
+     * Unlike {@link PageFlowUtil#encodeURIComponent(String)} it doesn't encode "'", so don't use it for URLs placed in HTML or JavaScript.
+     */
+    static @NotNull String encodePathSegment(String s)
+    {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (byte b : s.getBytes(StringUtilsLabKey.DEFAULT_CHARSET))
+        {
+            int c = b & 0xFF;
+            if (PATH_SEGMENT_SAFE.get(c))
+                sb.append((char) c);
+            else
+                sb.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16))).append(Character.toUpperCase(Character.forDigit(c & 0xF, 16)));
+        }
+        return sb.toString();
+    }
+
+    /** Some clients compare hrefs as strings, so leave the characters RFC 3986 allows in a path unencoded */
+    private String davHref(WebdavResource resource)
+    {
+        return resource.getLocalHref(getViewContext(), DavController::encodePathSegment);
+    }
+
     /** Converts FileNotFound into SC_NOT_FOUND */
+    @MustBeClosed
     @NotNull private InputStream getResourceInputStream(WebdavResource r, User user) throws IOException, DavException
     {
         try
@@ -6773,29 +6808,26 @@ public class DavController extends SpringActionController
     public static class TestCase extends AbstractContainerScopingTest
     {
         @Test
-        public void testLastModifiedParsing() throws IOException
+        public void testEncodePathSegment()
         {
-            // Test that we don't blow up on bogus input
-            assertNull(getLastModified(new ByteArrayInputStream("<badXML".getBytes(StringUtilsLabKey.DEFAULT_CHARSET))));
-            assertNull(getLastModified(new ByteArrayInputStream(("""
-                    <?xml version="1.0" encoding="utf-8" ?>
-                    <D:propertyupdate xmlns:D="DAV:" xmlns:Z="urn:schemas-microsoft-com:">
-                     <D:set>
-                       <D:prop>
-                         <Z:Win32LastModifiedTime>BogusDate</Z:Win32LastModifiedTime>
-                       </D:prop>
-                     </D:set>
-                    </D:propertyupdate>""").getBytes(StringUtilsLabKey.DEFAULT_CHARSET))));
+            record Case(String plain, String encoded) {}
+            for (Case c : List.of(
+                    new Case("@files", "@files"),
+                    new Case("a:b;c=d,e$f&g'h(i)j*k!l~m_n-o.p", "a:b;c=d,e$f&g'h(i)j*k!l~m_n-o.p"),
+                    new Case("a+b c", "a%2Bb%20c"),
+                    new Case("a/b?c#d%e", "a%2Fb%3Fc%23d%25e"),
+                    new Case("<\"snow☃man\">", "%3C%22snow%E2%98%83man%22%3E")))
+            {
+                assertEquals(c.plain(), c.encoded(), encodePathSegment(c.plain()));
+                assertEquals(c.plain(), c.plain(), PageFlowUtil.decode(c.encoded()));
+            }
+        }
 
-            assertEquals(FileTime.fromMillis(1540256025000L), getLastModified(new ByteArrayInputStream(("""
-                    <?xml version="1.0" encoding="utf-8" ?>
-                    <D:propertyupdate xmlns:D="DAV:" xmlns:Z="urn:schemas-microsoft-com:">
-                     <D:set>
-                       <D:prop>
-                         <Z:Win32LastModifiedTime>Tue, 23 Oct 2018 00:53:45 GMT</Z:Win32LastModifiedTime>
-                       </D:prop>
-                     </D:set>
-                    </D:propertyupdate>""").getBytes(StringUtilsLabKey.DEFAULT_CHARSET))));
+        @Test
+        public void testWin32TimeParsing()
+        {
+            assertNull(parseWin32Time("BogusDate"));
+            assertEquals(Long.valueOf(1540256025000L), parseWin32Time(" Tue, 23 Oct 2018 00:53:45 GMT "));
         }
 
         @Test
@@ -7141,7 +7173,7 @@ public class DavController extends SpringActionController
             File f = FileUtil.appendName(dir, name);
             try (FileOutputStream os = new FileOutputStream(f))
             {
-                os.write("secret".getBytes(StandardCharsets.UTF_8));
+                os.write("secret".getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
             }
             return f;
         }
@@ -7193,7 +7225,7 @@ public class DavController extends SpringActionController
             req.setRequestURI(webdav);
             // mockRequest() attaches a body only to POST
             if (null != body)
-                req.setContent(body.getBytes(StandardCharsets.UTF_8));
+                req.setContent(body.getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
 
             MockHttpServletResponse resp = new MockHttpServletResponse();
             new WebdavServlet(false).service(req, resp);

@@ -61,7 +61,7 @@ public enum WebdavStatus
     SC_METHOD_FAILURE(420, "Method Failure"),
     //422=Unprocessable Entity
     SC_LOCKED(423, "Locked"),
-    //424=Failed Dependency
+    SC_FAILED_DEPENDENCY(424, "Failed Dependency"),
     SC_INTERNAL_SERVER_ERROR(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "Internal Server Error"),
     SC_NOT_IMPLEMENTED(HttpServletResponse.SC_NOT_IMPLEMENTED, "Not Implemented"),
     SC_BAD_GATEWAY(HttpServletResponse.SC_BAD_GATEWAY, "Bad Gateway"),

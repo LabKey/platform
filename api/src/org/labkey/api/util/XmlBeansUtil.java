@@ -33,11 +33,15 @@ import org.labkey.api.settings.LookAndFeelProperties;
 import org.labkey.api.util.logging.LogHelper;
 import org.w3c.dom.ls.LSInput;
 import org.w3c.dom.ls.LSResourceResolver;
+import org.xml.sax.ErrorHandler;
+import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import org.xml.sax.SAXNotRecognizedException;
 import org.xml.sax.SAXNotSupportedException;
+import org.xml.sax.SAXParseException;
 
 import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.parsers.SAXParserFactory;
@@ -60,6 +64,7 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Date;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.function.Function;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -183,6 +188,32 @@ public class XmlBeansUtil
         {
             throw UnexpectedException.wrap(e);
         }
+    }
+
+    /** A DocumentBuilder from {@link #DOCUMENT_BUILDER_FACTORY} whose parse errors are thrown, not also printed to stderr as "[Fatal Error]" */
+    public static DocumentBuilder newDocumentBuilder() throws ParserConfigurationException
+    {
+        DocumentBuilder builder = DOCUMENT_BUILDER_FACTORY.newDocumentBuilder();
+        builder.setErrorHandler(new ErrorHandler()
+        {
+            @Override
+            public void warning(SAXParseException e)
+            {
+            }
+
+            @Override
+            public void error(SAXParseException e) throws SAXException
+            {
+                throw e;
+            }
+
+            @Override
+            public void fatalError(SAXParseException e) throws SAXException
+            {
+                throw e;
+            }
+        });
+        return builder;
     }
 
     private static SAXParserFactory saxParserFactory(boolean allowDocType) throws SAXException, ParserConfigurationException
@@ -403,6 +434,13 @@ public class XmlBeansUtil
             "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>" +
             "<xs:element name='r' type='xs:string'/>" +
             "</xs:schema>";
+
+        @Test
+        public void newDocumentBuilderThrowsOnBadXml()
+        {
+            for (String xml : List.of("", "<unterminated>"))
+                assertThrows(xml, SAXParseException.class, () -> newDocumentBuilder().parse(new InputSource(new StringReader(xml))));
+        }
 
         // ---------- hardenValidator(): instance-document XXE ----------
 

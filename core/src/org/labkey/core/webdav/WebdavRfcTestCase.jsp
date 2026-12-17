@@ -31,6 +31,7 @@
 <%@ page import="org.labkey.api.util.JunitUtil" %>
 <%@ page import="org.labkey.api.util.Path" %>
 <%@ page import="org.labkey.api.util.TestContext" %>
+<%@ page import="org.labkey.api.util.XmlBeansUtil" %>
 <%@ page import="org.labkey.api.view.ActionURL" %>
 <%@ page import="org.labkey.api.view.ViewServlet" %>
 <%@ page import="org.labkey.api.webdav.WebdavResource" %>
@@ -40,12 +41,19 @@
 <%@ page import="org.labkey.core.webdav.WebdavServlet" %>
 <%@ page import="org.springframework.mock.web.MockHttpServletRequest" %>
 <%@ page import="org.springframework.mock.web.MockHttpServletResponse" %>
+<%@ page import="org.w3c.dom.Document" %>
+<%@ page import="org.w3c.dom.Element" %>
+<%@ page import="org.w3c.dom.Node" %>
+<%@ page import="org.w3c.dom.NodeList" %>
+<%@ page import="org.xml.sax.InputSource" %>
 <%@ page import="java.io.File" %>
+<%@ page import="java.io.StringReader" %>
 <%@ page import="java.nio.charset.StandardCharsets" %>
 <%@ page import="java.nio.file.Files" %>
 <%@ page import="java.util.HashMap" %>
 <%@ page import="java.util.List" %>
 <%@ page import="java.util.Map" %>
+<%@ page import="java.util.Objects" %>
 <%@ page import="java.util.regex.Matcher" %>
 <%@ page import="java.util.regex.Pattern" %>
 <%@ page extends="org.labkey.api.jsp.JspTest.BVT" %>
@@ -510,12 +518,107 @@
         return eTag(p).replaceFirst("\"", "\"stale-");
     }
 
-    // TODO RFC 4918 Section 9.2: PROPPATCH is a class 1 requirement, but only Windows Explorer gets it (Issue 33197); everyone else gets 405.
-    // List PROPPATCH in Allow, and answer 207 with a propstat per property: 200 for one that was set, 403/409 for one that wasn't,
-    // and 424 for the rest when any fails (Section 9.2.1). Until then Cyberduck and rclone can't preserve modification times.
+    // RFC 4918 Section 9.2: PROPPATCH reports a status per property and applies all or nothing.
+    // LabKey keeps only Win32LastModifiedTime; the other Win32 properties Windows Explorer sends are accepted and ignored (Issue 33197).
     @Test
-    public void testProppatch()
+    public void testProppatch() throws Exception
     {
+        File f = write("data.txt", DIGITS);
+        Path p = _dir.append("data.txt");
+        long original = f.lastModified();
+        String allow = Objects.toString(request("OPTIONS", p, Map.of(), null).getHeader("Allow"), "");
+        assertTrue("RFC 9110 Section 10.2.1: Allow should list PROPPATCH for a writable file: " + allow, allow.contains("PROPPATCH"));
+
+        record Case(String rfc, String props, Map<String, Integer> expected, boolean applied) {}
+        String win32Time = "<Z:Win32LastModifiedTime>Tue, 23 Oct 2018 00:53:45 GMT</Z:Win32LastModifiedTime>";
+        for (Case c : List.of(
+                new Case("RFC 4918 Section 9.2.1", "<D:set><D:prop>" + win32Time + "<Z:Win32FileAttributes>00000020</Z:Win32FileAttributes></D:prop></D:set>",
+                        Map.of("Win32LastModifiedTime", 200, "Win32FileAttributes", 200), true),
+                new Case("RFC 4918 Section 9.2/9.2.1", "<D:set><D:prop>" + win32Time + "<X:color>red</X:color></D:prop></D:set>",
+                        Map.of("Win32LastModifiedTime", 424, "color", 403), false),
+                new Case("RFC 4918 Section 9.2.1/15.7", "<D:set><D:prop><D:getlastmodified>Tue, 23 Oct 2018 00:53:45 GMT</D:getlastmodified></D:prop></D:set>",
+                        Map.of("getlastmodified", 403), false),
+                new Case("RFC 4918 Section 9.2.1", "<D:remove><D:prop><Z:Win32LastModifiedTime/></D:prop></D:remove>",
+                        Map.of("Win32LastModifiedTime", 403), false),
+                new Case("RFC 4918 Section 9.2.1", "<D:set><D:prop><Z:Win32LastModifiedTime>yesterday</Z:Win32LastModifiedTime></D:prop></D:set>",
+                        Map.of("Win32LastModifiedTime", 409), false)))
+        {
+            assertTrue(f.setLastModified(original));
+            String body = "<?xml version=\"1.0\" encoding=\"utf-8\" ?><D:propertyupdate xmlns:D=\"DAV:\" xmlns:Z=\"urn:schemas-microsoft-com:\" xmlns:X=\"urn:example\">" + c.props() + "</D:propertyupdate>";
+            MockHttpServletResponse resp = request("PROPPATCH", p, Map.of(), body);
+            assertEquals(c.rfc() + ": " + c.props(), 207, resp.getStatus());
+            assertEquals(c.rfc() + ": " + c.props(), c.expected(), propStatuses(resp));
+            assertEquals(c.rfc() + ": " + c.props() + " applied", c.applied() ? 1540256025000L : original, f.lastModified());
+        }
+
+        for (String bad : List.of("<D:propertyupdate xmlns:D=\"DAV:\">", "<D:propertyupdate xmlns:D=\"DAV:\"/>", "<D:propfind xmlns:D=\"DAV:\"><D:allprop/></D:propfind>"))
+            assertEquals("RFC 4918 Section 9.2.1: " + bad, 400, request("PROPPATCH", p, Map.of(), bad).getStatus());
+        assertEquals("RFC 4918 Section 9.2: PROPPATCH on an unmapped URL", 404, request("PROPPATCH", _dir.append("absent.txt"), Map.of(), "<D:propertyupdate xmlns:D=\"DAV:\"><D:set><D:prop><D:x/></D:prop></D:set></D:propertyupdate>").getStatus());
+    }
+
+    /** Property local name to the status code of its propstat */
+    private static Map<String, Integer> propStatuses(MockHttpServletResponse resp) throws Exception
+    {
+        Document doc = XmlBeansUtil.DOCUMENT_BUILDER_FACTORY.newDocumentBuilder().parse(new InputSource(new StringReader(resp.getContentAsString())));
+        Map<String, Integer> statuses = new HashMap<>();
+        NodeList propstats = doc.getElementsByTagNameNS("DAV:", "propstat");
+        for (int i = 0; i < propstats.getLength(); i++)
+        {
+            Element propstat = (Element) propstats.item(i);
+            String status = propstat.getElementsByTagNameNS("DAV:", "status").item(0).getTextContent().trim();
+            int code = Integer.parseInt(status.split(" ")[1]);
+            for (Node n = propstat.getElementsByTagNameNS("DAV:", "prop").item(0).getFirstChild(); null != n; n = n.getNextSibling())
+                if (n instanceof Element e)
+                    statuses.put(e.getLocalName(), code);
+        }
+        return statuses;
+    }
+
+    // RFC 4918 Section 6.1/6.2: shared locks coexist, each with its own token, and an exclusive lock conflicts with any other
+    @Test
+    public void testSharedLocksCoexist() throws Exception
+    {
+        File f = write("shared.txt", DIGITS);
+        Path p = _dir.append("shared.txt");
+        String first = null, second = null, parent = null;
+        try
+        {
+            first = lock(p, "0", "shared");
+            MockHttpServletResponse resp = lockRequest(p, "0", "shared");
+            assertEquals("RFC 4918 Section 6.2: a second shared lock is granted", 200, resp.getStatus());
+            second = resp.getHeader("Lock-Token");
+            assertNotNull("RFC 4918 Section 10.5: each new lock returns its Lock-Token", second);
+            assertNotEquals("RFC 4918 Section 6.5: each lock has its own token", first, second);
+
+            assertEquals("RFC 4918 Section 6.1: an exclusive lock conflicts with a shared one", 423, lockRequest(p, "0", "exclusive").getStatus());
+            assertEquals("RFC 4918 Section 7.5: a write without any of the tokens", 423, request("PUT", p, Map.of(), "changed").getStatus());
+            assertTrue("RFC 4918 Section 7.5: either shared token permits the write", isSuccess(request("PUT", p, Map.of("If", "(" + second + ")"), "changed")));
+            assertEquals("changed", read(f));
+
+            // A depth-infinity lock on the folder is shared with the file's locks; an exclusive one is not
+            parent = lock(_dir, "infinity", "shared");
+            assertEquals("RFC 4918 Section 6.1: an exclusive lock inside a shared folder lock", 423, lockRequest(_dir.append("other.txt"), "0", "exclusive").getStatus());
+        }
+        finally
+        {
+            unlockQuietly(_dir, parent);
+            unlockQuietly(p, second);
+            unlockQuietly(p, first);
+        }
+    }
+
+    // RFC 3986 Section 3.3: sub-delims, ':' and '@' are legal in a path segment, and clients that compare hrefs as strings expect them unencoded.
+    // '+' stays encoded because LabKey decodes Destination with URLDecoder, which would read it as a space.
+    @Test
+    public void testHrefKeepsPathCharactersUnencoded() throws Exception
+    {
+        String name = "a@b:c;d=e,f$g&h'i(j)k*l!m+n o.txt";
+        write(name, DIGITS);
+        MockHttpServletResponse resp = request("PROPFIND", _dir.append(name), Map.of("Depth", "0"), null);
+        assertEquals("RFC 4918 Section 9.1", 207, resp.getStatus());
+        Document doc = XmlBeansUtil.newDocumentBuilder().parse(new InputSource(new StringReader(resp.getContentAsString())));
+        String href = doc.getElementsByTagNameNS("DAV:", "href").item(0).getTextContent();
+        assertTrue("RFC 3986 Section 3.3: " + href, href.endsWith("/a@b:c;d=e,f$g&h'i(j)k*l!m%2Bn%20o.txt"));
     }
 
     // ---- helpers ----
@@ -570,19 +673,29 @@
 
     private static MockHttpServletResponse lockRequest(Path path, String depth) throws Exception
     {
+        return lockRequest(path, depth, "exclusive");
+    }
+
+    private static MockHttpServletResponse lockRequest(Path path, String depth, String scope) throws Exception
+    {
         String body = """
                 <?xml version="1.0" encoding="utf-8" ?>
                 <D:lockinfo xmlns:D="DAV:">
-                  <D:lockscope><D:exclusive/></D:lockscope>
+                  <D:lockscope><D:%s/></D:lockscope>
                   <D:locktype><D:write/></D:locktype>
                   <D:owner>junit</D:owner>
-                </D:lockinfo>""";
+                </D:lockinfo>""".formatted(scope);
         return request("LOCK", path, Map.of("Depth", depth, "Timeout", "Second-30"), body);
     }
 
     private static String lock(Path path, String depth) throws Exception
     {
-        MockHttpServletResponse resp = lockRequest(path, depth);
+        return lock(path, depth, "exclusive");
+    }
+
+    private static String lock(Path path, String depth, String scope) throws Exception
+    {
+        MockHttpServletResponse resp = lockRequest(path, depth, scope);
         assertTrue("LOCK " + path + " got " + resp.getStatus(), isSuccess(resp));
         String token = resp.getHeader("Lock-Token");
         assertNotNull("Lock-Token for " + path, token);
