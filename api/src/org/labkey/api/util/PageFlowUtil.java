@@ -132,6 +132,7 @@ import java.lang.reflect.Proxy;
 import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -2551,24 +2552,24 @@ public class PageFlowUtil
         return script;
     }
 
-    // Browsers decode by a byte order mark ahead of any declared charset, and ISO-2022 escapes switch charsets mid-file; either can hide markup from a UTF-8 decode
+    // ISO-2022 escapes switch charsets mid-file, which can hide markup from a UTF-8 decode
     private static void findHtmlScript(byte[] content, List<String> script)
     {
-        if (startsWith(content, ByteOrderMark.UTF_16LE) || startsWith(content, ByteOrderMark.UTF_16BE))
-            script.add("HTML saved as UTF-16 can't be checked for script; save it as UTF-8.");
-        else if (ArrayUtils.contains(content, (byte) 0x1B))
+        String html;
+        try (Reader reader = Readers.getBrowserBOMDetectingUnbufferedReader(new ByteArrayInputStream(content)))
+        {
+            html = IOUtils.toString(reader);
+        }
+        catch (IOException e)
+        {
+            script.add("Unable to complete script check: " + e.getMessage());
+            return;
+        }
+
+        if (html.indexOf('\u001B') >= 0)
             script.add("HTML can't contain escape characters, which some character sets use to switch encodings.");
         else
-        {
-            int offset = startsWith(content, ByteOrderMark.UTF_8) ? ByteOrderMark.UTF_8.length() : 0;
-            validateHtml(new String(content, offset, content.length - offset, StringUtilsLabKey.DEFAULT_CHARSET), new ArrayList<>(), script);
-        }
-    }
-
-    private static boolean startsWith(byte[] content, ByteOrderMark bom)
-    {
-        byte[] prefix = bom.getBytes();
-        return content.length >= prefix.length && Arrays.equals(content, 0, prefix.length, prefix, 0, prefix.length);
+            validateHtml(html, new ArrayList<>(), script);
     }
 
     private static void findSvgScript(byte[] content, Collection<String> script)
@@ -3485,8 +3486,17 @@ public class PageFlowUtil
             assertEquals(List.of(), findScriptInFile(html, ArrayUtils.addAll(ByteOrderMark.UTF_8.getBytes(), good)));
 
             String script = "<html><body><script>alert(1)</script></body></html>";
-            assertFalse("UTF-16LE", findScriptInFile(html, ArrayUtils.addAll(ByteOrderMark.UTF_16LE.getBytes(), script.getBytes(StandardCharsets.UTF_16LE))).isEmpty());
-            assertFalse("UTF-16BE", findScriptInFile(html, ArrayUtils.addAll(ByteOrderMark.UTF_16BE.getBytes(), script.getBytes(StandardCharsets.UTF_16BE))).isEmpty());
+            // U+011B encodes as 1B 01 in UTF-16LE, which mustn't read as an escape
+            String safe = "<html><body><p>\u011B</p></body></html>";
+            for (ByteOrderMark bom : List.of(ByteOrderMark.UTF_16LE, ByteOrderMark.UTF_16BE))
+            {
+                Charset charset = Charset.forName(bom.getCharsetName());
+                assertFalse(bom.getCharsetName(), findScriptInFile(html, ArrayUtils.addAll(bom.getBytes(), script.getBytes(charset))).isEmpty());
+                assertEquals(bom.getCharsetName(), List.of(), findScriptInFile(html, ArrayUtils.addAll(bom.getBytes(), safe.getBytes(charset))));
+            }
+            // Browsers ignore UTF-32 BOMs, so a UTF-32LE BOM decodes as UTF-16LE
+            byte[] utf32LeBom = ArrayUtils.addAll(ByteOrderMark.UTF_32LE.getBytes(), script.getBytes(StandardCharsets.UTF_16LE));
+            assertFalse("UTF-32LE BOM", findScriptInFile(html, utf32LeBom).isEmpty());
             // In ISO-2022-JP the "<!--" is two JIS characters, so a browser runs the script that a UTF-8 decode sees inside a comment
             String iso2022 = "<html><head><meta charset=\"iso-2022-jp\"></head><body>\u001B$B<!--\u001B(B<script>alert(1)</script></body></html>";
             assertFalse("ISO-2022-JP", findScriptInFile(html, iso2022.getBytes(StandardCharsets.US_ASCII)).isEmpty());
