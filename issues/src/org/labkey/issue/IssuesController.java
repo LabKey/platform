@@ -2607,7 +2607,7 @@ public class IssuesController extends SpringActionController
             assertTrue(table.hasPermission(folderAdmin, DeletePermission.class));
             QueryUpdateService qus = table.getUpdateService();
             assertNotNull(qus);
-            assertThrows(UnsupportedOperationException.class, () -> qus.deleteRows(folderAdmin, mine, List.of(Map.of("IssueId", myIssueId)), null, null));
+            assertThrows(UnauthorizedException.class, () -> qus.deleteRows(folderAdmin, mine, List.of(Map.of("IssueId", myIssueId)), null, null));
 
             qus.truncateRows(folderAdmin, mine, null, null);
             assertNull("Issue should be gone after truncate", IssueManager.getIssue(mine, admin, myIssueId));
