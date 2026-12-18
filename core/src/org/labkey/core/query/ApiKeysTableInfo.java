@@ -15,7 +15,6 @@
  */
 package org.labkey.core.query;
 
-import org.apache.commons.lang3.time.DateUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
@@ -23,14 +22,12 @@ import org.junit.Test;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.CompareType;
 import org.labkey.api.data.ContainerManager;
-import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.DataColumn;
 import org.labkey.api.data.JdbcType;
 import org.labkey.api.data.MutableColumnInfo;
 import org.labkey.api.data.RenderContext;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
-import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.query.ExprColumn;
@@ -63,8 +60,6 @@ public class ApiKeysTableInfo extends FilteredTable<CoreQuerySchema>
     public static final String STATUS_COLUMN_NAME = "Status";
     public static final String STATUS_ACTIVE = "Active";
     public static final String STATUS_EXPIRED = "Expired";
-    public static final String STATUS_REVOKED = "Revoked";
-    public static final int EXPIRED_KEY_VISIBLE_DAYS = 30;
 
     public ApiKeysTableInfo(@NotNull CoreQuerySchema schema, boolean filterToCurrentUser)
     {
@@ -73,11 +68,8 @@ public class ApiKeysTableInfo extends FilteredTable<CoreQuerySchema>
         MutableColumnInfo createdBy = addWrapColumn(getRealTable().getColumn("CreatedBy"));
         addWrapColumn(getRealTable().getColumn("Created"));
         ColumnInfo expiration = addWrapColumn(getRealTable().getColumn("Expiration"));
-        Date now = new Date();
-        // A revoked key keeps its row but loses its hash
         SQLFragment status = SQLFragment.unsafe("CASE WHEN ")
-            .appendDottedIdentifiers(ExprColumn.STR_TABLE_ALIAS, "Crypt").unsafeAppend(" IS NULL THEN ? WHEN ", STATUS_REVOKED)
-            .appendDottedIdentifiers(ExprColumn.STR_TABLE_ALIAS, "Expiration").unsafeAppend(" <= ? THEN ? ELSE ? END", now, STATUS_EXPIRED, STATUS_ACTIVE);
+            .appendDottedIdentifiers(ExprColumn.STR_TABLE_ALIAS, "Expiration").unsafeAppend(" <= ? THEN ? ELSE ? END", new Date(), STATUS_EXPIRED, STATUS_ACTIVE);
         addColumn(new ExprColumn(this, STATUS_COLUMN_NAME, status, JdbcType.VARCHAR, expiration));
         addWrapColumn(getRealTable().getColumn("LastUsed"));
         addWrapColumn(getRealTable().getColumn("Description"));
@@ -101,9 +93,6 @@ public class ApiKeysTableInfo extends FilteredTable<CoreQuerySchema>
             setTitle("User API Keys");
             createdBy.setHidden(true);
             addCondition(new SimpleFilter(createdBy.getFieldKey(), schema.getUser().getUserId(), CompareType.EQUAL));
-            // Revoked keys, and keys long expired, stay in the database for audit history but leave the user's list
-            Date cutoff = DateUtils.addDays(now, -EXPIRED_KEY_VISIBLE_DAYS);
-            addCondition(SQLFragment.unsafe("Crypt IS NOT NULL AND (Expiration IS NULL OR Expiration > ?)", cutoff), expiration.getFieldKey());
         }
     }
 
@@ -136,22 +125,18 @@ public class ApiKeysTableInfo extends FilteredTable<CoreQuerySchema>
     public static class TestCase extends Assert
     {
         @Test
-        public void testExpiredKeysInUserList()
+        public void testStatus()
         {
             User user = TestContext.get().getUser();
             int active = ApiKeyManager.get().createKeyWithRowId(user, 60, "ApiKeysTableInfo.TestCase", null).rowId();
             int expired = ApiKeyManager.get().createKeyWithRowId(user, 0, "ApiKeysTableInfo.TestCase", null).rowId();
-            int longExpired = ApiKeyManager.get().createKeyWithRowId(user, 0, "ApiKeysTableInfo.TestCase", null).rowId();
-            Table.update(user, CoreSchema.getInstance().getTableAPIKeys(), Map.of("Expiration", DateUtils.addDays(new Date(), -EXPIRED_KEY_VISIBLE_DAYS - 1)), longExpired);
-            int revoked = ApiKeyManager.get().createKeyWithRowId(user, 60, "ApiKeysTableInfo.TestCase", null).rowId();
-            ApiKeyManager.get().deleteKey(user, revoked);
-            List<Integer> rowIds = List.of(active, expired, longExpired, revoked);
+            List<Integer> rowIds = List.of(active, expired);
 
             try
             {
                 CoreQuerySchema schema = new CoreQuerySchema(user, ContainerManager.getRoot());
-                assertEquals(Map.of(active, STATUS_ACTIVE, expired, STATUS_EXPIRED), getStatuses(schema, CoreQuerySchema.USER_API_KEYS_TABLE_NAME, rowIds));
-                assertEquals(Map.of(active, STATUS_ACTIVE, expired, STATUS_EXPIRED, longExpired, STATUS_EXPIRED, revoked, STATUS_REVOKED), getStatuses(schema, CoreQuerySchema.API_KEYS_TABLE_NAME, rowIds));
+                for (String tableName : List.of(CoreQuerySchema.USER_API_KEYS_TABLE_NAME, CoreQuerySchema.API_KEYS_TABLE_NAME))
+                    assertEquals(tableName, Map.of(active, STATUS_ACTIVE, expired, STATUS_EXPIRED), getStatuses(schema, tableName, rowIds));
             }
             finally
             {

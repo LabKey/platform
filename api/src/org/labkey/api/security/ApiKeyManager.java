@@ -17,6 +17,7 @@ package org.labkey.api.security;
 
 import jakarta.servlet.http.HttpSession;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.time.DateUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -34,6 +35,7 @@ import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.Table;
+import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.query.FieldKey;
@@ -57,6 +59,7 @@ import org.labkey.api.settings.StartupPropertyEntry;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.StringUtilsLabKey;
+import org.labkey.api.util.SystemMaintenance.MaintenanceTask;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.UnauthorizedException;
@@ -83,6 +86,7 @@ public class ApiKeyManager
     private static final TransactionKind TRANSACTION_KIND = () -> "APIKEY";
 
     public static final String API_KEY_ROW_ID = "apiKeyRowID";
+    public static final int EXPIRED_KEY_RETENTION_DAYS = 30;
 
     public static ApiKeyManager get()
     {
@@ -166,15 +170,13 @@ public class ApiKeyManager
         return new CreatedApiKey(apiKey, asInteger(inserted.get("RowId")));
     }
 
-    // Rows are never deleted: audit events reference keys by RowId. "Deleting" a key clears its hash, which revokes it.
-
-    // Revoke a single API key and clear any active sessions that were established using it
+    // Delete a single API key and clear any active sessions that were established using it
     public void deleteKey(String apiKey)
     {
         deleteKeys(new SimpleFilter(FieldKey.fromParts("Crypt"), crypt(apiKey)));
     }
 
-    // Revoke a single API key by RowId, ignoring keys that belong to other users, and clear any active sessions that were established using it
+    // Delete a single API key by RowId, ignoring keys that belong to other users, and clear any active sessions that were established using it
     public void deleteKey(@NotNull User user, int rowId)
     {
         SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("RowId"), rowId);
@@ -182,28 +184,35 @@ public class ApiKeyManager
         deleteKeys(filter);
     }
 
-    // Revoke all API keys that match the filter and clear all active sessions that were established using them
+    // Delete all API keys that match the filter and clear all active sessions that were established using them
     public void deleteKeys(Filter filter)
     {
-        SimpleFilter notRevoked = new SimpleFilter(filter);
-        notRevoked.addCondition(FieldKey.fromParts("Crypt"), null, CompareType.NONBLANK);
-
         try (Transaction t = CoreSchema.getInstance().getScope().beginTransaction(TRANSACTION_KIND))
         {
-            new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), notRevoked, null)
-                .forEach(ApiKeyAuthentication.class, auth -> deleteKeyAndSessions(auth.getUser(), auth.rowId()));
+            new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), filter, null)
+                .forEach(ApiKeyAuthentication.class, auth -> {
+                    Table.delete(CoreSchema.getInstance().getTableAPIKeys(), auth.rowId());
+                    invalidateSessions(auth.getUser(), auth.rowId());
+                });
             t.commit();
         }
     }
 
-    // Revoke a single API key and clear all active sessions that were established using it
-    private void deleteKeyAndSessions(User user, int rowId)
+    // Expired keys stay listed for EXPIRED_KEY_RETENTION_DAYS so their owners can see what expired, but their sessions end now
+    private void purgeExpiredKeys()
     {
-        SQLFragment sql = SQLFragment.unsafe("UPDATE ")
-            .append(CoreSchema.getInstance().getTableAPIKeys())
-            .unsafeAppend(" SET Crypt = NULL WHERE RowId = ?")
-            .add(rowId);
-        new SqlExecutor(CoreSchema.getInstance().getScope()).execute(sql);
+        Date now = new Date();
+        Date cutoff = DateUtils.addDays(now, -EXPIRED_KEY_RETENTION_DAYS);
+        SimpleFilter retained = new SimpleFilter(FieldKey.fromParts("Expiration"), now, CompareType.LTE);
+        retained.addCondition(FieldKey.fromParts("Expiration"), cutoff, CompareType.GT);
+        new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), retained, null)
+            .forEach(ApiKeyAuthentication.class, auth -> invalidateSessions(auth.getUser(), auth.rowId()));
+        deleteKeys(new SimpleFilter(FieldKey.fromParts("Expiration"), cutoff, CompareType.LTE));
+    }
+
+    // Clear all active sessions that were established using an API key
+    private void invalidateSessions(User user, int rowId)
+    {
         UserManager.handleSessionsForUser(user, new SessionHandler()
         {
             @Override
@@ -393,11 +402,27 @@ public class ApiKeyManager
 
             ApiKeyManager.get().deleteKey(user, created.rowId());
             assertNull(ApiKeyManager.get().lookUpApiKey(created.apiKey()));
+        }
 
-            Map<String, Object> row = new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), Set.of("Crypt", "Description"), new SimpleFilter(FieldKey.fromParts("RowId"), created.rowId()), null).getMap();
-            assertNotNull("Revoked key's row must be kept for audit history", row);
-            assertNull(row.get("Crypt"));
-            assertEquals("Created by ApiKeyManager.TestCase", row.get("Description"));
+        @Test
+        public void testPurgeKeepsRecentlyExpiredKeys()
+        {
+            User user = TestContext.get().getUser();
+            TableInfo table = CoreSchema.getInstance().getTableAPIKeys();
+            int expired = ApiKeyManager.get().createKeyWithRowId(user, 0, "Created by ApiKeyManager.TestCase", null).rowId();
+            int longExpired = ApiKeyManager.get().createKeyWithRowId(user, 0, "Created by ApiKeyManager.TestCase", null).rowId();
+            Table.update(user, table, Map.of("Expiration", DateUtils.addDays(new Date(), -EXPIRED_KEY_RETENTION_DAYS - 1)), longExpired);
+
+            try
+            {
+                ApiKeyManager.get().purgeExpiredKeys();
+                assertTrue(new TableSelector(table, new SimpleFilter(FieldKey.fromParts("RowId"), expired), null).exists());
+                assertFalse(new TableSelector(table, new SimpleFilter(FieldKey.fromParts("RowId"), longExpired), null).exists());
+            }
+            finally
+            {
+                ApiKeyManager.get().deleteKeys(new SimpleFilter(FieldKey.fromParts("RowId"), List.of(expired, longExpired), CompareType.IN));
+            }
         }
 
         @Test
@@ -562,6 +587,33 @@ public class ApiKeyManager
             assertTrue(restrictedUser instanceof PermissionsRestrictedUser);
 
             return new UserAndKey(restrictedUser, apiKey);
+        }
+    }
+
+    public static class ApiKeyMaintenanceTask implements MaintenanceTask
+    {
+        @Override
+        public String getDescription()
+        {
+            return "Purge expired API keys";
+        }
+
+        @Override
+        public String getName()
+        {
+            return "PurgeExpiredApiKeys";
+        }
+
+        @Override
+        public void run(Logger log)
+        {
+            ApiKeyManager.get().purgeExpiredKeys();
+        }
+
+        @Override
+        public boolean canDisable()
+        {
+            return false;
         }
     }
 }
