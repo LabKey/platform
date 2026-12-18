@@ -17,6 +17,7 @@ package org.labkey.api.security;
 
 import jakarta.servlet.http.HttpSession;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.time.DateUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -32,11 +33,9 @@ import org.labkey.api.data.DbScope.TransactionKind;
 import org.labkey.api.data.Filter;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
-import org.labkey.api.data.SimpleFilter.FilterClause;
-import org.labkey.api.data.SimpleFilter.NotClause;
-import org.labkey.api.data.SimpleFilter.SQLClause;
 import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.Table;
+import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.query.FieldKey;
@@ -87,6 +86,7 @@ public class ApiKeyManager
     private static final TransactionKind TRANSACTION_KIND = () -> "APIKEY";
 
     public static final String API_KEY_ROW_ID = "apiKeyRowID";
+    public static final int EXPIRED_KEY_RETENTION_DAYS = 30;
 
     public static ApiKeyManager get()
     {
@@ -190,15 +190,30 @@ public class ApiKeyManager
         try (Transaction t = CoreSchema.getInstance().getScope().beginTransaction(TRANSACTION_KIND))
         {
             new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), filter, null)
-                .forEach(ApiKeyAuthentication.class, auth -> deleteKeyAndSessions(auth.getUser(), auth.rowId()));
+                .forEach(ApiKeyAuthentication.class, auth -> {
+                    Table.delete(CoreSchema.getInstance().getTableAPIKeys(), auth.rowId());
+                    invalidateSessions(auth.getUser(), auth.rowId());
+                });
             t.commit();
         }
     }
 
-    // Delete a single API key and clear all active sessions that were established using it
-    private void deleteKeyAndSessions(User user, int rowId)
+    // Expired keys stay listed for EXPIRED_KEY_RETENTION_DAYS so their owners can see what expired, but their sessions end at the first run after expiry
+    private void purgeExpiredKeys()
     {
-        Table.delete(CoreSchema.getInstance().getTableAPIKeys(), rowId);
+        Date now = new Date();
+        // Two days, not one, so a skipped nightly run doesn't leave sessions alive until purge
+        SimpleFilter recentlyExpired = new SimpleFilter(FieldKey.fromParts("Expiration"), now, CompareType.LTE);
+        recentlyExpired.addCondition(FieldKey.fromParts("Expiration"), DateUtils.addDays(now, -2), CompareType.GT);
+        new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), recentlyExpired, null)
+            .forEach(ApiKeyAuthentication.class, auth -> invalidateSessions(auth.getUser(), auth.rowId()));
+        Date cutoff = DateUtils.addDays(now, -EXPIRED_KEY_RETENTION_DAYS);
+        deleteKeys(new SimpleFilter(FieldKey.fromParts("Expiration"), cutoff, CompareType.LTE));
+    }
+
+    // Clear all active sessions that were established using an API key
+    private void invalidateSessions(User user, int rowId)
+    {
         UserManager.handleSessionsForUser(user, new SessionHandler()
         {
             @Override
@@ -242,8 +257,13 @@ public class ApiKeyManager
         }
     }
 
-    public record ApiKeyAuthentication(int createdBy, int rowId, @Nullable Class<? extends Role> restrictionRole, @Nullable String description)
+    public record ApiKeyAuthentication(int createdBy, int rowId, @Nullable Class<? extends Role> restrictionRole, @Nullable String description, @Nullable Date expiration)
     {
+        public boolean isExpired()
+        {
+            return null != expiration && !expiration.after(new Date());
+        }
+
         public @Nullable User getUser()
         {
             User user = UserManager.getUser(createdBy());
@@ -268,18 +288,27 @@ public class ApiKeyManager
      * Returns a record containing the User associated with the supplied API key and the API key's rowID, if API key is
      * valid. User could be inactive.
      * @param apiKey The API key to validate
-     * @return An ApiKeyAuthentication associated with the API key or null if API key is invalid
+     * @return An ApiKeyAuthentication associated with the API key or null if API key is invalid or expired
      */
     public @Nullable ApiKeyAuthentication authenticateFromApiKey(@NotNull String apiKey)
     {
-        SimpleFilter filter = new SimpleFilter(getStillValidClause());
-        filter.addCondition(FieldKey.fromParts("Crypt"), crypt(apiKey));
+        ApiKeyAuthentication ret = lookUpApiKey(apiKey);
+        return null == ret || ret.isExpired() ? null : ret;
+    }
+
+    /**
+     * Looks up a key whether or not it has expired. Callers must check {@link ApiKeyAuthentication#isExpired()}; checking
+     * it here, after the lookup, keeps expired and unknown keys equally slow to reject.
+     */
+    public @Nullable ApiKeyAuthentication lookUpApiKey(@NotNull String apiKey)
+    {
+        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("Crypt"), crypt(apiKey));
 
         ApiKeyAuthentication ret;
 
         try (Transaction t = CoreSchema.getInstance().getScope().beginTransaction(TRANSACTION_KIND))
         {
-            ret = new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), Set.of("CreatedBy", "RowId", "RestrictionRole", "Description"), filter, null).getObject(ApiKeyAuthentication.class);
+            ret = new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), Set.of("CreatedBy", "RowId", "RestrictionRole", "Description", "Expiration"), filter, null).getObject(ApiKeyAuthentication.class);
             t.commit();
         }
 
@@ -336,11 +365,6 @@ public class ApiKeyManager
         return Crypt.SHA256.digestWithPrefix(apiKey);
     }
 
-    private static FilterClause getStillValidClause()
-    {
-        return new SQLClause(SQLFragment.unsafe("Expiration IS NULL OR Expiration > ?", new Date()), FieldKey.fromParts("Expiration"));
-    }
-
     public static class TestCase extends Assert
     {
         @Test
@@ -378,7 +402,28 @@ public class ApiKeyManager
             assertNotNull("Another user's key must not be deleted", ApiKeyManager.get().authenticateFromApiKey(created.apiKey()));
 
             ApiKeyManager.get().deleteKey(user, created.rowId());
-            assertNull(ApiKeyManager.get().authenticateFromApiKey(created.apiKey()));
+            assertNull(ApiKeyManager.get().lookUpApiKey(created.apiKey()));
+        }
+
+        @Test
+        public void testPurgeKeepsRecentlyExpiredKeys()
+        {
+            User user = TestContext.get().getUser();
+            TableInfo table = CoreSchema.getInstance().getTableAPIKeys();
+            int expired = ApiKeyManager.get().createKeyWithRowId(user, 0, "Created by ApiKeyManager.TestCase", null).rowId();
+            int longExpired = ApiKeyManager.get().createKeyWithRowId(user, 0, "Created by ApiKeyManager.TestCase", null).rowId();
+            Table.update(user, table, Map.of("Expiration", DateUtils.addDays(new Date(), -EXPIRED_KEY_RETENTION_DAYS - 1)), longExpired);
+
+            try
+            {
+                ApiKeyManager.get().purgeExpiredKeys();
+                assertTrue(new TableSelector(table, new SimpleFilter(FieldKey.fromParts("RowId"), expired), null).exists());
+                assertFalse(new TableSelector(table, new SimpleFilter(FieldKey.fromParts("RowId"), longExpired), null).exists());
+            }
+            finally
+            {
+                ApiKeyManager.get().deleteKeys(new SimpleFilter(FieldKey.fromParts("RowId"), List.of(expired, longExpired), CompareType.IN));
+            }
         }
 
         @Test
@@ -398,6 +443,38 @@ public class ApiKeyManager
                 List<UserManager.UserAuditEvent> events = AuditLogService.get().getAuditEvents(ContainerManager.getRoot(), user, UserManager.USER_AUDIT_EVENT, filter, null);
                 assertEquals(1, events.size());
                 assertEquals(user.getEmail() + " " + UserManager.UserAuditEvent.LOGGED_IN + " successfully via " + UserManager.UserAuditEvent.API_KEY + " (\"" + description + "\").", events.getFirst().getComment());
+            }
+            finally
+            {
+                ApiKeyManager.get().deleteKey(apiKey);
+            }
+        }
+
+        @Test
+        public void testExpiredKeyNamesOwnerOnlyInAudit() throws InvalidEmailException
+        {
+            User user = TestContext.get().getUser();
+            String description = "ApiKeyManager.TestCase " + GUID.makeGUID();
+            String apiKey = ApiKeyManager.get().createKey(user, 0, description);
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.setRemoteAddr("10.0.2." + (int) (Math.random() * 256));
+
+            try
+            {
+                ApiKeyAuthentication auth = ApiKeyManager.get().lookUpApiKey(apiKey);
+                assertNotNull(auth);
+                assertTrue(auth.isExpired());
+                assertNull(ApiKeyManager.get().authenticateFromApiKey(apiKey));
+
+                PrimaryAuthenticationResult result = AuthenticationManager.authenticate(request, SecurityManager.API_KEY, apiKey, null, true);
+                assertEquals(AuthenticationStatus.ExpiredApiKey, result.getStatus());
+                String message = result.getStatusErrorMessage(AuthenticationManager.DisplayLocation.API);
+                assertEquals("The API key you provided has expired.", message);
+
+                SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("Comment"), description, CompareType.CONTAINS);
+                List<UserManager.UserAuditEvent> events = AuditLogService.get().getAuditEvents(ContainerManager.getRoot(), user, UserManager.USER_AUDIT_EVENT, filter, null);
+                assertEquals(1, events.size());
+                assertTrue(events.getFirst().getComment(), events.getFirst().getComment().startsWith(user.getEmail() + " failed to login: expired API key (\"" + description + "\")"));
             }
             finally
             {
@@ -531,8 +608,7 @@ public class ApiKeyManager
         @Override
         public void run(Logger log)
         {
-            // Delete all rows that are no longer valid (expired)
-            ApiKeyManager.get().deleteKeys(new SimpleFilter(new NotClause(getStillValidClause())));
+            ApiKeyManager.get().purgeExpiredKeys();
         }
 
         @Override
