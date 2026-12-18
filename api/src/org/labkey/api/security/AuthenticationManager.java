@@ -1373,9 +1373,13 @@ public class AuthenticationManager
     private static final Cache<Integer, RateLimiter> apiKeyAddrLimiter = CacheManager.getCache(Integer.class, 1001, TimeUnit.MINUTES.toMillis(5), "API key limiter");
     private static final CacheLoader<Integer, RateLimiter> apiKeyAddrLoader = (key, _) -> new RateLimiter("API key limiter: " + key, new Rate(60, TimeUnit.MINUTES));
 
+    // Longer delays pause the login instead of sleeping
+    private static final long MAX_LOGIN_DELAY = TimeUnit.SECONDS.toMillis(15);
+
+    // RateLimiter reports a delay after two attempts in one second, so refuse only past the delay that pauses password logins
     private static boolean isApiKeyAddressOverLimit(HttpServletRequest request)
     {
-        return apiKeyAddrLimiter.get(getIntCacheKey(request.getRemoteAddr()), request, apiKeyAddrLoader).tryAdd(1) > 0;
+        return apiKeyAddrLimiter.get(getIntCacheKey(request.getRemoteAddr()), request, apiKeyAddrLoader).tryAdd(1) > MAX_LOGIN_DELAY;
     }
 
     // For display only: any client can set X-Forwarded-For, so never key a limiter or throttle on it
@@ -1441,7 +1445,7 @@ public class AuthenticationManager
             return new PrimaryAuthenticationResult(AuthenticationStatus.LoginDisabled, e.getMessage());
         }
 
-        if (delay > 15*1000)
+        if (delay > MAX_LOGIN_DELAY)
             return new PrimaryAuthenticationResult(AuthenticationStatus.LoginPaused);
         if (delay > 0)
             try {Thread.sleep(delay);}catch(InterruptedException x){/* */}
