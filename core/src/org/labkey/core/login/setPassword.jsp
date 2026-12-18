@@ -125,10 +125,6 @@
             <labkey:input type="hidden" name="verification" value="<%=bean.form.getVerification()%>"/>
         <% }
 
-        if (null != bean.form.getMessage()) { %>
-            <labkey:input type="hidden" name="message" value="<%=bean.form.getMessage()%>"/>
-        <% }
-
         if (bean.form.getSkipProfile()) { %>
             <labkey:input type="hidden" name="skipProfile" value="1"/>
         <% }

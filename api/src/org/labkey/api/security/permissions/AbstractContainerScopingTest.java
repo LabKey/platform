@@ -41,7 +41,9 @@ import org.labkey.api.util.Pair;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.ViewServlet;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockHttpSession;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -265,6 +267,14 @@ public abstract class AbstractContainerScopingTest extends Assert
     protected MockHttpServletResponse postForm(ActionURL url, User user, Map<String, String> parameters) throws Exception
     {
         return ViewServlet.POST(url, user, FORM_HEADERS, PageFlowUtil.toQueryString(parameters.entrySet()));
+    }
+
+    /** Like {@link #postForm(ActionURL, User, Map)}, but as guest in {@code session}, for login flows that span requests */
+    protected MockHttpServletResponse postForm(ActionURL url, MockHttpSession session, Map<String, String> parameters) throws Exception
+    {
+        MockHttpServletRequest request = (MockHttpServletRequest)ViewServlet.mockRequest("POST", url, User.guest, FORM_HEADERS, PageFlowUtil.toQueryString(parameters.entrySet()));
+        request.setSession(session);
+        return ViewServlet.mockDispatch(request, null);
     }
 
     /** Dispatch a JSON POST to a {@code @Marshal(Jackson)} API action, with {@code body} supplied as the request body. */
