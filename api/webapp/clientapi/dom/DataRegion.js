@@ -1691,7 +1691,7 @@ if (!LABKEY.DataRegions) {
                     _getShowAllSelector(this).click(this.showAllRows.bind(this));
 
                     if (_isMaxRowsAllRows(this) && this.totalRows > this.maxRows) {
-                        this.addMessage('<span><b>Show all:</b> Displaying the first ' + ALL_ROWS_MAX.toLocaleString() + ' rows. Use paging to see more results.</span>');
+                        this.addMessage(_getShowAllLimitMessage());
                     }
 
                     for (var key in offsetIds) {
@@ -1799,6 +1799,10 @@ if (!LABKEY.DataRegions) {
 
     var _isMaxRowsAllRows = function(region) {
         return region.maxRows === ALL_ROWS_MAX;
+    };
+
+    var _getShowAllLimitMessage = function() {
+        return '<span><b>Show all:</b> Displaying the first ' + ALL_ROWS_MAX.toLocaleString() + ' rows. Use paging to see more results.</span>';
     };
 
     /**
@@ -3847,6 +3851,11 @@ if (!LABKEY.DataRegions) {
                     if (showLast) {
                         _getShowLastSelector(region).parent('li').removeClass('disabled');
                         _getShowAllSelector(region).parent('li').removeClass('disabled');
+                    }
+
+                    // msgbox directly, since addMessage would close an open panel
+                    if (_isMaxRowsAllRows(region) && region.totalRows > region.maxRows && region.msgbox) {
+                        region.msgbox.addMessage(_getShowAllLimitMessage());
                     }
                 }
                 // note: use _getFormSelector instead of _getBarSelector so that we get the floating header as well
