@@ -111,7 +111,7 @@ public abstract class AbstractAuditHandler implements AuditHandler
     }
 
     /** Return false to drop the detailed record of an update that changed no audited field */
-    protected boolean isUnchangedUpdateAudited(DetailedAuditTypeEvent event, @Nullable Map<String, Object> providedValues)
+    protected boolean isUnchangedUpdateAudited(DetailedAuditTypeEvent event, Map<String, Object> row, @Nullable Map<String, Object> providedValues)
     {
         return true;
     }
@@ -214,7 +214,7 @@ public abstract class AbstractAuditHandler implements AuditHandler
                                 break;
                             }
                         }
-                        if (changed || isUnchangedUpdateAudited(event, providedValueRow))
+                        if (changed || isUnchangedUpdateAudited(event, row, providedValueRow))
                         {
                             batch.add(event);
                             if (batch.size() >= BatchSize.get(AUDIT))

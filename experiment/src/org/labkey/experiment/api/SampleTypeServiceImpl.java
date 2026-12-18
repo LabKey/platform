@@ -1330,11 +1330,17 @@ public class SampleTypeServiceImpl extends AbstractAuditHandler implements Sampl
         return createAuditRecord(c, tInfo, getCommentDetailed(action, !existingRow.isEmpty()), userComment, action, row, existingRow, providedValues);
     }
 
+    private static final Set<String> STORAGE_COLUMNS = InventoryService.InventoryStatusColumn.namesAndLabels();
+
     /** GH Issue 1884: storage-only updates would otherwise add an empty "Sample was updated." timeline event; keep it for a comment or a re-entered amount */
     @Override
-    protected boolean isUnchangedUpdateAudited(DetailedAuditTypeEvent event, @Nullable Map<String, Object> providedValues)
+    protected boolean isUnchangedUpdateAudited(DetailedAuditTypeEvent event, Map<String, Object> row, @Nullable Map<String, Object> providedValues)
     {
-        return StringUtils.isNotBlank(event.getUserComment()) || (providedValues != null && !providedValues.isEmpty());
+        // Only called when no sample field changed. Without storage columns, keep the event so a re-imported file still lists
+        // its samples on the "Samples Imported" page; with any storage column, this was a storage-only change, so skip it.
+        return StringUtils.isNotBlank(event.getUserComment())
+                || (providedValues != null && !providedValues.isEmpty())
+                || row.keySet().stream().noneMatch(STORAGE_COLUMNS::contains);
     }
 
     @Override
