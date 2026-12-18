@@ -415,6 +415,10 @@ public class ApiKeyManager
 
             try
             {
+                // A short burst, such as a retried request, still gets the real reason
+                for (int i = 0; i < 10; i++)
+                    assertEquals("attempt " + i, AuthenticationStatus.BadApiKey, AuthenticationManager.authenticate(request, SecurityManager.API_KEY, "bogus" + GUID.makeGUID(), null, true).getStatus());
+
                 AuthenticationStatus status = null;
                 for (int i = 0; i < 200 && status != AuthenticationStatus.LoginPaused; i++)
                     status = AuthenticationManager.authenticate(request, SecurityManager.API_KEY, "bogus" + GUID.makeGUID(), null, true).getStatus();
