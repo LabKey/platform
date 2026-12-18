@@ -75,6 +75,8 @@ import org.labkey.api.query.UserSchemaAction;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.AdminConsoleAction;
 import org.labkey.api.security.AuthenticationManager;
+import org.labkey.api.security.AuthenticationManager.AuthenticationStatus;
+import org.labkey.api.security.AuthenticationManager.PrimaryAuthenticationResult;
 import org.labkey.api.security.AvatarThumbnailProvider;
 import org.labkey.api.security.Group;
 import org.labkey.api.security.LimitActiveUsersService;
@@ -139,8 +141,6 @@ import org.labkey.api.view.VBox;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.WebPartView;
 import org.labkey.api.view.template.PageConfig;
-import org.labkey.core.login.DbLoginConfiguration;
-import org.labkey.core.login.DbLoginManager;
 import org.labkey.core.login.LoginController;
 import org.labkey.core.query.CoreQuerySchema;
 import org.labkey.core.query.UserAuditProvider;
@@ -2016,8 +2016,8 @@ public class UserController extends SpringActionController
                     }
 
                     String userEmail = userToChange.getEmail();
-                    boolean isAuthenticated = authenticate(userEmail, form.getPassword(), getViewContext().getActionURL().getReturnUrl(), errors);
-                    if (isAuthenticated)
+                    PrimaryAuthenticationResult result = LoginManager.verifyCurrentPassword(getViewContext().getRequest(), userToChange, form.getPassword());
+                    if (result.getStatus() == AuthenticationStatus.Success)
                     {
                         String verificationToken = LoginManager.createTempPassword();
                         LoginManager.requestEmailChange(userToChange, validRequestedEmail, verificationToken, getUser());
@@ -2032,7 +2032,10 @@ public class UserController extends SpringActionController
                     }
                     else
                     {
-                        errors.reject(ERROR_MSG, "Incorrect password.");
+                        if (result.getStatus() == AuthenticationStatus.BadCredentials)
+                            errors.reject(ERROR_MSG, "Incorrect password.");
+                        else
+                            result.getStatus().addUserErrorMessage(errors, result, null, null, AuthenticationManager.DisplayLocation.WebUI);
                         Container c = getContainer();
                         ActionURL passwordPromptRetryUrl = getChangeEmailURL(c, userToChange);
                         passwordPromptRetryUrl.addParameter("isPasswordPrompt", true);
@@ -2094,31 +2097,6 @@ public class UserController extends SpringActionController
             {
                 return new UserUrlsImpl().getUserDetailsURL(getContainer(), form.getUserId(), form.getReturnUrlHelper());
             }
-        }
-
-        boolean authenticate(String email, String password, URLHelper returnUrlHelper, BindException errors)
-        {
-            try
-            {
-                DbLoginConfiguration configuration = DbLoginManager.getConfiguration();
-                return configuration.getAuthenticationProvider().authenticate(configuration, email, password, returnUrlHelper).isAuthenticated();
-            }
-            catch (InvalidEmailException e)
-            {
-                String defaultDomain = ValidEmail.getDefaultDomain();
-                StringBuilder sb = new StringBuilder();
-                sb.append("Please sign in using your full email address, for example: ");
-                if (!defaultDomain.isEmpty())
-                {
-                    sb.append("employee@");
-                    sb.append(defaultDomain);
-                    sb.append(" or ");
-                }
-                sb.append("employee@domain.com");
-                errors.reject(ERROR_MSG, sb.toString());
-            }
-
-            return false;
         }
 
         @Override
