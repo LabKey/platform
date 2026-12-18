@@ -225,6 +225,13 @@ public class QueryTableInfo extends AbstractTableInfo implements ContainerFilter
         return _relation.getResolvedTables();
     }
 
+
+    /** Real tables in the FROM clauses of this query and the queries nested in it, counted once per use */
+    public int getCountResolvedTables()
+    {
+        return _relation._query.getCountResolvedTables();
+    }
+
     @Override
     public boolean allowQueryTableURLOverrides()
     {
