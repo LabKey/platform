@@ -521,12 +521,9 @@ public class CoreController extends SpringActionController
                 ZipUtil.zipToStream(getViewContext().getResponse(), file, false);
             else
             {
-                // If the URL has requested that the content be sent inline or not (instead of as an attachment), respect that
-                // Otherwise, default to sending as attachment
-                boolean canInline = MimeMap.DEFAULT.allowInlineForFilenameDefault(file.getName());
-                // Default to rendering inline when possible, but let caller force download as an attachment
-                boolean asAttachment = !canInline || (form.getInline() != null && !form.getInline().booleanValue());
-                PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), asAttachment);
+                // GH Issue 1972: download unless the URL asks for inline=true and the type may open in the browser
+                boolean inline = Boolean.TRUE.equals(form.getInline()) && MimeMap.DEFAULT.allowInlineForFilenameDefault(file.getName());
+                PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), !inline);
             }
             return null;
         }

@@ -1798,11 +1798,18 @@ public class ExperimentController extends SpringActionController
 
             return new Pair<>(parent, form.getName());
         }
+
+        @Override
+        protected boolean allowInline()
+        {
+            return true;
+        }
     }
 
     public static class AttachmentForm extends LsidForm implements BaseDownloadAction.InlineDownloader
     {
         private String _name;
+        private boolean _inline = false;
 
         public String getName()
         {
@@ -1812,6 +1819,17 @@ public class ExperimentController extends SpringActionController
         public void setName(String name)
         {
             _name = name;
+        }
+
+        @Override
+        public boolean isInline()
+        {
+            return _inline;
+        }
+
+        public void setInline(boolean inline)
+        {
+            _inline = inline;
         }
     }
 

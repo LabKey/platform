@@ -25,6 +25,7 @@ public class AttachmentForm implements BaseDownloadAction.InlineDownloader
 {
     private String _entityId = null;
     private String _name = null;
+    private boolean _inline = false;
 
     public String getEntityId()
     {
@@ -44,5 +45,16 @@ public class AttachmentForm implements BaseDownloadAction.InlineDownloader
     public void setName(String name)
     {
         _name = name;
+    }
+
+    @Override
+    public boolean isInline()
+    {
+        return _inline;
+    }
+
+    public void setInline(boolean inline)
+    {
+        _inline = inline;
     }
 }

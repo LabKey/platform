@@ -71,6 +71,7 @@ public class MimeMap implements FileNameMap
             return _contentType.startsWith("image/");
         }
 
+        /** True for image types every browser renders in an {@code <img>}; SVG qualifies because an {@code <img>} never runs its script */
         public boolean isInlineImage()
         {
             return INLINE_IMAGE_TYPES.contains(_contentType);
@@ -154,7 +155,10 @@ public class MimeMap implements FileNameMap
 
     private static final List<String> INLINE_TYPE_PREFIXES = List.of("image/", "audio/", "video/");
 
-    /** GH Issue 1972: true if a response of this content type may be served inline; any other type must be sent as an attachment */
+    /**
+     * GH Issue 1972: false forces a response of this type to download whatever the caller asked for.
+     * True only permits inline; allowInlineForFilenameDefault() decides what opens inline by default.
+     */
     public static boolean canInline(@Nullable String contentType)
     {
         String baseType = baseType(contentType);
@@ -193,11 +197,16 @@ public class MimeMap implements FileNameMap
         return extensionMap.get(extn);
     }
 
+    private static final Set<String> DEFAULT_INLINE_TYPES = Set.of(MimeType.GIF.getContentType(), MimeType.JPEG.getContentType(),
+            MimeType.PNG.getContentType(), MimeType.PDF.getContentType());
+
+    /** Previously only used by attachment (and attachment like) actions.
+     * Most usages force "Content-Disposition: attachment" but these types are still harmless
+     * consider deprecating? */
     public boolean allowInlineForFilenameDefault(String filename)
     {
         MimeType mime = getMimeTypeFor(filename);
-        // By default don't inline files with browser script
-        return null != mime && canInline(mime.getContentType()) && !mayContainBrowserScript(mime.getContentType());
+        return null != mime && DEFAULT_INLINE_TYPES.contains(baseType(mime.getContentType()));
     }
 
 
@@ -329,6 +338,11 @@ public class MimeMap implements FileNameMap
             assertTrue(m.allowInlineForFilenameDefault("photo.jpg"));
             assertFalse(m.allowInlineForFilenameDefault("drawing.svg"));
             assertFalse(m.allowInlineForFilenameDefault("file.html"));
+            for (String filename : Arrays.asList("photo.gif", "photo.png", "doc.pdf"))
+                assertTrue(filename, m.allowInlineForFilenameDefault(filename));
+            // canInline() types still download by default
+            for (String filename : Arrays.asList("sample.txt", "data.csv", "data.tsv", "data.json", "photo.tiff", "photo.bmp", "song.mp3", "movie.mp4", "data.xml", "unknown"))
+                assertFalse(filename, m.allowInlineForFilenameDefault(filename));
             MimeType pdf = m.getMimeType("pdf");
             assertTrue(canInline(pdf.getContentType()));
             assertFalse(pdf.isInlineImage());
