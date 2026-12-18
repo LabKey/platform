@@ -38,19 +38,19 @@ public class UserIdQueryForeignKey extends QueryForeignKey
         this(sourceSchema, false);
     }
 
-    /** @param includeAllUsers if true, don't filter to users who are members of the current project, etc. Useful for
-     * automatically-populated columns like CreatedBy and ModifiedBy, where you want to see if the user even if they
-     * no longer have permission to access the container */
+    /** @param includeAllUsers if true, resolve every user, including inactive users and those without access to the
+     * container; users outside the folder expose only their display name. The lookup still reports core.Users, so
+     * pickers built from it offer only active folder readers. */
     public UserIdQueryForeignKey(QuerySchema sourceSchema, boolean includeAllUsers)
     {
-        super(sourceSchema, null, "core", sourceSchema.getContainer(), null, includeAllUsers ? "SiteUsers" : "Users", "UserId", "DisplayName");
+        super(sourceSchema, null, "core", sourceSchema.getContainer(), null, "Users", "UserId", "DisplayName");
         _includeAllUsers = includeAllUsers;
         setShowAsPublicDependency(false);
     }
 
     public UserIdQueryForeignKey(QuerySchema sourceSchema, ContainerFilter cf, User user, Container container, boolean includeAllUsers)
     {
-        super (sourceSchema, cf, "core", container, null, includeAllUsers ? "SiteUsers" : "Users", "UserId", "DisplayName");
+        super (sourceSchema, cf, "core", container, null, "Users", "UserId", "DisplayName");
         _includeAllUsers = includeAllUsers;
     }
 
@@ -73,16 +73,13 @@ public class UserIdQueryForeignKey extends QueryForeignKey
 
     private TableInfo createLookupTableInfo()
     {
-        TableInfo ret = ((UserSchema) getLookupSchema()).getTable(_tableName, getLookupContainerFilter(), true, true);
+        UserSchema schema = (UserSchema) getLookupSchema();
+        TableInfo ret = _includeAllUsers && schema instanceof AllUsersLookupSource source
+                ? source.getAllUsersLookupTable()
+                : schema.getTable(_tableName, getLookupContainerFilter(), true, true);
         if (null == ret)
             return null;
 
-        if (_includeAllUsers)
-        {
-            // Clear out the filter that might be preventing us from resolving the lookup if the user list is being filtered
-            FilteredTable<UserSchema> table = (FilteredTable<UserSchema>) ret;
-            table.clearConditions(FieldKey.fromParts("UserId"));
-        }
         ret.setLocked(true);
         return ret;
     }
