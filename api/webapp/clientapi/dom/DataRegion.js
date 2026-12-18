@@ -3832,6 +3832,7 @@ if (!LABKEY.DataRegions) {
             method: 'POST',
             containerPath: region.containerPath,
             filterArray: LABKEY.Filter.getFiltersFromParameters({ ...params, ...jsonData.filters }, params.dataRegionName),
+            ignoreFilter: region.ignoreViewFilter,
             sort: undefined,
             maxRows: 0, // GH Issue 1607: with includeTotalCount, returns only the row count
             offset: 0,
