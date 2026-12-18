@@ -707,7 +707,7 @@ public class DefaultQueryUpdateService extends AbstractQueryUpdateService
 
         // GH Issue 2029: without a container column the delete spans every folder
         if (!hasContainerColumn && !user.hasApplicationAdminPermission())
-            throw new UnauthorizedException("Only an application administrator can truncate a table shared across folders.");
+            throw new UnauthorizedException("Only an application or site administrator can truncate a table shared across folders.");
 
         // get rid of the properties for this table
         if (null != getObjectUriColumn())
