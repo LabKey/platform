@@ -198,15 +198,16 @@ public class ApiKeyManager
         }
     }
 
-    // Expired keys stay listed for EXPIRED_KEY_RETENTION_DAYS so their owners can see what expired, but their sessions end now
+    // Expired keys stay listed for EXPIRED_KEY_RETENTION_DAYS so their owners can see what expired, but their sessions end at the first run after expiry
     private void purgeExpiredKeys()
     {
         Date now = new Date();
-        Date cutoff = DateUtils.addDays(now, -EXPIRED_KEY_RETENTION_DAYS);
-        SimpleFilter retained = new SimpleFilter(FieldKey.fromParts("Expiration"), now, CompareType.LTE);
-        retained.addCondition(FieldKey.fromParts("Expiration"), cutoff, CompareType.GT);
-        new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), retained, null)
+        // Two days, not one, so a skipped nightly run doesn't leave sessions alive until purge
+        SimpleFilter recentlyExpired = new SimpleFilter(FieldKey.fromParts("Expiration"), now, CompareType.LTE);
+        recentlyExpired.addCondition(FieldKey.fromParts("Expiration"), DateUtils.addDays(now, -2), CompareType.GT);
+        new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), recentlyExpired, null)
             .forEach(ApiKeyAuthentication.class, auth -> invalidateSessions(auth.getUser(), auth.rowId()));
+        Date cutoff = DateUtils.addDays(now, -EXPIRED_KEY_RETENTION_DAYS);
         deleteKeys(new SimpleFilter(FieldKey.fromParts("Expiration"), cutoff, CompareType.LTE));
     }
 
