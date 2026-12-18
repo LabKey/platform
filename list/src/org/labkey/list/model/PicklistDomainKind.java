@@ -18,6 +18,8 @@ package org.labkey.list.model;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.JdbcType;
 import org.labkey.api.data.PropertyStorageSpec;
+import org.labkey.api.exp.list.ListDefinition;
+import org.labkey.api.exp.list.ListService;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.lists.permissions.ManagePicklistsPermission;
 import org.labkey.api.security.User;
@@ -53,6 +55,10 @@ public class PicklistDomainKind extends IntegerListDomainKind
     @Override
     public boolean canEditDefinition(User user, Domain domain)
     {
+        ListDefinition list = ListService.get().getList(domain);
+        if (null != list && !list.isVisible(user))
+            return false;
+
         Container c = domain.getContainer();
         return c.hasPermission("ListDomainKind.canEditDefinition for picklist", user, ManagePicklistsPermission.class);
     }

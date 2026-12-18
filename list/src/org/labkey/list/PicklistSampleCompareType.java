@@ -59,7 +59,7 @@ public class PicklistSampleCompareType extends CompareType
             return new SimpleFilter.FalseClause();
 
         ListDefinition listDef = ListService.get().getList(container, listName, true);
-        if (listDef == null || !listDef.isPicklist())
+        if (listDef == null || !listDef.isPicklist() || !listDef.isVisible(user))
             return new SimpleFilter.FalseClause();
 
         ContainerFilter cf = ListService.get().getPicklistContainerFilter(container, user, listDef);

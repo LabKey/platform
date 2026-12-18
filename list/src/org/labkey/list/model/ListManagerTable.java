@@ -25,6 +25,7 @@ import org.labkey.api.data.DisplayColumn;
 import org.labkey.api.data.DisplayColumnFactory;
 import org.labkey.api.data.MutableColumnInfo;
 import org.labkey.api.data.RenderContext;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.exp.list.ListDefinition;
@@ -171,6 +172,15 @@ public class ListManagerTable extends FilteredTable<ListManagerSchema>
                 }
             }
         });
+
+        // exclude private picklists not owned by current user
+        addCondition(
+            SQLFragment.unsafe("(Category IS NULL OR Category <> ")
+                .appendValue(ListDefinition.Category.PrivatePicklist)
+                .unsafeAppend(" OR CreatedBy = ")
+                .appendValue(userSchema.getUser().getUserId())
+                .unsafeAppend(")"),
+            FieldKey.fromParts("Category"), FieldKey.fromParts("CreatedBy"));
 
         setDefaultVisibleColumns(Arrays.asList(
             FieldKey.fromParts("Name"),
