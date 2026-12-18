@@ -1905,6 +1905,7 @@ public class QueryController extends SpringActionController
 
             queryView.setShadeAlternatingRows(true);
             queryView.setShowBorders(true);
+            queryView.setShowPaginationCountAsync(!isPrint());
             setHelpTopic("customSQL");
             _queryView = queryView;
             return queryView;
