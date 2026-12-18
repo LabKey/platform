@@ -24,6 +24,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.Logger;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -124,6 +125,7 @@ import org.labkey.api.view.LabKeyKaptchaServlet;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.RedirectException;
+import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.UnsafeExternalRedirectException;
 import org.labkey.api.view.VBox;
 import org.labkey.api.view.ViewContext;
@@ -824,7 +826,7 @@ public class LoginController extends SpringActionController
         public void validateForm(SetPasswordForm form, Errors errors)
         {
             _pending = AuthenticationManager.getPendingPasswordChange(getViewContext().getRequestOrThrow());
-            User user = getChangePasswordUser(form, _pending);
+            User user = getChangePasswordUser(_pending);
             if (!validateChangePassword(user, errors))
                 _user = user;
         }
@@ -2110,7 +2112,7 @@ public class LoginController extends SpringActionController
         protected @Nullable User getTargetUser(SetPasswordForm form)
         {
             _pending = AuthenticationManager.getPendingPasswordChange(getViewContext().getRequestOrThrow());
-            return getChangePasswordUser(form, _pending);
+            return getChangePasswordUser(_pending);
         }
 
         @Override
@@ -2202,13 +2204,16 @@ public class LoginController extends SpringActionController
         };
     }
 
-    // GH Issue 1829: request userId lookup is removed in a follow-up commit
-    private @Nullable User getChangePasswordUser(SetPasswordForm form, @Nullable PendingPasswordChange pending)
+    // GH Issue 1829: the request never names the account, so a signed-out caller can't read or change another user's
+    private @NotNull User getChangePasswordUser(@Nullable PendingPasswordChange pending)
     {
         if (null != pending)
             return pending.user();
 
-        return getUser().isGuest() ? form.getUser() : getUser();
+        if (getUser().isGuest())
+            throw new UnauthorizedException();
+
+        return getUser();
     }
 
     private boolean validateChangePassword(User user, Errors errors)
@@ -2263,20 +2268,8 @@ public class LoginController extends SpringActionController
 
     public static class SetPasswordForm extends AbstractLoginForm
     {
-        private Integer _userId;
         private String _email;
         private String _verification;
-
-        public Integer getUserId()
-        {
-            return _userId;
-        }
-
-        @SuppressWarnings({"UnusedDeclaration"})
-        public void setUserId(Integer userId)
-        {
-            _userId = userId;
-        }
 
         public String getEmail()
         {
@@ -2302,8 +2295,7 @@ public class LoginController extends SpringActionController
 
         @Nullable User getUser()
         {
-            // If no userId is specified, look up user from verification parameter
-            return null == _userId ? LoginManager.verify(_verification) : UserManager.getUser(_userId);
+            return LoginManager.verify(_verification);
         }
     }
 
@@ -2978,6 +2970,24 @@ public class LoginController extends SpringActionController
         }
 
         @Test
+        public void testSignedOutRequestCannotNameUser() throws Exception
+        {
+            ActionURL page = new ActionURL(ChangePasswordAction.class, ContainerManager.getRoot()).addParameter("userId", _user.getUserId());
+            MockHttpServletResponse response = get(page, User.guest);
+            assertNotEquals(HttpServletResponse.SC_OK, response.getStatus());
+            assertFalse("Page should not reveal the email address", response.getContentAsString().contains(_user.getEmail()));
+
+            String newPassword = newStrongPassword();
+            response = postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), User.guest, Map.of(
+                "userId", String.valueOf(_user.getUserId()),
+                "oldPassword", _password,
+                PASSWORD1_TEXT_FIELD_NAME, newPassword,
+                PASSWORD2_TEXT_FIELD_NAME, newPassword));
+            assertStatus(HttpServletResponse.SC_UNAUTHORIZED, response);
+            assertTrue("Password should be unchanged", LoginManager.matchPassword(_password, LoginManager.getPasswordHash(_user)));
+        }
+
+        @Test
         public void testForcedChangeRunsOffSession() throws Exception
         {
             LoginManager.setPassword(_user, WEAK_PASSWORD);
@@ -3005,8 +3015,7 @@ public class LoginController extends SpringActionController
         private JSONObject changePassword(String oldPassword, String newPassword) throws Exception
         {
             ActionURL url = new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot());
-            MockHttpServletResponse response = postForm(url, User.guest, Map.of(
-                "userId", String.valueOf(_user.getUserId()),
+            MockHttpServletResponse response = postForm(url, _user, Map.of(
                 "oldPassword", oldPassword,
                 PASSWORD1_TEXT_FIELD_NAME, newPassword,
                 PASSWORD2_TEXT_FIELD_NAME, newPassword));
