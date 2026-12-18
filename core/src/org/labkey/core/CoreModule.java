@@ -1525,6 +1525,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             LoggingTestCase.class,
             LoginAttemptDisableLoginProvider.TestCase.class,
             LoginController.ChangePasswordTestCase.class,
+            LoginController.ResetPasswordTestCase.class,
             LoginController.TestCase.class,
             MarkdownTestCase.class,
             ModuleInfoTestCase.class,

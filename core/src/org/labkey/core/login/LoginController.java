@@ -28,6 +28,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.action.ApiResponse;
@@ -44,6 +45,8 @@ import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.collections.NamedObjectList;
 import org.labkey.api.audit.AuditLogService;
+import org.labkey.api.cache.Cache;
+import org.labkey.api.cache.CacheManager;
 import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
@@ -51,6 +54,7 @@ import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.Project;
 import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.TableSelector;
 import org.labkey.api.module.AllowedBeforeInitialUserIsSet;
 import org.labkey.api.module.AllowedDuringUpgrade;
 import org.labkey.api.module.IgnoresForbiddenProjectCheck;
@@ -136,6 +140,7 @@ import org.labkey.api.wiki.WikiRenderingService;
 import org.labkey.core.admin.AdminController;
 import org.labkey.core.query.UserAuditProvider;
 import org.labkey.core.security.PasswordExpiration;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.validation.BindException;
@@ -151,6 +156,8 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
@@ -923,6 +930,15 @@ public class LoginController extends SpringActionController
 
         // Every case below this point should result in the same, generic message being displayed to the user to avoid revealing any details about accounts, #33907
 
+        String address = String.valueOf(getViewContext().getRequestOrThrow().getRemoteAddr());
+        boolean addressOverLimit = isOverResetLimit(RESET_REQUESTS_BY_ADDRESS, address, MAX_RESET_REQUESTS_PER_ADDRESS);
+        boolean accountOverLimit = isOverResetLimit(RESET_REQUESTS_BY_ACCOUNT, email.getEmailAddress(), MAX_RESET_REQUESTS_PER_ACCOUNT);
+        if (addressOverLimit || accountOverLimit)
+        {
+            _log.warn("Password reset for {} from {} not sent: too many reset requests from the {}", email, address, addressOverLimit ? "address" : "account");
+            return resetPasswordResponse(null, null, null);
+        }
+
         final User user = UserManager.getUser(email);
 
         if (null == user)
@@ -978,6 +994,18 @@ public class LoginController extends SpringActionController
         }
 
         return resetPasswordResponse(user, null, null);
+    }
+
+    // A counter expires a full window after its first request, so each key gets at most the max per window
+    private static final long RESET_REQUEST_WINDOW = TimeUnit.HOURS.toMillis(1);
+    private static final int MAX_RESET_REQUESTS_PER_ACCOUNT = 3;
+    private static final int MAX_RESET_REQUESTS_PER_ADDRESS = 20;
+    private static final Cache<String, AtomicInteger> RESET_REQUESTS_BY_ACCOUNT = CacheManager.getCache(String.class, 10_000, RESET_REQUEST_WINDOW, "Password reset requests by account");
+    private static final Cache<String, AtomicInteger> RESET_REQUESTS_BY_ADDRESS = CacheManager.getCache(String.class, 10_000, RESET_REQUEST_WINDOW, "Password reset requests by address");
+
+    private static boolean isOverResetLimit(Cache<String, AtomicInteger> requests, String key, int max)
+    {
+        return requests.get(key, null, (_, _) -> new AtomicInteger()).incrementAndGet() > max;
     }
 
     // Generic message that we display to users for most success and failure situations, to avoid revealing whether an account exists or not, #33907
@@ -2914,6 +2942,69 @@ public class LoginController extends SpringActionController
 
     // GH Issue 1821: an anonymous change-password request must not confirm a guessed old password, and wrong guesses
     // go through login's limiters and audit
+    public static class ResetPasswordTestCase extends AbstractContainerScopingTest
+    {
+        private static final String MOCK_REMOTE_ADDRESS = new MockHttpServletRequest().getRemoteAddr();
+
+        private User _user;
+
+        @Before
+        public void setUp() throws Exception
+        {
+            _user = createUser();
+            LoginManager.setPassword(_user, "Lk-" + GUID.makeGUID());
+            clearCounters();
+        }
+
+        @After
+        public void clearCounters()
+        {
+            if (null != _user)
+                RESET_REQUESTS_BY_ACCOUNT.remove(_user.getEmail());
+            RESET_REQUESTS_BY_ADDRESS.remove(MOCK_REMOTE_ADDRESS);
+        }
+
+        @Test
+        public void testAccountLimit() throws Exception
+        {
+            for (int i = 1; i <= MAX_RESET_REQUESTS_PER_ACCOUNT; i++)
+                assertTrue("Request " + i + " should issue a new reset link", issuesNewLink(_user));
+
+            assertFalse("Request past the account limit should not issue a reset link", issuesNewLink(_user));
+        }
+
+        @Test
+        public void testAddressLimit() throws Exception
+        {
+            for (int i = 0; i < MAX_RESET_REQUESTS_PER_ADDRESS; i++)
+                reset(_user.getEmail() + ".missing-" + i);
+
+            assertFalse("Request past the address limit should not issue a reset link", issuesNewLink(_user));
+        }
+
+        // Every response is the generic one, so the stored verification token is the only sign a link went out
+        private boolean issuesNewLink(User user) throws Exception
+        {
+            String before = getVerification(user);
+            JSONObject response = reset(user.getEmail());
+            assertEquals(response.toString(), GENERIC_RESET_PASSWORD_MESSAGE, response.getString("message"));
+            String after = getVerification(user);
+            return null != after && !after.equals(before);
+        }
+
+        private JSONObject reset(String email) throws Exception
+        {
+            ActionURL url = new ActionURL(ResetPasswordApiAction.class, ContainerManager.getRoot());
+            return new JSONObject(postForm(url, User.guest, Map.of("email", email)).getContentAsString());
+        }
+
+        private static @Nullable String getVerification(User user)
+        {
+            return new TableSelector(CoreSchema.getInstance().getTableInfoLogins(), PageFlowUtil.set("PasswordVerification"),
+                new SimpleFilter(FieldKey.fromParts("UserId"), user.getUserId()), null).getObject(String.class);
+        }
+    }
+
     public static class ChangePasswordTestCase extends AbstractContainerScopingTest
     {
         private static final String WEAK_PASSWORD = "abc";
