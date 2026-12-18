@@ -1219,10 +1219,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             false,
             FeatureType.Deprecated
         ));
-        OptionalFeatureService.get().addExperimentalFeatureFlag(DataRegion.EXPERIMENTAL_DATA_REGION_ASYNC_TOTAL_ROWS,
-            "Data Region Async Total Rows",
-            "Enable asynchronous calculation of total rows for data regions. This can improve performance for large datasets.",
-            false);
 
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(EXPERIMENTAL_LOCAL_MARKETING_UPDATE,
             "Self test marketing updates", "Test marketing updates from this local server (requires the mothership module).", false, true, FeatureType.Experimental));
