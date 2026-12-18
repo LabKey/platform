@@ -543,6 +543,7 @@ public class ListController extends SpringActionController
                 throw new NotFoundException("List does not exist in this container");
 
             ListQueryView view = new ListQueryView(form, errors);
+            view.setShowPaginationCountAsync(true);
 
             TableInfo ti = view.getTable();
             if (ti != null)
