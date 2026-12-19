@@ -845,7 +845,7 @@ public class ListManager implements SearchService.DocumentProvider
                     String title = titleTemplate.eval(map);
 
                     documentNames.forEach(documentName -> {
-                        ActionURL downloadUrl = ListController.getDownloadURL(list, rowEntityId, documentName);
+                        ActionURL downloadUrl = ListController.getDownloadURL(list, rowEntityId, documentName).addParameter("inline", true);
 
                         //Generate searchable resource
                         String displayTitle = title + " attachment file \"" + documentName + "\"";

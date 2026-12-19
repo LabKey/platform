@@ -60,7 +60,13 @@ public interface AttachmentService
     }
 
     /** Always sets Content-Disposition: attachment; audited unless a browser loaded it as an image, video, or audio */
-    void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias) throws ServletException, IOException;
+    default void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias) throws ServletException, IOException
+    {
+        download(response, parent, filename, alias, false);
+    }
+
+    /** With allowInline, a {@link org.labkey.api.util.MimeMap#allowInlineForFilenameDefault} file is sent inline as the type its name implies */
+    void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias, boolean allowInline) throws ServletException, IOException;
 
     default void download(HttpServletResponse response, AttachmentParent parent, String name) throws ServletException, IOException
     {

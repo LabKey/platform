@@ -171,7 +171,7 @@ public class AttachmentServiceImpl implements AttachmentService
     private static final Set<String> EMBEDDED_DESTINATIONS = Set.of("image", "video", "audio");
 
     @Override
-    public void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias) throws ServletException, IOException
+    public void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias, boolean allowInline) throws ServletException, IOException
     {
         if (null == filename || filename.isEmpty())
         {
@@ -179,7 +179,7 @@ public class AttachmentServiceImpl implements AttachmentService
         }
 
         ResponseHelper.resetContent(response);
-        writeDocument(new ResponseWriter(response), parent, filename, alias);
+        writeDocument(new ResponseWriter(response), parent, filename, alias, allowInline);
 
         User user = null;
         HttpServletRequest request = null;
@@ -1015,9 +1015,10 @@ public class AttachmentServiceImpl implements AttachmentService
     }
 
     // GH Issue 1972: attachments skip the upload script check, so they should never open in the browser without a sandbox
-    private void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, @Nullable String alias) throws ServletException, IOException
+    private void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, @Nullable String alias, boolean allowInline) throws ServletException, IOException
     {
         checkSecurityPolicy(parent);
+        boolean inline = allowInline && MimeMap.DEFAULT.allowInlineForFilenameDefault(name);
         Connection conn = null;
         PreparedStatement stmt = null;
         ResultSet rs = null;
@@ -1050,7 +1051,7 @@ public class AttachmentServiceImpl implements AttachmentService
                     throw new NotFoundException("Could not find file " + alias);
 
                 writer.setContentType(PageFlowUtil.getContentTypeFor(name));
-                writer.setContentDisposition(ContentDisposition.attachment().filename(alias, StandardCharsets.UTF_8).build());
+                writer.setContentDisposition((inline ? ContentDisposition.inline() : ContentDisposition.attachment()).filename(alias, StandardCharsets.UTF_8).build());
                 s = new FileInputStream(file);
             }
             else
@@ -1060,8 +1061,9 @@ public class AttachmentServiceImpl implements AttachmentService
                     throw new NotFoundException();
                 }
 
-                writer.setContentType(rs.getString("DocumentType"));
-                writer.setContentDisposition(ContentDisposition.attachment().filename(alias, StandardCharsets.UTF_8).build());
+                // GH Issue 1972: DocumentType is whatever the uploading client claimed, so inline uses the type the name implies
+                writer.setContentType(inline ? PageFlowUtil.getContentTypeFor(name) : rs.getString("DocumentType"));
+                writer.setContentDisposition((inline ? ContentDisposition.inline() : ContentDisposition.attachment()).filename(alias, StandardCharsets.UTF_8).build());
 
                 int size = rs.getInt("DocumentSize");
                 if (size > 0)
@@ -1102,7 +1104,7 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public void writeDocument(DocumentWriter writer, AttachmentParent parent, String name) throws ServletException, IOException
     {
-        writeDocument(writer, parent, name, null);
+        writeDocument(writer, parent, name, null, false);
     }
 
     @Override
@@ -2059,8 +2061,9 @@ public class AttachmentServiceImpl implements AttachmentService
             byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>document.title='XSS'</script></svg>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
             String svgType = MimeMap.MimeType.SVG.getContentType();
             String pdfType = MimeMap.MimeType.PDF.getContentType();
-            // Upload types are browser-declared, so xss.pdf claims SVG to try to get served as SVG without the sandbox
-            Map<String, String> declaredTypes = Map.of("xss.svg", svgType, "doc.pdf", pdfType, "xss.pdf", svgType);
+            // Upload types are browser-declared, so xss.pdf and xss.png claim script-capable types to try to get served as them
+            Map<String, String> declaredTypes = Map.of("xss.svg", svgType, "doc.pdf", pdfType, "xss.pdf", svgType, "xss.png", MimeMap.MimeType.HTML.getContentType());
+            Set<String> inlineNames = Set.of("doc.pdf", "xss.pdf", "xss.png");
             String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
 
             try
@@ -2069,15 +2072,21 @@ public class AttachmentServiceImpl implements AttachmentService
                         .map(e -> (AttachmentFile) new ByteArrayAttachmentFile(e.getKey(), svg, e.getValue()))
                         .toList(), user);
 
-                for (String name : declaredTypes.keySet())
+                for (boolean allowInline : new boolean[]{false, true})
                 {
-                    MockHttpServletResponse response = new MockHttpServletResponse();
-                    svc.download(response, parent, name);
-                    String label = name + " served as " + response.getContentType();
-                    assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
-                    assertTrue(label, Strings.CI.startsWith(response.getHeader("Content-Disposition"), "attachment"));
-                    boolean servedAsPdf = Strings.CI.startsWith(response.getContentType(), pdfType);
-                    assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                    for (String name : declaredTypes.keySet())
+                    {
+                        MockHttpServletResponse response = new MockHttpServletResponse();
+                        svc.download(response, parent, name, null, allowInline);
+                        boolean inline = allowInline && inlineNames.contains(name);
+                        String label = name + (allowInline ? " with inline allowed" : "") + " served as " + response.getContentType();
+                        assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
+                        assertTrue(label, Strings.CI.startsWith(response.getHeader("Content-Disposition"), inline ? "inline" : "attachment"));
+                        if (inline)
+                            assertTrue(label, Strings.CI.startsWith(response.getContentType(), PageFlowUtil.getContentTypeFor(name)));
+                        boolean servedAsPdf = Strings.CI.startsWith(response.getContentType(), pdfType);
+                        assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                    }
                 }
             }
             finally

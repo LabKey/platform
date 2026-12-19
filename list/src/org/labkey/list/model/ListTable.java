@@ -375,6 +375,7 @@ public class ListTable extends FilteredTable<ListQuerySchema> implements Updatea
         }
         else
         {
+            url.addParameter("inline", true);
             col.setURLTarget("_blank");
         }
         col.setURL(StringExpressionFactory.createURL(url));
