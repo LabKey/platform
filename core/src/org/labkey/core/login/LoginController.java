@@ -16,8 +16,10 @@
 
 package org.labkey.core.login;
 
+import jakarta.mail.Address;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
+import jakarta.mail.internet.InternetAddress;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -112,6 +114,7 @@ import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
+import org.labkey.api.util.EmailTransportProvider;
 import org.labkey.api.util.MailHelper;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
@@ -156,6 +159,8 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -3009,6 +3014,8 @@ public class LoginController extends SpringActionController
     {
         private static final String WEAK_PASSWORD = "abc";
 
+        private final List<Message> _sentMail = new CopyOnWriteArrayList<>();
+        private EmailTransportProvider _previousMailProvider;
         private User _user;
         private String _password;
 
@@ -3016,9 +3023,63 @@ public class LoginController extends SpringActionController
         public void setUp() throws Exception
         {
             allowGuestAccess();
+            _previousMailProvider = MailHelper.getActiveProvider();
+            MailHelper.setActiveProvider(new CapturingMailProvider(_sentMail));
             _user = createUser();
             _password = newStrongPassword();
             LoginManager.setPassword(_user, _password);
+        }
+
+        @After
+        public void restoreMailProvider()
+        {
+            MailHelper.setActiveProvider(_previousMailProvider);
+        }
+
+        @Test
+        public void testChangeNotifiesUser() throws Exception
+        {
+            UserManager.updateLogin(_user);
+            UserManager.clearUserList();
+            _user = UserManager.getUser(_user.getUserId());
+
+            JSONObject response = changePassword(_password, newStrongPassword());
+            assertTrue(response.toString(), response.getBoolean("success"));
+            assertEquals(List.of(_user.getEmail()), getRecipients());
+        }
+
+        @Test
+        public void testFirstPasswordSendsNoNotification() throws Exception
+        {
+            User newUser = createUser();
+            String verification = LoginManager.createVerification(newUser, LoginManager.RESET_LINK_TIMEOUT);
+            String password = newStrongPassword();
+            MockHttpServletResponse response = postForm(new ActionURL(SetPasswordApiAction.class, ContainerManager.getRoot()), User.guest, Map.of(
+                "verification", verification,
+                PASSWORD1_TEXT_FIELD_NAME, password,
+                PASSWORD2_TEXT_FIELD_NAME, password));
+            JSONObject json = new JSONObject(response.getContentAsString());
+            assertTrue(json.toString(), json.getBoolean("success"));
+            assertEquals(List.of(), getRecipients());
+        }
+
+        private List<String> getRecipients() throws Exception
+        {
+            List<String> recipients = new ArrayList<>();
+            for (Message m : _sentMail)
+                for (Address a : m.getRecipients(Message.RecipientType.TO))
+                    recipients.add(((InternetAddress)a).getAddress());
+            return recipients;
+        }
+
+        private record CapturingMailProvider(List<Message> sent) implements EmailTransportProvider
+        {
+            @Override public String getName() { return "Test capture"; }
+            @Override public String getConfigurationHint() { return ""; }
+            @Override public void loadConfiguration() { }
+            @Override public boolean isConfigured() { return true; }
+            @Override public void send(Message message) { sent.add(message); }
+            @Override public Properties getProperties() { return new Properties(); }
         }
 
         @Test
