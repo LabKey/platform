@@ -177,7 +177,7 @@ public class DbLoginManager implements DbLoginService
         }
 
         // New accounts get a placeholder password, so "never signed in" is what marks first-time setup
-        if (!affectedUser.isFirstLogin())
+        if (affectedUser.hasLoggedIn())
             sendPasswordChangedEmail(c, affectedUser);
 
         // The affected user's sessions were all terminated above. If the request's session doesn't exist or is a guest

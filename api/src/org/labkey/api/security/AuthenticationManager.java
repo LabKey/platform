@@ -1966,8 +1966,8 @@ public class AuthenticationManager
             returnUrl = PageFlowUtil.urlProvider(UserUrls.class).getUserUpdateURL(current, returnUrl, user.getUserId());
         }
 
-        // if this is the users first login, reset the user cache
-        if (user.isFirstLogin())
+        // This user was loaded before the login set LastLogin, so this detects a first login; reset the user cache
+        if (!user.hasLoggedIn())
         {
             UserManager.clearUserList();
         }
