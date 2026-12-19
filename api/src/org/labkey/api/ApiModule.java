@@ -250,6 +250,7 @@ import org.labkey.api.view.Portal;
 import org.labkey.api.view.RedirectorServlet;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.ViewServlet;
+import org.labkey.api.view.ViewServletTestCase;
 import org.labkey.api.view.WebPartFactory;
 import org.labkey.api.view.template.PageConfig;
 import org.labkey.api.webdav.WebdavResolverImpl;
@@ -676,6 +677,7 @@ public class ApiModule extends CodeOnlyModule
             UserKeySimpleCache.TestCase.class,
             UserManager.TestCase.class,
             ViewCategoryManager.TestCase.class,
+            ViewServletTestCase.class,
             WebdavResolverImpl.TestCase.class,
             WikiRendererType.TestCase.class,
             WorkbookContainerType.TestCase.class,

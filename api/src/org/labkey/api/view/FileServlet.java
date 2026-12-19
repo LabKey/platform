@@ -61,12 +61,7 @@ public class FileServlet extends HttpServlet
         String fileNameParam = StringUtils.trimToNull(request.getParameter("fileName"));
         String fileName = pathInfo.substring(index + 1);
         String containerPath = pathInfo.substring(0, index);
-        Path path = Path.parse(containerPath);
-        Container c = ContainerManager.getForPath(path);
-        if (c == null)
-            c = ViewServlet.getForPermalink(path);
-        if (c == null)
-            c = ViewServlet.resolveContainerPathAlias(path);
+        Container c = ContainerManager.resolveContainer(Path.parse(containerPath));
         if (c == null)
         {
             response.setStatus(HttpServletResponse.SC_NOT_FOUND);
