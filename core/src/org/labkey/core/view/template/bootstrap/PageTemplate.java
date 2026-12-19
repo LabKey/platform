@@ -20,6 +20,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.ContainerManager;
 import org.labkey.api.mcp.McpService;
 import org.labkey.api.module.FolderType;
 import org.labkey.api.module.ModuleLoader;
@@ -349,7 +350,7 @@ public class PageTemplate extends JspView<PageConfig>
     public ActionURL getPermaLink()
     {
         ActionURL url = getViewContext().cloneActionURL();
-        return url.setExtraPath("__r" + getViewContext().getContainer().getRowId());
+        return url.setExtraPath(ContainerManager.PERMALINK_ROWID_PREFIX +getViewContext().getContainer().getRowId());
     }
 
     public static String getTemplatePrefix(PageConfig page)

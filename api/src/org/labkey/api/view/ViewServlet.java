@@ -377,7 +377,7 @@ public class ViewServlet extends HttpServlet
         return url;
     }
 
-    private Container canonicalizeContainer(HttpServletRequest request, ActionURL url)
+    static Container canonicalizeContainer(HttpServletRequest request, ActionURL url)
     {
         Path path = url.getParsedExtraPath();
         request.setAttribute(ORIGINAL_URL_CONTAINER_PATH, path);
@@ -403,34 +403,11 @@ public class ViewServlet extends HttpServlet
             }
         }
 
-        // We support two types of permanent link encoding for containers:
-        // 1) for backwards compatibility, long container ids (37 chars long, including the first "/"
-        // 2) shorter row ids, starting with "/__r".
-        if (null == c && path.size() == 1)
-        {
-            String name = path.getName();
-            if (name.length()==36)
-                c = ContainerManager.getForId(path.getName());
-            if (null == c && name.startsWith("__r"))
-            {
-                try
-                {
-                    c = ContainerManager.getForRowId(Integer.parseInt(path.getName().substring(3)));
-                }
-                catch (NumberFormatException e)
-                {
-                    // Continue to try other ways to look up the container
-                }
-            }
-        }
+        if (null == c)
+            c = ContainerManager.getForPermalink(path);
         if (null == c)
         {
-            String strPath = path.toString();
-            if (!strPath.startsWith("/"))
-                strPath = "/" + strPath;
-            if (strPath.endsWith("/"))
-                strPath = strPath.substring(0, strPath.length() - 1);
-            c = ContainerManager.resolveContainerPathAlias(strPath);
+            c = ContainerManager.resolveContainerPathAlias(path);
             if (c != null)
             {
                 url.setContainer(c);
