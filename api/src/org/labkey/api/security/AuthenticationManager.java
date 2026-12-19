@@ -1729,22 +1729,16 @@ public class AuthenticationManager
     private static final long PENDING_PASSWORD_CHANGE_LIFETIME = TimeUnit.MINUTES.toMillis(10);
 
     /** A user who completed primary and secondary authentication but must change an expired or too-weak password before login completes */
-    public record PendingPasswordChange(@NotNull User user, @NotNull AuthenticationStatus reason, long expiresAt)
-    {
-        public String getMessage()
-        {
-            return new PrimaryAuthenticationResult(reason).getStatusErrorMessage(DisplayLocation.WebUI);
-        }
-    }
+    public record PendingPasswordChange(@NotNull User user, @Nullable String message, long expiresAt) {}
 
     private static String getPendingPasswordChangeSessionKey()
     {
         return AUTHENTICATION_PROCESS_PREFIX + PendingPasswordChange.class.getName();
     }
 
-    private static void setPendingPasswordChange(HttpSession session, @NotNull User user, @NotNull AuthenticationStatus reason)
+    private static void setPendingPasswordChange(HttpSession session, @NotNull User user, @Nullable String message)
     {
-        session.setAttribute(getPendingPasswordChangeSessionKey(), new PendingPasswordChange(user, reason, HeartBeat.currentTimeMillis() + PENDING_PASSWORD_CHANGE_LIFETIME));
+        session.setAttribute(getPendingPasswordChangeSessionKey(), new PendingPasswordChange(user, message, HeartBeat.currentTimeMillis() + PENDING_PASSWORD_CHANGE_LIFETIME));
     }
 
     public static @Nullable PendingPasswordChange getPendingPasswordChange(HttpServletRequest request)
@@ -1894,7 +1888,7 @@ public class AuthenticationManager
         if (null != passwordChangeUser)
         {
             // Login completes only after the change; the LoginReturnProperties carry the original returnUrl through it
-            setPendingPasswordChange(session, passwordChangeUser, primaryAuthResult.getStatus());
+            setPendingPasswordChange(session, passwordChangeUser, primaryAuthResult.getStatusErrorMessage(DisplayLocation.WebUI));
             return new AuthenticationResult(PageFlowUtil.urlProvider(LoginUrls.class).getChangePasswordURL(c, null));
         }
 

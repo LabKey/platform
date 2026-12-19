@@ -793,7 +793,7 @@ public class LoginController extends SpringActionController
                     response.put(ActionURL.Param.returnUrl.name(), redirectString);
                     PendingPasswordChange pending = AuthenticationManager.getPendingPasswordChange(request);
                     if (null != pending)
-                        response.put("message", pending.getMessage());
+                        response.put("message", pending.message());
                 }
             }
 
@@ -2168,7 +2168,7 @@ public class LoginController extends SpringActionController
         @Override
         protected Supplier<String> getSuccessMessageSupplier(SetPasswordForm form)
         {
-            return () -> null != _pending ? _pending.getMessage() : null;
+            return () -> null != _pending ? _pending.message() : null;
         }
 
         @Override
