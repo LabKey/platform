@@ -936,11 +936,9 @@ public class LoginController extends SpringActionController
         // Every case below this point should result in the same, generic message being displayed to the user to avoid revealing any details about accounts, #33907
 
         String address = String.valueOf(getViewContext().getRequestOrThrow().getRemoteAddr());
-        boolean addressOverLimit = isOverResetLimit(RESET_REQUESTS_BY_ADDRESS, address, MAX_RESET_REQUESTS_PER_ADDRESS);
-        boolean accountOverLimit = isOverResetLimit(RESET_REQUESTS_BY_ACCOUNT, email.getEmailAddress(), MAX_RESET_REQUESTS_PER_ACCOUNT);
-        if (addressOverLimit || accountOverLimit)
+        if (isOverResetLimit(RESET_REQUESTS_BY_ADDRESS, address, MAX_RESET_REQUESTS_PER_ADDRESS))
         {
-            _log.warn("Password reset for {} from {} not sent: too many reset requests from the {}", email, address, addressOverLimit ? "address" : "account");
+            _log.warn("Password reset for {} from {} not sent: too many reset requests from the address", email, address);
             return resetPasswordResponse(null, null, null);
         }
 
@@ -950,6 +948,13 @@ public class LoginController extends SpringActionController
         {
             _log.warn("Password reset attempted for an email that doesn't match an existing account: {}", email);
             return resetPasswordResponse(user, null, null);
+        }
+
+        // Counted only for requests that email the account; each new link replaces the last, so the holder's newest email still works
+        if (isOverResetLimit(RESET_REQUESTS_BY_ACCOUNT, email.getEmailAddress(), MAX_RESET_REQUESTS_PER_ACCOUNT))
+        {
+            _log.warn("Password reset for {} from {} not sent: too many reset requests for the account", email, address);
+            return resetPasswordResponse(null, null, null);
         }
 
         if (!LoginManager.loginExists(user))
@@ -2945,8 +2950,6 @@ public class LoginController extends SpringActionController
         }
     }
 
-    // GH Issue 1821: an anonymous change-password request must not confirm a guessed old password, and wrong guesses
-    // go through login's limiters and audit
     public static class ResetPasswordTestCase extends AbstractContainerScopingTest
     {
         private static final String MOCK_REMOTE_ADDRESS = new MockHttpServletRequest().getRemoteAddr();
@@ -2984,7 +2987,11 @@ public class LoginController extends SpringActionController
             for (int i = 0; i < MAX_RESET_REQUESTS_PER_ADDRESS; i++)
                 reset(_user.getEmail() + ".missing-" + i);
 
-            assertFalse("Request past the address limit should not issue a reset link", issuesNewLink(_user));
+            for (int i = 0; i < MAX_RESET_REQUESTS_PER_ACCOUNT; i++)
+                assertFalse("Request past the address limit should not issue a reset link", issuesNewLink(_user));
+
+            RESET_REQUESTS_BY_ADDRESS.remove(MOCK_REMOTE_ADDRESS);
+            assertTrue("Requests the address limit refused shouldn't use up the account's allowance", issuesNewLink(_user));
         }
 
         // Every response is the generic one, so the stored verification token is the only sign a link went out
@@ -3010,6 +3017,8 @@ public class LoginController extends SpringActionController
         }
     }
 
+    // GH Issue 1821: an anonymous change-password request must not confirm a guessed old password, and wrong guesses
+    // go through login's limiters and audit
     public static class ChangePasswordTestCase extends AbstractContainerScopingTest
     {
         private static final String WEAK_PASSWORD = "abc";
@@ -3054,11 +3063,7 @@ public class LoginController extends SpringActionController
             User newUser = createUser();
             String verification = LoginManager.createVerification(newUser, LoginManager.RESET_LINK_TIMEOUT);
             String password = newStrongPassword();
-            MockHttpServletResponse response = postForm(new ActionURL(SetPasswordApiAction.class, ContainerManager.getRoot()), User.guest, Map.of(
-                "verification", verification,
-                PASSWORD1_TEXT_FIELD_NAME, password,
-                PASSWORD2_TEXT_FIELD_NAME, password));
-            JSONObject json = new JSONObject(response.getContentAsString());
+            JSONObject json = json(postForm(new ActionURL(SetPasswordApiAction.class, ContainerManager.getRoot()), User.guest, newPasswordForm(password, Map.of("verification", verification))));
             assertTrue(json.toString(), json.getBoolean("success"));
             assertEquals(List.of(), getRecipients());
         }
@@ -3130,11 +3135,8 @@ public class LoginController extends SpringActionController
             assertFalse("Page should not reveal the email address", response.getContentAsString().contains(_user.getEmail()));
 
             String newPassword = newStrongPassword();
-            response = postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), User.guest, Map.of(
-                "userId", String.valueOf(_user.getUserId()),
-                "oldPassword", _password,
-                PASSWORD1_TEXT_FIELD_NAME, newPassword,
-                PASSWORD2_TEXT_FIELD_NAME, newPassword));
+            response = postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), User.guest,
+                newPasswordForm(newPassword, Map.of("userId", String.valueOf(_user.getUserId()), "oldPassword", _password)));
             assertStatus(HttpServletResponse.SC_UNAUTHORIZED, response);
             assertTrue("Password should be unchanged", LoginManager.matchPassword(_password, LoginManager.getPasswordHash(_user)));
         }
@@ -3145,33 +3147,35 @@ public class LoginController extends SpringActionController
             LoginManager.setPassword(_user, WEAK_PASSWORD);
             MockHttpSession session = new MockHttpSession();
 
-            JSONObject login = postInSession(new ActionURL(LoginApiAction.class, ContainerManager.getRoot()), session, Map.of("email", _user.getEmail(), "password", WEAK_PASSWORD));
+            JSONObject login = json(postForm(new ActionURL(LoginApiAction.class, ContainerManager.getRoot()), session, Map.of("email", _user.getEmail(), "password", WEAK_PASSWORD)));
             assertFalse(login.toString(), login.getBoolean("success"));
             assertEquals(login.toString(), PageFlowUtil.urlProvider(LoginUrls.class).getChangePasswordURL(ContainerManager.getRoot(), null).getURIString(), login.getString(ActionURL.Param.returnUrl.name()));
             assertEquals(new PrimaryAuthenticationResult(AuthenticationStatus.Complexity).getStatusErrorMessage(DisplayLocation.WebUI), login.getString("message"));
 
             String newPassword = newStrongPassword();
-            JSONObject change = postInSession(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, Map.of(
-                PASSWORD1_TEXT_FIELD_NAME, newPassword,
-                PASSWORD2_TEXT_FIELD_NAME, newPassword));
+            JSONObject change = json(postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, newPasswordForm(newPassword, Map.of())));
             assertTrue(change.toString(), change.getBoolean("success"));
             assertTrue("Password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(_user)));
         }
 
-        private JSONObject postInSession(ActionURL url, MockHttpSession session, Map<String, String> parameters) throws Exception
+        private static JSONObject json(MockHttpServletResponse response) throws Exception
         {
-            MockHttpServletResponse response = postForm(url, session, parameters);
             return new JSONObject(response.getContentAsString());
+        }
+
+        private static Map<String, String> newPasswordForm(String newPassword, Map<String, String> otherFields)
+        {
+            Map<String, String> form = new HashMap<>(otherFields);
+            form.put(PASSWORD1_TEXT_FIELD_NAME, newPassword);
+            form.put(PASSWORD2_TEXT_FIELD_NAME, newPassword);
+            return form;
         }
 
         private JSONObject changePassword(String oldPassword, String newPassword) throws Exception
         {
             ActionURL url = new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot());
-            MockHttpServletResponse response = postForm(url, _user, Map.of(
-                "oldPassword", oldPassword,
-                PASSWORD1_TEXT_FIELD_NAME, newPassword,
-                PASSWORD2_TEXT_FIELD_NAME, newPassword));
-            JSONObject json = new JSONObject(response.getContentAsString());
+            MockHttpServletResponse response = postForm(url, _user, newPasswordForm(newPassword, Map.of("oldPassword", oldPassword)));
+            JSONObject json = json(response);
             assertEquals(json.toString(), json.getBoolean("success") ? HttpServletResponse.SC_OK : HttpServletResponse.SC_BAD_REQUEST, response.getStatus());
             return json;
         }

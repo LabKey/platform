@@ -205,8 +205,7 @@ public class DbLoginManager implements DbLoginService
             PasswordChangedEmailTemplate et = EmailTemplateService.get().getEmailTemplate(PasswordChangedEmailTemplate.class);
             et.setOriginatingUser(user);
             MailHelper.MultipartMessage m = MailHelper.createMultipartMessage();
-            m.setTemplate(et, c);
-            et.renderSenderToMessage(m, c);
+            et.renderAllToMessage(m, c);
             m.addRecipients(Message.RecipientType.TO, MailHelper.createAddressArray(user.getEmail()));
             MailHelper.send(m, user, c);
         }
