@@ -16,7 +16,7 @@
     "lint-fix": "eslint --fix"
   },
   "dependencies": {
-    "@labkey/components": "7.85.0-fb-expired-api-keys-1964.3",
+    "@labkey/components": "7.85.0-fb-expired-api-keys-1964.4",
     "@labkey/themes": "1.10.0"
   },
   "devDependencies": {
