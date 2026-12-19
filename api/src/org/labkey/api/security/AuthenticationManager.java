@@ -1081,6 +1081,12 @@ public class AuthenticationManager
             return _passwordChangeUser;
         }
 
+        /** The account secondary authentication verifies, including one whose correct password must be changed */
+        public @Nullable User getVerifiedUser()
+        {
+            return null != _user ? _user : _passwordChangeUser;
+        }
+
         public @Nullable String getMessage()
         {
             return _message;
@@ -1819,8 +1825,10 @@ public class AuthenticationManager
         PrimaryAuthenticationResult primaryAuthResult = AuthenticationManager.getPrimaryAuthenticationResult(session);
         User primaryAuthUser = null != primaryAuthResult ? primaryAuthResult.getUser() : null;
         User passwordChangeUser = null != primaryAuthResult ? primaryAuthResult.getPasswordChangeUser() : null;
+        // A password change can't stand in for MFA, so the user must pass secondary authentication before changing it
+        User authUser = null != primaryAuthResult ? primaryAuthResult.getVerifiedUser() : null;
 
-        if (null == primaryAuthUser && null == passwordChangeUser)
+        if (null == authUser)
             return new AuthenticationResult(PageFlowUtil.urlProvider(LoginUrls.class).getLoginURL(c, null));
 
         // As per 21 CFR Part 11, reauth only requires primary credentials (email + password), so issue the token
@@ -1839,8 +1847,6 @@ public class AuthenticationManager
             return new AuthenticationResult(primaryAuthUser, url);
         }
 
-        // A password change can't stand in for MFA, so the user must pass secondary authentication before changing it
-        User authUser = null != primaryAuthUser ? primaryAuthUser : passwordChangeUser;
         List<AuthenticationValidator> validators = new LinkedList<>();
 
         if (primaryAuthResult.getResponse().requireSecondary())
@@ -1894,17 +1900,17 @@ public class AuthenticationManager
 
         // Get the redirect URL from the current session
         LoginReturnProperties properties = getLoginReturnProperties(request);
-        URLHelper url = getAfterLoginURL(c, properties, primaryAuthUser);
+        URLHelper url = getAfterLoginURL(c, properties, authUser);
 
         if (setSession)
         {
             // Prep the new session and set the user & authentication-related attributes
-            session = SecurityManager.setAuthenticatedUser(request, primaryAuthResult.getResponse(), primaryAuthUser, true);
+            session = SecurityManager.setAuthenticatedUser(request, primaryAuthResult.getResponse(), authUser, true);
 
-            if (session.isNew() && !primaryAuthUser.isGuest())
+            if (session.isNew() && !authUser.isGuest())
             {
                 // notify the websocket clients a new http session for the user has been started
-                NotificationService.get().sendServerEvent(primaryAuthUser.getUserId(), AuthNotify.LoggedIn);
+                NotificationService.get().sendServerEvent(authUser.getUserId(), AuthNotify.LoggedIn);
             }
         }
 
@@ -1914,7 +1920,7 @@ public class AuthenticationManager
             validators.add(primaryValidator);
         SecurityManager.setValidators(session, validators);
 
-        return new AuthenticationResult(primaryAuthUser, url);
+        return new AuthenticationResult(authUser, url);
     }
 
     // Builds the URL that receives the reauth token from setReauthUser().
