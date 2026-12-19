@@ -441,7 +441,8 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
             errors.reject(ERROR_MSG, "Error binding array property; negative array size (" + x.getMessage() + ")");
             return errors;
         }
-        catch (IllegalArgumentException x)
+        // IllegalStateException: Spring can't create a default value for an indexed parameter like "returnUrl[$eq]"
+        catch (IllegalArgumentException | IllegalStateException x)
         {
             // General bean binding problem. #23929
             BindException errors = new BindException(command, commandName);
@@ -844,6 +845,15 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
                 if (c.allowed())
                     assertEquals(c.field(), "x", c.field().equals("name") ? form.getName() : form.getNested().getValue());
             }
+        }
+
+        @Test
+        public void testIndexedSimpleProperty()
+        {
+            TestForm form = new TestForm();
+            MutablePropertyValues params = new MutablePropertyValues();
+            params.addPropertyValue("name[$eq]", "x");
+            assertTrue(springBindParameters(form, "form", params).hasErrors());
         }
     }
 }
