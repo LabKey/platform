@@ -277,6 +277,14 @@ public abstract class AbstractContainerScopingTest extends Assert
         return ViewServlet.mockDispatch(request, null);
     }
 
+    /** Dispatch a GET as guest in {@code session} with extra request {@code headers}, for login flows that span requests */
+    protected MockHttpServletResponse get(ActionURL url, MockHttpSession session, Map<String, Object> headers) throws Exception
+    {
+        MockHttpServletRequest request = (MockHttpServletRequest)ViewServlet.mockRequest("GET", url, User.guest, headers, null);
+        request.setSession(session);
+        return ViewServlet.mockDispatch(request, null);
+    }
+
     /** Dispatch a JSON POST to a {@code @Marshal(Jackson)} API action, with {@code body} supplied as the request body. */
     protected MockHttpServletResponse postJson(ActionURL url, User user, JSONObject body) throws Exception
     {

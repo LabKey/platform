@@ -666,7 +666,10 @@ public class LoginController extends SpringActionController
             // Clear authentication state. If, for example, user hits back button in the midst of two-factor auth workflow
             // then start all over with the authentication process. Preserve other session attributes (e.g., login return
             // properties, terms of use acceptance, etc.)
-            AuthenticationManager.clearAuthenticationProcessAttributes(request);
+            // GH Issue 1829: an image or fetch redirected here (e.g., a page's unreadable images) isn't the user starting over
+            String fetchMode = request.getHeader("Sec-Fetch-Mode");
+            if (null == fetchMode || "navigate".equals(fetchMode))
+                AuthenticationManager.clearAuthenticationProcessAttributes(request);
 
             return showLogin(form, errors, request, getPageConfig());
         }
@@ -3144,6 +3147,43 @@ public class LoginController extends SpringActionController
         @Test
         public void testForcedChangeRunsOffSession() throws Exception
         {
+            MockHttpSession session = signInWithWeakPassword();
+
+            MockHttpServletResponse rejected = postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, newPasswordForm(WEAK_PASSWORD + "d", Map.of()));
+            JSONObject rejectedJson = json(rejected);
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, rejected);
+            assertFalse(rejectedJson.toString(), rejectedJson.getJSONArray("errors").isEmpty());
+
+            String newPassword = newStrongPassword();
+            JSONObject change = json(postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, newPasswordForm(newPassword, Map.of())));
+            assertTrue(change.toString(), change.getBoolean("success"));
+            assertTrue("Password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(_user)));
+        }
+
+        @Test
+        public void testOnlyNavigatingToLoginRestartsForcedChange() throws Exception
+        {
+            record Case(@Nullable String fetchMode, int expectedStatus) {}
+
+            for (Case c : List.of(
+                new Case(null, HttpServletResponse.SC_UNAUTHORIZED),
+                new Case("navigate", HttpServletResponse.SC_UNAUTHORIZED),
+                new Case("no-cors", HttpServletResponse.SC_OK)))
+            {
+                MockHttpSession session = signInWithWeakPassword();
+                Map<String, Object> headers = new HashMap<>();
+                if (null != c.fetchMode())
+                    headers.put("Sec-Fetch-Mode", c.fetchMode());
+                get(new ActionURL(LoginAction.class, ContainerManager.getRoot()), session, headers);
+
+                MockHttpServletResponse change = postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, newPasswordForm(newStrongPassword(), Map.of()));
+                assertEquals("Sec-Fetch-Mode: " + c.fetchMode(), c.expectedStatus(), change.getStatus());
+            }
+        }
+
+        // Signs in with a password too weak for the rule, leaving a pending forced change in the returned session
+        private MockHttpSession signInWithWeakPassword() throws Exception
+        {
             LoginManager.setPassword(_user, WEAK_PASSWORD);
             MockHttpSession session = new MockHttpSession();
 
@@ -3151,11 +3191,7 @@ public class LoginController extends SpringActionController
             assertFalse(login.toString(), login.getBoolean("success"));
             assertEquals(login.toString(), PageFlowUtil.urlProvider(LoginUrls.class).getChangePasswordURL(ContainerManager.getRoot(), null).getURIString(), login.getString(ActionURL.Param.returnUrl.name()));
             assertEquals(new PrimaryAuthenticationResult(AuthenticationStatus.Complexity).getStatusErrorMessage(DisplayLocation.WebUI), login.getString("message"));
-
-            String newPassword = newStrongPassword();
-            JSONObject change = json(postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, newPasswordForm(newPassword, Map.of())));
-            assertTrue(change.toString(), change.getBoolean("success"));
-            assertTrue("Password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(_user)));
+            return session;
         }
 
         private static JSONObject json(MockHttpServletResponse response) throws Exception
