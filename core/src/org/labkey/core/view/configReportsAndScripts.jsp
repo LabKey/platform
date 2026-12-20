@@ -312,8 +312,9 @@
                 return false;
             }
 
-            if ((record.defaultContexts || []).length > 0 && getOtherEngines(record).length > 0) {
-                // deletion of a site default engine is not allowed, unless it is the only engine of its language
+            var replacements = getOtherEngines(record).filter(function(other) { return (other.defaultContexts || []).length === 0; });
+            if ((record.defaultContexts || []).length > 0 && replacements.length > 0) {
+                // a site default can be deleted only when no other engine of its language is free to replace it
                 Ext4.Msg.show({title: 'Delete Engine Configuration', msg: 'A site default engine cannot be deleted. Please choose another engine as the site default prior to deleting this configuration.', buttons: Ext4.Msg.OK, width: 400});
                 return false;
             }
@@ -849,9 +850,6 @@
                                 countR++;
                             }
                         });
-
-                        // Availability can depend on the configured engines, such as the single Perl engine
-                        loadEngineKinds();
                     }
                 },
                 sorters: [{property: 'languageName', direction: "ASC"},
@@ -898,6 +896,7 @@
                 buttonAlign:'left'
             });
             grid.render();
+            loadEngineKinds();
         };
 
         // Builds the Add menu from the engine kinds the server offers
@@ -924,7 +923,7 @@
         };
 
         var addEngine = function(button, kind) {
-            var record = Ext4.apply({editor: kind.editor, runsOn: kind.runsOn}, Ext4.clone(kind.template));
+            var record = Ext4.apply({editor: kind.editor, runsOn: kind.runsOn, supportedContexts: kind.supportedContexts}, Ext4.clone(kind.template));
             // A new engine becomes the site default wherever its language has none
             record.supportedContexts = getSupportedContexts(record, record.fileExchange);
             record.defaultContexts = record.supportedContexts.filter(function(context) { return !getOtherSiteDefault(record, context); });

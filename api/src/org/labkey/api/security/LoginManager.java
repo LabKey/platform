@@ -15,6 +15,7 @@
  */
 package org.labkey.api.security;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.Nullable;
@@ -152,6 +153,12 @@ public class LoginManager
     public static boolean loginExists(User user)
     {
         return (null != getPasswordHash(user));
+    }
+
+    /** Checks the user's current database password under login's rate limits, lockout, and failure audit */
+    public static AuthenticationManager.PrimaryAuthenticationResult verifyCurrentPassword(HttpServletRequest request, User user, String password)
+    {
+        return AuthenticationManager.verifyCredential(request, user, password, pwd -> matchPassword(pwd, getPasswordHash(user)));
     }
 
     public static boolean matchPassword(String password, String hash)

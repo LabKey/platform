@@ -96,6 +96,11 @@ abstract public class DomainKind<T> implements Handler<String>
         return null;
     }
 
+    public boolean canReadDefinition(User user, Domain domain)
+    {
+        return true;
+    }
+
     abstract public boolean canCreateDefinition(User user, Container container);
 
     abstract public boolean canEditDefinition(User user, Domain domain);

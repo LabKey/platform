@@ -68,6 +68,7 @@ import org.labkey.api.data.BindingTestCase;
 import org.labkey.api.data.BooleanFormat;
 import org.labkey.api.data.BuilderObjectFactory;
 import org.labkey.api.data.CacheReplayCommitTask;
+import org.labkey.api.data.CacheableWriter;
 import org.labkey.api.data.CompareType;
 import org.labkey.api.data.ConnectionUsage;
 import org.labkey.api.data.ContainerDisplayColumn;
@@ -176,6 +177,7 @@ import org.labkey.api.security.Encryption;
 import org.labkey.api.security.EntropyPasswordValidator;
 import org.labkey.api.security.GroupManager;
 import org.labkey.api.security.LimitedUser;
+import org.labkey.api.security.LoginFailureLogger;
 import org.labkey.api.security.NestedGroupsTest;
 import org.labkey.api.security.RoleSet;
 import org.labkey.api.security.SecurityManager;
@@ -214,7 +216,6 @@ import org.labkey.api.util.JSoupUtil;
 import org.labkey.api.util.JobRunner;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.JspTestCase;
-import org.labkey.api.util.KeySharingJSONTokener;
 import org.labkey.api.util.MailHelper;
 import org.labkey.api.util.MailMetrics;
 import org.labkey.api.util.MemTracker;
@@ -453,6 +454,7 @@ public class ApiModule extends CodeOnlyModule
             BuilderObjectFactory.TestCase.class,
             CacheManager.TestCase.class,
             CacheReplayCommitTask.TestCase.class,
+            CacheableWriter.TestCase.class,
             CachingDataIterator.ScrollTestCase.class,
             CaseInsensitiveHashMap.TestCase.class,
             CaseInsensitiveHashSet.TestCase.class,
@@ -499,10 +501,10 @@ public class ApiModule extends CodeOnlyModule
             JobRunner.TestCase.class,
             JsonTest.class,
             JsonUtil.TestCase.class,
-            KeySharingJSONTokener.TestCase.class,
             LabKeyKaptchaServlet.TestCase.class,
             LabKeySQLFragment.TestCase.class,
             LimitedUser.TestCase.class,
+            LoginFailureLogger.TestCase.class,
             LookAheadDataIterator.TestCase.class,
             MailMetrics.TestCase.class,
             MarkableIterator.TestCase.class,
@@ -594,6 +596,7 @@ public class ApiModule extends CodeOnlyModule
             ApiQueryResponse.TestCase.class,
             AppPropsTestCase.class,
             AsyncQueryRequest.TestCase.class,
+            AuthenticationManager.VerifyCredentialTestCase.class,
             BindingTestCase.class,
             BlockingCache.BlockingCacheTest.class,
             CompareType.TestCase.class,

@@ -90,12 +90,11 @@ import java.util.GregorianCalendar;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Helper that abstracts the different versions of Excel files and returns the implementation that can
  * parse or create them.
- * User: klum
- * Date: May 2, 2011
  */
 public class ExcelFactory
 {
@@ -552,7 +551,7 @@ public class ExcelFactory
                 {
                     Workbook wb = cell.getSheet().getWorkbook();
                     FormulaEvaluator evaluator = createFormulaEvaluator(wb);
-                    return new DataFormatter().formatCellValue(cell, evaluator);
+                    return formatCellValue(new DataFormatter(), cell, evaluator);
                 }
                 catch (Exception e)
                 {
@@ -562,6 +561,16 @@ public class ExcelFactory
             }
         }
         return "";
+    }
+
+    // POI 6 renders whole numbers in optional-decimal formats like "0.##" as Excel shows them ("1."); imports have always seen "1"
+    private static final Pattern TRAILING_DECIMAL_POINT = Pattern.compile("(?<=\\d)\\.(?!\\d)");
+
+    /** {@link DataFormatter#formatCellValue(Cell, FormulaEvaluator)} without the decimal point Excel shows after a whole number */
+    public static String formatCellValue(DataFormatter formatter, Cell cell, @Nullable FormulaEvaluator evaluator)
+    {
+        String formatted = formatter.formatCellValue(cell, evaluator);
+        return isCellNumeric(cell) ? TRAILING_DECIMAL_POINT.matcher(formatted).replaceAll("") : formatted;
     }
 
     public static boolean isCellNumeric(Cell cell)
@@ -879,6 +888,35 @@ public class ExcelFactory
     public static class ExcelFactoryTestCase extends Assert
     {
         private static final double DELTA = 1E-8;
+
+        @Test
+        public void testNumericCellStringValue() throws IOException
+        {
+            record Case(double value, String format, String expected) {}
+            List<Case> cases = List.of(
+                new Case(1.0, "0.##", "1"),
+                new Case(4.5, "0.##", "4.5"),
+                new Case(12.0, "##.##", "12"),
+                new Case(1234.0, "#,##0.##", "1,234"),
+                new Case(1.0, "0.##%", "100%"),
+                new Case(1.0, "0.000", "1.000"),
+                new Case(5.0, "0\" ft.\"", "5 ft."));
+
+            try (Workbook wb = new XSSFWorkbook())
+            {
+                Row row = wb.createSheet("S").createRow(0);
+                for (int i = 0; i < cases.size(); i++)
+                {
+                    Case c = cases.get(i);
+                    CellStyle style = wb.createCellStyle();
+                    style.setDataFormat(wb.createDataFormat().getFormat(c.format()));
+                    Cell cell = row.createCell(i);
+                    cell.setCellValue(c.value());
+                    cell.setCellStyle(style);
+                    assertEquals(c.format(), c.expected(), getCellStringValue(cell));
+                }
+            }
+        }
 
         @Test
         public void testConvertExcelToJSONCellCap() throws IOException

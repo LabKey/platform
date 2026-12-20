@@ -375,12 +375,6 @@ public class JxlCellStyle implements CellStyle
     }
 
     @Override
-    public int getFontIndexAsInt()
-    {
-        return getFontIndex();
-    }
-
-    @Override
     public void setFillBackgroundColor(Color color)
     {
         throw new UnsupportedOperationException("method not yet supported");

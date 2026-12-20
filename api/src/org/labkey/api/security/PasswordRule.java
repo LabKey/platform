@@ -69,6 +69,29 @@ public enum PasswordRule
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     public boolean isValidToStore(String password1, String password2, User user, boolean changeOperation, @NotNull Collection<String> messages)
     {
+        if (!isValidToStoreIgnoringHistory(password1, password2, user, changeOperation, messages))
+            return false;
+
+        if (_validator.isPreviousPasswordForbidden() && LoginManager.matchesPreviousPassword(password1, user))
+        {
+            messages.add("Your password must not match a recently used password.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Storage rules that don't depend on the account. Before the current password is verified, check only these: the
+     * personal-information rules would reveal the account's email and name, and the history rule would confirm a guess.
+     */
+    public boolean isValidToStoreForAnyUser(String password1, String password2, boolean changeOperation, @NotNull Collection<String> messages)
+    {
+        return isValidToStoreIgnoringHistory(password1, password2, new User(), changeOperation, messages);
+    }
+
+    private boolean isValidToStoreIgnoringHistory(String password1, String password2, User user, boolean changeOperation, @NotNull Collection<String> messages)
+    {
         if (StringUtils.isBlank(password1))
         {
             messages.add("You must enter a " + (changeOperation ? "new " : "") + "password.");
@@ -86,12 +109,6 @@ public enum PasswordRule
                 messages.add("Your password entries didn't match.");
             }
 
-            return false;
-        }
-
-        if (_validator.isPreviousPasswordForbidden() && LoginManager.matchesPreviousPassword(password1, user))
-        {
-            messages.add("Your password must not match a recently used password.");
             return false;
         }
 

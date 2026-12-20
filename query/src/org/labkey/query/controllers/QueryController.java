@@ -238,7 +238,6 @@ import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.JavaScriptFragment;
 import org.labkey.api.util.JsonUtil;
-import org.labkey.api.util.KeySharingJSONTokener;
 import org.labkey.api.util.LinkBuilder;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
@@ -4777,7 +4776,7 @@ public class QueryController extends SpringActionController
             // if the POST was done using FormData, the apiSaveRowsForm would not have bound the json data, so
             // we'll instead look for that data in the request param directly
             if (_json == null && getViewContext().getRequest() != null && getViewContext().getRequest().getParameter("json") != null)
-                _json = new JSONObject(new KeySharingJSONTokener(getViewContext().getRequest().getParameter("json")));
+                _json = new JSONObject(getViewContext().getRequest().getParameter("json"));
         }
 
         protected JSONObject getJsonObject()
@@ -8197,7 +8196,7 @@ public class QueryController extends SpringActionController
         }
     }
 
-    public static class ParseForm extends PromptForm implements ApiJsonForm
+    public static class ParseForm extends PromptForm
     {
         String expression = "";
         Map<FieldKey, JdbcType> columnMap = new HashMap<>();
@@ -8275,6 +8274,8 @@ public class QueryController extends SpringActionController
         @Override
         public void bindJson(JSONObject json)
         {
+            super.bindJson(json);
+
             if (json.has("expression"))
                 setExpression(json.getString("expression"));
             if (json.has("phiColumns"))
@@ -8294,10 +8295,6 @@ public class QueryController extends SpringActionController
                     }
                 }
             }
-            if (json.has("prompt"))
-                setPrompt(json.getString("prompt"));
-            if (json.has("conversationId"))
-                setConversationId(json.getString("conversationId"));
             if (json.has("domainFields"))
                 setDomainFields(json.getJSONArray("domainFields"));
             if (json.has("field"))
@@ -9385,6 +9382,15 @@ public class QueryController extends SpringActionController
         public void setSchemaName(String schemaName)
         {
             this.schemaName = schemaName;
+        }
+
+        @Override
+        public void bindJson(JSONObject json)
+        {
+            super.bindJson(json);
+
+            if (json.has("schemaName"))
+                setSchemaName(json.getString("schemaName"));
         }
     }
 

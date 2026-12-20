@@ -18,8 +18,8 @@ package org.labkey.filecontent;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -138,7 +138,6 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -160,9 +159,6 @@ public class FileContentController extends SpringActionController
     public enum RenderStyle
     {
         DEFAULT,     // call defaultRenderStyle
-        FRAME,       // <iframe>                       (*)
-        INLINE,      // use INCLUDE (INLINE is confusing, does NOT mean content-disposition:inline)
-        INCLUDE,     // include html                   (text/html)
         PAGE,        // content-disposition:inline     (*)
         ATTACHMENT,  // content-disposition:attachment (*)
         TEXT,        // filtered                       (text/*)
@@ -282,13 +278,6 @@ public class FileContentController extends SpringActionController
                         style = RenderStyle.PAGE;
                 }
 
-                //FIX: 5523 - if renderAs is null and mimetype is HTML, default style to inline
-                if (null == form.getRenderAs())
-                {
-                    if ("text/html".equalsIgnoreCase(mimeType))
-                        style = RenderStyle.INCLUDE;
-                }
-
                 switch (style)
                 {
                     case ATTACHMENT:
@@ -309,40 +298,6 @@ public class FileContentController extends SpringActionController
                             throw new NotFoundException(_resource.getName());
                         }
                         return null;
-                    }
-                    case FRAME:
-                    {
-                        URLHelper url = new URLHelper(HttpView.getContextURL());
-                        url.replaceParameter("renderAs", FileContentController.RenderStyle.PAGE.toString());
-                        return new IFrameView(url.getLocalURIString());
-                    }
-                    case INCLUDE:
-                    case INLINE:
-                    {
-                        WebPartView<?> webPart = new WebPartView<>(WebPartView.FrameType.DIV)
-                        {
-                            @Override
-                            protected void renderView(Object model, HtmlWriter out) throws Exception
-                            {
-                                try (InputStream fis = _resource.getInputStream(getUser()))
-                                {
-                                    if (null == _resource || !_resource.isFile())
-                                        throw new FileNotFoundException();
-                                    if (null == fis)
-                                        throw new FileNotFoundException();
-                                    IOUtils.copy(Readers.getUnbufferedReader(fis), out.unwrap());
-                                }
-                                catch (FileNotFoundException x)
-                                {
-                                    SPAN(
-                                        cl("labkey-error"),
-                                        "file not found: " + PageFlowUtil.filter(_resource.getName())
-                                    ).appendTo(out);
-                                }
-                            }
-                        };
-                        webPart.setTitle(_resource.getName());
-                        return webPart;
                     }
                     case TEXT:
                     {
@@ -434,39 +389,6 @@ public class FileContentController extends SpringActionController
             root.addChild(name);
         }
     }
-
-
-   public static class SrcForm
-   {
-       private String src;
-
-       public String getSrc()
-       {
-           return src;
-       }
-
-       public void setSrc(String src)
-       {
-           this.src = src;
-       }
-   }
-
-
-   @RequiresPermission(ReadPermission.class)
-   public static class FrameAction extends SimpleViewAction<SrcForm>
-   {
-       @Override
-       public ModelAndView getView(SrcForm srcForm, BindException errors)
-       {
-           String src = srcForm.getSrc();
-           return new IFrameView(src);
-       }
-
-       @Override
-       public void addNavTrail(NavTree root)
-       {
-       }
-   }
 
 
     @RequiresPermission(ReadPermission.class)
@@ -1511,6 +1433,10 @@ public class FileContentController extends SpringActionController
            if (null == renderAs)
                return FileContentController.RenderStyle.PAGE;
 
+           // GH Issue 1972: legacy FRAME/INLINE/INCLUDE values fall back to the file's default style
+           if (Strings.CI.equalsAny(renderAs, "FRAME", "INLINE", "INCLUDE"))
+               return FileContentController.RenderStyle.DEFAULT;
+
            try
            {
                return FileContentController.RenderStyle.valueOf(renderAs.toUpperCase());
@@ -1542,15 +1468,6 @@ public class FileContentController extends SpringActionController
        }
    }
 
-    private static class IFrameView extends JspView<String>
-    {
-        public IFrameView(String url)
-        {
-            super("/org/labkey/filecontent/view/iframe.jsp", url);
-        }
-    }
-
-
     private static class ImgView extends HtmlView
     {
         public ImgView(String url)
@@ -1578,11 +1495,11 @@ public class FileContentController extends SpringActionController
         if (mimeMap.isOfficeDocumentFor(name))
             return RenderStyle.ATTACHMENT;
         if (name.endsWith(".body"))
-            return RenderStyle.INCLUDE;
+            return RenderStyle.PAGE;
         if (mime.getContentType().equals("application/pdf"))
             return RenderStyle.PAGE;
         if (mime.getContentType().equals("text/html"))
-            return RenderStyle.INCLUDE;
+            return RenderStyle.PAGE;
         if (mime.getContentType().startsWith("text/"))
             return RenderStyle.TEXT;
         return RenderStyle.PAGE;
@@ -1601,7 +1518,6 @@ public class FileContentController extends SpringActionController
             // @RequiresPermission(ReadPermission.class)
             assertForReadPermission(user, false,
                     new SendFileAction(),
-                    new FrameAction(),
                     new BeginAction(),
                     new FileContentSummaryAction(),
                     new FileContentProjectSummaryAction(),
@@ -1635,6 +1551,27 @@ public class FileContentController extends SpringActionController
             assertForRequiresSiteAdmin(user,
                     new SendShortDigestAction()
             );
+        }
+
+        @Test
+        public void testRenderStyle()
+        {
+            SendFileForm form = new SendFileForm();
+            assertEquals(RenderStyle.PAGE, form.getRenderStyle());
+            for (String legacy : List.of("FRAME", "inline", "Include"))
+            {
+                form.setRenderAs(legacy);
+                assertEquals(legacy, RenderStyle.DEFAULT, form.getRenderStyle());
+            }
+            form.setRenderAs("attachment");
+            assertEquals(RenderStyle.ATTACHMENT, form.getRenderStyle());
+            form.setRenderAs("bogus");
+            assertThrows(NotFoundException.class, form::getRenderStyle);
+
+            assertEquals(RenderStyle.PAGE, defaultRenderStyle("report.html"));
+            assertEquals(RenderStyle.PAGE, defaultRenderStyle("report.body"));
+            assertEquals(RenderStyle.TEXT, defaultRenderStyle("notes.txt"));
+            assertEquals(RenderStyle.IMAGE, defaultRenderStyle("figure.svg"));
         }
 
         @Test
