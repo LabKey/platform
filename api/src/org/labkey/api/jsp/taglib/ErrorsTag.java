@@ -19,6 +19,7 @@ package org.labkey.api.jsp.taglib;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.labkey.api.action.LabKeyError;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.view.HttpView;
@@ -33,7 +34,9 @@ import jakarta.servlet.jsp.JspWriter;
 import jakarta.servlet.jsp.PageContext;
 import jakarta.servlet.jsp.tagext.TagSupport;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.List;
 
 public class ErrorsTag extends TagSupport
 {
@@ -46,7 +49,7 @@ public class ErrorsTag extends TagSupport
         try
         {
             // There are spring tags for this.  But I want to make this work for migration beehive->spring
-            int count=0;
+            List<HtmlString> messages = new ArrayList<>();
             Enumeration<String> e = pageContext.getAttributeNamesInScope(PageContext.REQUEST_SCOPE);
             while (e.hasMoreElements())
             {
@@ -59,29 +62,25 @@ public class ErrorsTag extends TagSupport
                     if (null != errors.getAllErrors())
                         for (ObjectError m : errors.getAllErrors())
                         {
-                            count++;
-                            if (count == 1)
-                                out.print(HtmlString.unsafe("<div class=\"labkey-error\">"));
                             try
                             {
                                 if (m instanceof LabKeyError)
-                                    out.print(((LabKeyError)m).renderToHTML(context));
+                                    messages.add(((LabKeyError)m).renderToHTML(context));
                                 else
-                                    out.print(HtmlString.of(context.getMessage(m), true));
+                                    messages.add(HtmlString.of(context.getMessage(m), true));
                             }
                             catch (NoSuchMessageException nsme)
                             {
-                                out.print(HtmlString.of("Unknown error: " + m));
+                                messages.add(HtmlString.of("Unknown error: " + m));
                                 ExceptionUtil.logExceptionToMothership((HttpServletRequest)pageContext.getRequest(), nsme);
                                 Logger log = LogManager.getLogger(ErrorsTag.class);
                                 log.error("Failed to find a message: {}", m, nsme);
                             }
-                            out.println(HtmlString.BR);
                         }
                 }
             }
-            if (count > 0)
-                out.println(HtmlString.unsafe("</div>"));
+            if (!messages.isEmpty())
+                out.println(DOM.createHtml(DOM.DIV(DOM.cl("labkey-error"), messages.stream().map(msg -> List.of(msg, DOM.BR())))));
         }
         catch (IOException e)
         {
