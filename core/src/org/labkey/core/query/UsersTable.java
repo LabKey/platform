@@ -28,7 +28,6 @@ import org.labkey.api.data.ColumnRenderPropertiesImpl;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.NullColumnInfo;
-import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.SimpleFilter.InClause;
 import org.labkey.api.data.TableInfo;
@@ -40,7 +39,6 @@ import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.query.CacheClearingQueryUpdateService;
 import org.labkey.api.query.DefaultQueryUpdateService;
 import org.labkey.api.query.DetailsURL;
-import org.labkey.api.query.ExprColumn;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.InvalidKeyException;
 import org.labkey.api.query.QueryAction;
@@ -98,7 +96,6 @@ public class UsersTable extends SimpleUserSchema.SimpleTable<UserSchema>
     private Set<String> _illegalColumns;
     private boolean _mustCheckPermissions = true;
     private final boolean _canSeeDetails;
-    private final @Nullable Set<Integer> _detailUserIds;
     private static final String EXPIRATION_DATE_KEY = "ExpirationDate";
     private static final String SYSTEM = "System";
     private static final Set<FieldKey> ALWAYS_AVAILABLE_FIELDS = Set.of(
@@ -112,14 +109,7 @@ public class UsersTable extends SimpleUserSchema.SimpleTable<UserSchema>
 
     public UsersTable(UserSchema schema, TableInfo table)
     {
-        this(schema, table, null);
-    }
-
-    /** @param detailUserIds if non-null, detail columns are blank for users not in this set */
-    public UsersTable(UserSchema schema, TableInfo table, @Nullable Set<Integer> detailUserIds)
-    {
         super(schema, table, null);
-        _detailUserIds = detailUserIds;
 
         setDescription("Contains all users with read permissions in the current project." +
             " The data in this table are available only to users who are signed-in (not guests). Guests see no rows." +
@@ -213,9 +203,7 @@ public class UsersTable extends SimpleUserSchema.SimpleTable<UserSchema>
     {
         if (canSeeDetails || !_mustCheckPermissions)
         {
-            if (_detailUserIds != null)
-                addColumn(createDetailUserIdsColumn(col, _detailUserIds));
-            else if (wrapColumn)
+            if (wrapColumn)
                 wrapColumn(col);
             else
                 addColumn(col);
@@ -233,18 +221,6 @@ public class UsersTable extends SimpleUserSchema.SimpleTable<UserSchema>
             nullColumn.setInputType(col.getInputType());
             nullColumn.setRangeURI(col.getRangeURI());
         }
-    }
-
-    private ExprColumn createDetailUserIdsColumn(BaseColumnInfo col, @NotNull Set<Integer> userIds)
-    {
-        SQLFragment sql = new SQLFragment("CASE WHEN ").append(getRealTable().getColumn("UserId").getValueSql(ExprColumn.STR_TABLE_ALIAS));
-        getSqlDialect().appendInClauseSql(sql, userIds);
-        sql.append(" THEN ").append(col.getValueSql(ExprColumn.STR_TABLE_ALIAS)).append(" END");
-
-        ExprColumn ret = new ExprColumn(this, col.getName(), sql, col.getJdbcType());
-        ret.copyAttributesFrom(col);
-        ret.setHidden(col.isHidden());
-        return ret;
     }
 
     private void hideExpirationDateColumn()

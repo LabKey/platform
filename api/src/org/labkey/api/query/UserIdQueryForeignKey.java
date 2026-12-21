@@ -15,6 +15,7 @@
  */
 package org.labkey.api.query;
 
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerFilter;
@@ -39,8 +40,7 @@ public class UserIdQueryForeignKey extends QueryForeignKey
     }
 
     /** @param includeAllUsers if true, resolve every user, including inactive users and those without access to the
-     * container; users outside the folder expose only their display name. The lookup still reports core.Users, so
-     * pickers built from it offer only active folder readers. */
+     * container. The lookup still reports core.Users, so pickers built from it offer only active folder readers. */
     public UserIdQueryForeignKey(QuerySchema sourceSchema, boolean includeAllUsers)
     {
         super(sourceSchema, null, "core", sourceSchema.getContainer(), null, "Users", "UserId", "DisplayName");
@@ -63,23 +63,38 @@ public class UserIdQueryForeignKey extends QueryForeignKey
     @Override
     public TableInfo getLookupTableInfo()
     {
-        if (_table == null && getLookupSchema() != null)
-        {
-            String cacheKey = this.getClass().getName() + "/" + _includeAllUsers;
-            _table = ((UserSchema) getLookupSchema()).getCachedLookupTableInfo(cacheKey, this::createLookupTableInfo);
-        }
+        if (_table == null)
+            _table = getCachedLookupTableInfo(_includeAllUsers);
         return _table;
     }
 
-    private TableInfo createLookupTableInfo()
+    /** Input choices stay limited to core.Users even when stored values resolve against every user */
+    @Override
+    protected @Nullable TableInfo getSelectListTableInfo()
     {
-        UserSchema schema = (UserSchema) getLookupSchema();
-        TableInfo ret = _includeAllUsers && schema instanceof AllUsersLookupSource source
-                ? source.getAllUsersLookupTable()
-                : schema.getTable(_tableName, getLookupContainerFilter(), true, true);
+        return _includeAllUsers ? getCachedLookupTableInfo(false) : getLookupTableInfo();
+    }
+
+    private @Nullable TableInfo getCachedLookupTableInfo(boolean includeAllUsers)
+    {
+        if (!(getLookupSchema() instanceof UserSchema schema))
+            return null;
+        String cacheKey = this.getClass().getName() + "/" + includeAllUsers;
+        return schema.getCachedLookupTableInfo(cacheKey, () -> createLookupTableInfo(schema, includeAllUsers));
+    }
+
+    private TableInfo createLookupTableInfo(UserSchema schema, boolean includeAllUsers)
+    {
+        TableInfo ret = schema.getTable(includeAllUsers ? "SiteUsers" : _tableName, getLookupContainerFilter(), true, true);
         if (null == ret)
             return null;
 
+        if (includeAllUsers)
+        {
+            // Clear out the filter that might be preventing us from resolving the lookup if the user list is being filtered
+            FilteredTable<UserSchema> table = (FilteredTable<UserSchema>) ret;
+            table.clearConditions(FieldKey.fromParts("UserId"));
+        }
         ret.setLocked(true);
         return ret;
     }

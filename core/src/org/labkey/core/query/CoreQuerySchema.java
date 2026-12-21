@@ -45,7 +45,6 @@ import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.module.ModuleLoader;
-import org.labkey.api.query.AllUsersLookupSource;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.FilteredTable;
 import org.labkey.api.query.LookupForeignKey;
@@ -82,7 +81,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-public class CoreQuerySchema extends UserSchema implements AllUsersLookupSource
+public class CoreQuerySchema extends UserSchema
 {
     private Set<Integer> _folderUserIds;
     private final boolean _mustCheckPermissions;
@@ -484,48 +483,20 @@ public class CoreQuerySchema extends UserSchema implements AllUsersLookupSource
         }
         else
         {
+            // All users with read permissions in this folder
+            if (_folderUserIds == null)
+            {
+                _folderUserIds = SecurityManager.getUsersWithPermissions(getContainer(), Set.of(ReadPermission.class)).stream()
+                    .map(UserPrincipal::getUserId)
+                    .collect(Collectors.toSet());
+            }
             ColumnInfo userid = users.getRealTable().getColumn("userid");
-            users.addInClause(userid, getFolderUserIds());
+            users.addInClause(userid, _folderUserIds);
 
             addGroupsColumn(users);
             addAvatarColumn(users);
         }
 
-        return users;
-    }
-
-    /** All users with read permissions in this folder */
-    private Set<Integer> getFolderUserIds()
-    {
-        if (_folderUserIds == null)
-        {
-            _folderUserIds = SecurityManager.getUsersWithPermissions(getContainer(), Set.of(ReadPermission.class)).stream()
-                .map(UserPrincipal::getUserId)
-                .collect(Collectors.toSet());
-        }
-        return _folderUserIds;
-    }
-
-    @Override
-    public @Nullable TableInfo getAllUsersLookupTable()
-    {
-        if (!canReadSchema())
-            return null;
-
-        User user = getUser();
-        boolean siteWideDetails = !_mustCheckPermissions || user.isSearchUser()
-            || user.hasRootPermission(UserManagementPermission.class) || user.hasRootPermission(SeeUserDetailsPermission.class);
-
-        UsersTable users = new UsersTable(this, CoreSchema.getInstance().getSchema().getTable(USERS_TABLE_NAME), siteWideDetails ? null : getFolderUserIds());
-        users.setMustCheckPermissions(_mustCheckPermissions);
-        users.init();
-        if (siteWideDetails)
-            addGroupsColumn(users);
-
-        List<QueryException> errors = new ArrayList<>();
-        users.overlayMetadata(USERS_TABLE_NAME, this, errors);
-        afterConstruct(users);
-        fireAfterConstruct(users);
         return users;
     }
 

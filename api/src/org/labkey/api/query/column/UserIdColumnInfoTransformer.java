@@ -43,7 +43,8 @@ public class UserIdColumnInfoTransformer implements ConceptURIColumnInfoTransfor
         BuiltInColumnTypes builtin = BuiltInColumnTypes.findBuiltInType(column);
 
         if (null == column.getFk() && null != schema && schema.getDbSchema().getScope().isLabKeyScope())
-            column.setFk(new UserIdQueryForeignKey(schema, true));
+            // core.Users resolves nobody for guests; only built-in columns may show them names
+            column.setFk(new UserIdQueryForeignKey(schema, null != builtin || !schema.getUser().isGuest()));
         column.setDisplayColumnFactory(UserIdQueryForeignKey._factoryBlank);
 
         if (null != builtin)
