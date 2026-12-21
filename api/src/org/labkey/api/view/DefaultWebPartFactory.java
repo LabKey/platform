@@ -45,7 +45,7 @@ public class DefaultWebPartFactory extends BaseWebPartFactory
     public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
     {
         if (!portalCtx.hasPermission(ReadPermission.class))
-            return HtmlView.of("Not Authorized", portalCtx.getUser().isGuest() ? "Please log in to see this data." : "You do not have permission to see this data");
+            return HtmlView.notAuthorized("Not Authorized", portalCtx.getUser());
 
         try
         {

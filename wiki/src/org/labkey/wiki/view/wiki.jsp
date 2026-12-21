@@ -22,12 +22,12 @@
 <%@ page import="org.labkey.api.security.User" %>
 <%@ page import="org.labkey.api.security.permissions.ReadPermission" %>
 <%@ page import="org.labkey.api.view.ActionURL" %>
+<%@ page import="org.labkey.api.view.HtmlView" %>
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.ViewContext" %>
 <%@ page import="org.labkey.wiki.WikiController" %>
 <%@ page import="org.labkey.wiki.model.BaseWikiView" %>
 <%@ page import="org.labkey.wiki.model.Wiki" %>
-<%@ page import="org.labkey.wiki.WikiManager" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
 <!--wiki-->
 <%
@@ -46,7 +46,7 @@
     if (!c.hasPermission(user, ReadPermission.class))
     {
         %><table width="100%">
-            <tr><td align=left><%=WikiManager.get().getNoPermissionsMessage(user)%></td></tr>
+            <tr><td align=left><%=HtmlView.notAuthorizedMessage(user)%></td></tr>
         </table><%
         return;
     }

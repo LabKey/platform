@@ -16,6 +16,7 @@
 package org.labkey.api.view;
 
 import org.apache.commons.lang3.StringUtils;
+import org.labkey.api.security.User;
 import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.writer.HtmlWriter;
@@ -86,6 +87,16 @@ public class HtmlView extends WebPartView<Object>
     public static HtmlView of(String title, String msg)
     {
         return new HtmlView(title, HtmlString.of(msg));
+    }
+
+    public static HtmlString notAuthorizedMessage(User user)
+    {
+        return HtmlString.of(user.isGuest() ? "Please log in to see this data" : "You do not have permission to see this data");
+    }
+
+    public static HtmlView notAuthorized(String title, User user)
+    {
+        return new HtmlView(title, notAuthorizedMessage(user));
     }
 
     public static HtmlView err(String error) {

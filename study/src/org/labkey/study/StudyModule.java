@@ -624,7 +624,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
         {
             if (!portalCtx.hasPermission(ReadPermission.class))
-                return HtmlView.of("Views", portalCtx.getUser().isGuest() ? "Please log in to see this data." : "You do not have permission to see this data");
+                return HtmlView.notAuthorized("Views", portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
                 return HtmlView.of("Views", "This folder does not contain a study");
@@ -694,7 +694,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
         {
             if (!portalCtx.hasPermission(ReadPermission.class))
-                return HtmlView.of(getDisplayName(portalCtx.getContainer(),  webPart.getLocation()), portalCtx.getUser().isGuest() ? "Please log in to see this data." : "You do not have permission to see this data");
+                return HtmlView.notAuthorized(getDisplayName(portalCtx.getContainer(), webPart.getLocation()), portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
                 return HtmlView.of("Subject List", "This folder does not contain a study.");
@@ -723,7 +723,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
         {
             if (!portalCtx.hasPermission(ReadPermission.class))
-                return HtmlView.of("Datasets", portalCtx.getUser().isGuest() ? "Please log in to see this data." : "You do not have permission to see this data");
+                return HtmlView.notAuthorized("Datasets", portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
                 return HtmlView.of("Datasets", "This folder does not contain a study.");

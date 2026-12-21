@@ -138,7 +138,7 @@ public class StudySummaryWebPartFactory extends BaseWebPartFactory
     public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
     {
         if (!portalCtx.hasPermission(ReadPermission.class))
-            return HtmlView.of(NAME, portalCtx.getUser().isGuest() ? "Please log in to see this data" : "You do not have permission to see this data");
+            return HtmlView.notAuthorized(NAME, portalCtx.getUser());
 
         BindException errors = (BindException) portalCtx.getRequest().getAttribute("errors");
         WebPartView<?> v = new JspView<>("/org/labkey/study/view/studySummary.jsp", new StudySummaryBean(portalCtx), errors);
