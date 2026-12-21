@@ -19,6 +19,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.labkey.api.security.User;
 import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
+import org.labkey.api.util.HtmlStringBuilder;
+import org.labkey.api.util.LinkBuilder;
 import org.labkey.api.writer.HtmlWriter;
 
 /// A view that renders a fixed block of HTML content. Accepts either an [HtmlString] or a [DOM.Renderable].
@@ -97,6 +99,11 @@ public class HtmlView extends WebPartView<Object>
     public static HtmlView notAuthorized(String title, User user)
     {
         return new HtmlView(title, notAuthorizedMessage(user));
+    }
+
+    public static HtmlView withBackLink(String msg)
+    {
+        return new HtmlView(HtmlStringBuilder.of(msg).append(" ").append(LinkBuilder.labkeyLink("back").onClick("back()")));
     }
 
     public static HtmlView err(String error) {

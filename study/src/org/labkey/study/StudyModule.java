@@ -627,7 +627,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 return HtmlView.notAuthorized("Views", portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
-                return HtmlView.of("Views", "This folder does not contain a study");
+                return HtmlView.of("Views", StudyService.NO_STUDY_MESSAGE);
             return new ReportsController.ReportsWebPart(!WebPartFactory.LOCATION_RIGHT.equalsIgnoreCase(webPart.getLocation()));
         }
     }
@@ -697,7 +697,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 return HtmlView.notAuthorized(getDisplayName(portalCtx.getContainer(), webPart.getLocation()), portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
-                return HtmlView.of("Subject List", "This folder does not contain a study.");
+                return HtmlView.of("Subject List", StudyService.NO_STUDY_MESSAGE);
             return new SubjectsWebPart(portalCtx, HttpView.BODY.equals(webPart.getLocation()), webPart.getIndex());
         }
     }
@@ -726,7 +726,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 return HtmlView.notAuthorized("Datasets", portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
-                return HtmlView.of("Datasets", "This folder does not contain a study.");
+                return HtmlView.of("Datasets", StudyService.NO_STUDY_MESSAGE);
 
             return new DatasetsWebPartView();
         }

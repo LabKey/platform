@@ -176,7 +176,7 @@ public class SurveyModule extends DefaultModule
         public WebPartView getWebPartView(@NotNull ViewContext context, @NotNull Portal.WebPart webPart)
         {
             if (!context.hasPermission(AdminPermission.class))
-                return HtmlView.of("Survey Designs", "You do not have permission to see this data");
+                return HtmlView.notAuthorized("Survey Designs", context.getUser());
 
             VBox view = new VBox();
             view.setTitle("Survey Designs");
@@ -214,7 +214,7 @@ public class SurveyModule extends DefaultModule
         public WebPartView<?> getWebPartView(@NotNull ViewContext context, @NotNull Portal.WebPart webPart)
         {
             if (!context.hasPermission(ReadPermission.class) || context.getUser().isGuest())
-                return HtmlView.of("Surveys", "You do not have permission to see this data");
+                return HtmlView.notAuthorized("Surveys", context.getUser());
 
             Map<String, String> props = webPart.getPropertyMap();
 

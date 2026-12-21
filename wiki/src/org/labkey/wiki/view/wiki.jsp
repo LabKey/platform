@@ -21,8 +21,8 @@
 <%@ page import="org.labkey.api.data.ContainerManager" %>
 <%@ page import="org.labkey.api.security.User" %>
 <%@ page import="org.labkey.api.security.permissions.ReadPermission" %>
+<%@ page import="org.labkey.api.util.ExceptionUtil" %>
 <%@ page import="org.labkey.api.view.ActionURL" %>
-<%@ page import="org.labkey.api.view.HtmlView" %>
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.ViewContext" %>
 <%@ page import="org.labkey.wiki.WikiController" %>
@@ -45,9 +45,7 @@
 
     if (!c.hasPermission(user, ReadPermission.class))
     {
-        %><table width="100%">
-            <tr><td align=left><%=HtmlView.notAuthorizedMessage(user)%></td></tr>
-        </table><%
+        %><%=ExceptionUtil.getUnauthorizedMessage(context)%><%
         return;
     }
 

@@ -165,7 +165,7 @@ public class SubjectDetailsWebPartFactory extends BaseWebPartFactory
             return HtmlView.of("This webpart does not reference a valid " + subjectNoun + " ID.  Please customize the webpart.");
         Study study = StudyManager.getInstance().getStudy(container);
         if (study == null)
-            return HtmlView.of("This folder does not contain a study.");
+            return HtmlView.of(StudyService.NO_STUDY_MESSAGE);
         Participant participant = StudyManager.getInstance().getParticipant(study, participantId);
         if (participant == null)
             return HtmlView.of(subjectNoun + " \"" + participantId + "\" does not exist in study \"" + study.getLabel() + "\".");
