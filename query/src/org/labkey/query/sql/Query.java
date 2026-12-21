@@ -959,6 +959,7 @@ public class Query
 
         if (t instanceof TableInfo tableInfo)
         {
+            // A linked-schema query cached by UserSchema.getTable() is a LinkedTableInfo, so it counts as 1 here rather than as the tables it uses
             if (!addResolvedTables(countResolvedTables(tableInfo), resolveExceptions, node))
                 return null;
 
