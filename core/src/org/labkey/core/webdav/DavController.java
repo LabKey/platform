@@ -131,6 +131,7 @@ import org.labkey.api.webdav.WebdavStatus;
 import org.labkey.core.view.template.bootstrap.AppTemplate;
 import org.labkey.core.view.template.bootstrap.PrintTemplate;
 import org.labkey.core.webdav.apache.XMLWriter;
+import org.labkey.filters.ContentSecurityPolicyFilter.ContentSecurityPolicyType;
 import org.labkey.vfs.FileLike;
 import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.PropertyValues;
@@ -231,6 +232,8 @@ public class DavController extends SpringActionController
     private static final DefaultActionResolver _actionResolver = new DefaultActionResolver(DavController.class);
 
     public static final String name = "_dav_";
+    /** Deprecated: GH Issue 2010, remove once served HTML can move to @views */
+    public static final String FEATURE_FLAG_DISABLE_FILE_SANDBOX = "disableWebdavFileSandbox";
     public static final String mimeSeparation = "<[[mime " + GUID.makeHash() + "_separator_]]>";
     public static final String CONTENT_TYPE_HTML = "text/html";
 
@@ -4948,6 +4951,17 @@ public class DavController extends SpringActionController
                 getResponse().setCacheForUserOnly();
         }
 
+        // Find content type
+        String contentType = resource.getContentType();
+
+        if (!isStatic)
+        {
+            // Must precede checkIfHeaders(): browsers may replace a cached file's CSP with the one on a 304
+            if (contentType != null)
+                getResponse().setContentType(contentType);
+            ResponseHelper.setFileSecurityHeaders(getResponse(), !OptionalFeatureService.get().isFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX));
+        }
+
         // Check if the conditions specified in the optional If headers are satisfied.
         if (!ResponseHelper.checkIfHeaders(getRequest(), getResponse(), eTag, modified))
             return null;
@@ -4963,9 +4977,6 @@ public class DavController extends SpringActionController
         {
             ResponseHelper.setContentDisposition(getResponse(), contentDisposition);
         }
-
-        // Find content type
-        String contentType = resource.getContentType();
 
         // Get content length
         long contentLength = resource.getContentLength();
@@ -6831,6 +6842,62 @@ public class DavController extends SpringActionController
             assertFalse("A node that is not deletable must also not be movable", pipelineNode.canMove(admin));
         }
 
+        // GH Issue 2010: user files are sandboxed, including on a 304, unless the deprecated flag is on; listings never are
+        @Test
+        public void testFilesAreSandboxed() throws Exception
+        {
+            OptionalFeatureService svc = OptionalFeatureService.get();
+            boolean wasDisabled = svc.isFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX);
+            try
+            {
+                svc.setFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX, false, getAdmin());
+                verifyFileSandbox(true);
+                svc.setFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX, true, getAdmin());
+                verifyFileSandbox(false);
+            }
+            finally
+            {
+                svc.setFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX, wasDisabled, getAdmin());
+            }
+        }
+
+        private void verifyFileSandbox(boolean enabled) throws Exception
+        {
+            File dir = ensureFilesDir(_folder);
+
+            // Browser PDF viewers don't render in a sandbox
+            record Case(String filename, boolean sandboxed) {}
+            for (Case c : List.of(
+                new Case("page.html", enabled),
+                new Case("image.svg", enabled),
+                new Case("notes.txt", enabled),
+                new Case("report.pdf", false)))
+            {
+                writeFile(dir, c.filename());
+                Path path = filesPath(_folder).append(c.filename());
+
+                MockHttpServletResponse get = doRequest("GET", _folder, path, getAdmin(), Map.of());
+                assertSandboxed(c.filename(), HttpServletResponse.SC_OK, c.sandboxed(), get);
+                assertSandboxed("HEAD " + c.filename(), HttpServletResponse.SC_OK, c.sandboxed(), doRequest("HEAD", _folder, path, getAdmin(), Map.of()));
+                // The mock response reports 200, not 206: it isn't committed when DavAction sets the final status
+                MockHttpServletResponse range = doRequest("GET", _folder, path, getAdmin(), Map.of("Range", "bytes=0-2"));
+                assertNotNull("Range " + c.filename(), range.getHeader("Content-Range"));
+                assertSandboxed("Range " + c.filename(), HttpServletResponse.SC_OK, c.sandboxed(), range);
+
+                String eTag = get.getHeader("ETag");
+                assertNotNull(c.filename(), eTag);
+                assertSandboxed("If-None-Match " + c.filename(), HttpServletResponse.SC_NOT_MODIFIED, c.sandboxed(), doRequest("GET", _folder, path, getAdmin(), Map.of("If-None-Match", eTag)));
+            }
+
+            assertSandboxed("listing", HttpServletResponse.SC_OK, false, doRequest("GET", _folder, filesPath(_folder), getAdmin(), Map.of()));
+        }
+
+        private static void assertSandboxed(String message, int expectedStatus, boolean expected, MockHttpServletResponse resp)
+        {
+            assertEquals(message, expectedStatus, resp.getStatus());
+            assertEquals(message, expected, resp.getHeaders(ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+        }
+
         private static Path filesPath(Container c)
         {
             return WebdavService.getPath().append(c.getParsedPath()).append(FileContentService.FILES_LINK);
@@ -6894,31 +6961,24 @@ public class DavController extends SpringActionController
 
         private static MockHttpServletResponse doDelete(Container sourceContainer, Path srcResource, User user) throws Exception
         {
-            String srcWebdav = srcResource.toString();
-            String servletPath = "/" + WebdavService.getServletPath();
-
-            HttpServletRequest base = ViewServlet.mockRequest("DELETE", new ActionURL(name, "delete", sourceContainer), user, Map.of(), null);
-            MockHttpServletRequest req = (MockHttpServletRequest) base;
-            req.setServletPath(servletPath);
-            req.setPathInfo(srcWebdav.substring(servletPath.length()));
-            req.setRequestURI(srcWebdav);
-
-            MockHttpServletResponse resp = new MockHttpServletResponse();
-            new WebdavServlet(false).service(req, resp);
-            return resp;
+            return doRequest("DELETE", sourceContainer, srcResource, user, Map.of());
         }
 
         private static MockHttpServletResponse doMove(Container sourceContainer, Path srcResource, Path destResource, User user) throws Exception
         {
-            String srcWebdav = srcResource.toString();
-            String destWebdav = destResource.toString();
+            return doRequest("MOVE", sourceContainer, srcResource, user, Map.of("Destination", destResource.toString()));
+        }
+
+        private static MockHttpServletResponse doRequest(String method, Container c, Path resource, User user, Map<String, Object> headers) throws Exception
+        {
+            String webdavPath = resource.toString();
             String servletPath = "/" + WebdavService.getServletPath();
 
-            HttpServletRequest base = ViewServlet.mockRequest("MOVE", new ActionURL(name, "move", sourceContainer), user, Map.of("Destination", destWebdav), null);
+            HttpServletRequest base = ViewServlet.mockRequest(method, new ActionURL(name, method.toLowerCase(), c), user, headers, null);
             MockHttpServletRequest req = (MockHttpServletRequest) base;
             req.setServletPath(servletPath);
-            req.setPathInfo(srcWebdav.substring(servletPath.length()));
-            req.setRequestURI(srcWebdav);
+            req.setPathInfo(webdavPath.substring(servletPath.length()));
+            req.setRequestURI(webdavPath);
 
             MockHttpServletResponse resp = new MockHttpServletResponse();
             new WebdavServlet(false).service(req, resp);

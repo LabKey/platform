@@ -249,7 +249,7 @@ public class ResponseHelper
         setFileSecurityHeaders(response, true);
     }
 
-    /** @param sandbox false only for content no user can supply or replace */
+    /** @param sandbox false only for content no user can supply or replace, or when an admin has opted out */
     public static void setFileSecurityHeaders(HttpServletResponse response, boolean sandbox)
     {
         response.setHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME, "nosniff");
