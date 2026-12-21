@@ -20,12 +20,15 @@ import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.Before;
+import org.junit.Test;
 import org.labkey.api.action.ApiResponse;
 import org.labkey.api.action.ApiSimpleResponse;
 import org.labkey.api.action.ApiUsageException;
@@ -39,17 +42,21 @@ import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.collections.NamedObjectList;
+import org.labkey.api.audit.AuditLogService;
+import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.Project;
+import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.module.AllowedBeforeInitialUserIsSet;
 import org.labkey.api.module.AllowedDuringUpgrade;
 import org.labkey.api.module.IgnoresForbiddenProjectCheck;
 import org.labkey.api.module.Module;
 import org.labkey.api.module.ModuleHtmlView;
 import org.labkey.api.module.ModuleLoader;
+import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.ActionNames;
 import org.labkey.api.security.AdminConsoleAction;
 import org.labkey.api.security.AuthenticationConfiguration.LoginFormAuthenticationConfiguration;
@@ -60,6 +67,7 @@ import org.labkey.api.security.AuthenticationConfigurationCache;
 import org.labkey.api.security.AuthenticationManager;
 import org.labkey.api.security.AuthenticationManager.AuthenticationResult;
 import org.labkey.api.security.AuthenticationManager.AuthenticationStatus;
+import org.labkey.api.security.AuthenticationManager.DisplayLocation;
 import org.labkey.api.security.AuthenticationManager.LoginReturnProperties;
 import org.labkey.api.security.AuthenticationManager.PrimaryAuthenticationResult;
 import org.labkey.api.security.AuthenticationProvider;
@@ -86,6 +94,7 @@ import org.labkey.api.security.ValidEmail.InvalidEmailException;
 import org.labkey.api.security.WikiTermsOfUseProvider;
 import org.labkey.api.security.WikiTermsOfUseProvider.TermsOfUseType;
 import org.labkey.api.security.permissions.AbstractActionPermissionTest;
+import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.AdminOperationsPermission;
 import org.labkey.api.security.permissions.TroubleshooterPermission;
 import org.labkey.api.security.roles.SiteAdminRole;
@@ -94,6 +103,7 @@ import org.labkey.api.settings.LookAndFeelProperties;
 import org.labkey.api.settings.WriteableLookAndFeelProperties;
 import org.labkey.api.util.CSRFUtil;
 import org.labkey.api.util.ConfigurationException;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.MailHelper;
@@ -121,7 +131,9 @@ import org.labkey.api.view.template.PageConfig;
 import org.labkey.api.wiki.WikiRendererType;
 import org.labkey.api.wiki.WikiRenderingService;
 import org.labkey.core.admin.AdminController;
+import org.labkey.core.query.UserAuditProvider;
 import org.labkey.core.security.PasswordExpiration;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 import org.springframework.web.servlet.ModelAndView;
@@ -129,8 +141,10 @@ import org.springframework.web.servlet.mvc.Controller;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -2136,16 +2150,36 @@ public class LoginController extends SpringActionController
         }
     }
 
+    // Rejects an invalid new password before checking the old one, so a rule error can't confirm a guessed old password
     private boolean isOldPasswordMatch(User user, String oldPassword, BindException errors)
     {
-        String hash = LoginManager.getPasswordHash(user);
-        if (!LoginManager.matchPassword(oldPassword, hash))
+        HttpServletRequest request = getViewContext().getRequest();
+        Collection<String> messages = new LinkedList<>();
+        String password = StringUtils.trimToEmpty(request.getParameter(PASSWORD1_TEXT_FIELD_NAME));
+        String password2 = StringUtils.trimToEmpty(request.getParameter(PASSWORD2_TEXT_FIELD_NAME));
+
+        if (!DbLoginService.get().getPasswordRule().isValidToStoreForAnyUser(password, password2, true, messages))
         {
-            errors.reject("password", "Incorrect old password.");
+            messages.forEach(message -> errors.reject("setPassword", message));
             return false;
         }
 
-        return true;
+        PrimaryAuthenticationResult result = LoginManager.verifyCurrentPassword(request, user, oldPassword);
+
+        return switch (result.getStatus())
+        {
+            case Success -> true;
+            case BadCredentials ->
+            {
+                errors.reject("password", "Incorrect old password.");
+                yield false;
+            }
+            default ->
+            {
+                result.getStatus().addUserErrorMessage(errors, result, null, null, DisplayLocation.WebUI);
+                yield false;
+            }
+        };
     }
 
     private boolean validateChangePassword(User user, Errors errors)
@@ -2866,6 +2900,82 @@ public class LoginController extends SpringActionController
                 new InitialMountAction(),
                 new GetDbLoginPropertiesAction()
             );
+        }
+    }
+
+    // GH Issue 1821: an anonymous change-password request must not confirm a guessed old password, and wrong guesses
+    // go through login's limiters and audit
+    public static class ChangePasswordTestCase extends AbstractContainerScopingTest
+    {
+        private static final String WEAK_PASSWORD = "abc";
+
+        private User _user;
+        private String _password;
+
+        @Before
+        public void setUp() throws Exception
+        {
+            allowGuestAccess();
+            _user = createUser();
+            _password = newStrongPassword();
+            LoginManager.setPassword(_user, _password);
+        }
+
+        @Test
+        public void testRuleErrorDoesNotRevealOldPassword() throws Exception
+        {
+            JSONObject wrongOld = changePassword("wrong-" + _password, WEAK_PASSWORD);
+            JSONObject correctOld = changePassword(_password, WEAK_PASSWORD);
+
+            assertFalse(correctOld.toString(), correctOld.getBoolean("success"));
+            assertEquals(wrongOld.toString(), correctOld.toString());
+            assertTrue("Password should be unchanged", LoginManager.matchPassword(_password, LoginManager.getPasswordHash(_user)));
+        }
+
+        @Test
+        public void testWrongOldPasswordIsAudited() throws Exception
+        {
+            JSONObject response = changePassword("wrong-" + _password, newStrongPassword());
+            assertFalse(response.toString(), response.getBoolean("success"));
+            assertEquals("Incorrect old password.", response.getString("exception"));
+
+            SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(UserAuditProvider.COLUMN_NAME_USER), _user.getUserId());
+            filter.addCondition(FieldKey.fromParts("Comment"), "failed to verify current password", CompareType.CONTAINS);
+            assertEquals(1, AuditLogService.get().getAuditEvents(ContainerManager.getRoot(), getAdmin(), UserManager.USER_AUDIT_EVENT, filter, null).size());
+        }
+
+        @Test
+        public void testPersonalInfoRuleWaitsForOldPassword() throws Exception
+        {
+            JSONObject response = changePassword("wrong-" + _password, newStrongPassword() + _user.getEmail());
+            assertEquals("Incorrect old password.", response.getString("exception"));
+        }
+
+        @Test
+        public void testCorrectOldPasswordChangesPassword() throws Exception
+        {
+            String newPassword = newStrongPassword();
+            JSONObject response = changePassword(_password, newPassword);
+            assertTrue(response.toString(), response.getBoolean("success"));
+            assertTrue("Password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(_user)));
+        }
+
+        private JSONObject changePassword(String oldPassword, String newPassword) throws Exception
+        {
+            ActionURL url = new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot());
+            MockHttpServletResponse response = postForm(url, User.guest, Map.of(
+                "userId", String.valueOf(_user.getUserId()),
+                "oldPassword", oldPassword,
+                PASSWORD1_TEXT_FIELD_NAME, newPassword,
+                PASSWORD2_TEXT_FIELD_NAME, newPassword));
+            JSONObject json = new JSONObject(response.getContentAsString());
+            assertEquals(json.toString(), json.getBoolean("success") ? HttpServletResponse.SC_OK : HttpServletResponse.SC_BAD_REQUEST, response.getStatus());
+            return json;
+        }
+
+        private static String newStrongPassword()
+        {
+            return "Lk-" + GUID.makeGUID();
         }
     }
 }

@@ -177,6 +177,7 @@ import org.labkey.api.security.Encryption;
 import org.labkey.api.security.EntropyPasswordValidator;
 import org.labkey.api.security.GroupManager;
 import org.labkey.api.security.LimitedUser;
+import org.labkey.api.security.LoginFailureLogger;
 import org.labkey.api.security.NestedGroupsTest;
 import org.labkey.api.security.RoleSet;
 import org.labkey.api.security.SecurityManager;
@@ -503,6 +504,7 @@ public class ApiModule extends CodeOnlyModule
             LabKeyKaptchaServlet.TestCase.class,
             LabKeySQLFragment.TestCase.class,
             LimitedUser.TestCase.class,
+            LoginFailureLogger.TestCase.class,
             LookAheadDataIterator.TestCase.class,
             MailMetrics.TestCase.class,
             MarkableIterator.TestCase.class,
@@ -594,6 +596,7 @@ public class ApiModule extends CodeOnlyModule
             ApiQueryResponse.TestCase.class,
             AppPropsTestCase.class,
             AsyncQueryRequest.TestCase.class,
+            AuthenticationManager.VerifyCredentialTestCase.class,
             BindingTestCase.class,
             BlockingCache.BlockingCacheTest.class,
             CompareType.TestCase.class,
