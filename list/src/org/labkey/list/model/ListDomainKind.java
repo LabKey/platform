@@ -342,6 +342,13 @@ public abstract class ListDomainKind extends AbstractDomainKind<ListDomainKindPr
     }
 
     @Override
+    public boolean canReadDefinition(User user, Domain domain)
+    {
+        ListDefinition list = ListService.get().getList(domain);
+        return null == list || list.isVisible(user);
+    }
+
+    @Override
     public boolean canCreateDefinition(User user, Container container)
     {
         return container.hasPermission("ListDomainKind.canCreateDefinition", user, DesignListPermission.class);

@@ -105,7 +105,6 @@ import org.labkey.api.view.JspView;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.RedirectException;
-import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.VBox;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.WebPartView;
@@ -257,6 +256,10 @@ public class ListController extends SpringActionController
         @Override
         public Object execute(ListDefinitionForm form, BindException errors) throws Exception
         {
+            // A null listId asks for the defaults of a new list; otherwise getList() applies the visibility check and 404s itself
+            if (null != form.getListId())
+                form.getList();
+
             ListDomainKindProperties properties = ListManager.get().getListDomainKindProperties(getContainer(), form.getListId());
             if (properties != null)
                 return properties;
@@ -500,7 +503,8 @@ public class ListController extends SpringActionController
                     {
                         try
                         {
-                            TableInfo table = listDef.getTable(getUser(), listDefContainer);
+                            // An admin may truncate a private picklist they can't see
+                            TableInfo table = ListManager.getMaintenanceTable(listDefContainer, listDef.getName(), getUser());
                             if (table != null && table.getUpdateService() != null)
                                 table.getUpdateService().truncateRows(getUser(), containerDataToDelete, null, null);
                         }
@@ -537,9 +541,6 @@ public class ListController extends SpringActionController
             _list = form.getList();
             if (null == _list)
                 throw new NotFoundException("List does not exist in this container");
-
-            if (!_list.isVisible(getUser()))
-                throw new UnauthorizedException("User is not allowed to see this list.");
 
             ListQueryView view = new ListQueryView(form, errors);
 
@@ -962,6 +963,9 @@ public class ListController extends SpringActionController
                 if (listId != null && listId > 0)
                     _list = ListService.get().getList(getContainer(), listId);
             }
+
+            if (_list != null && !_list.isVisible(getUser()))
+                _list = null;
 
             if (_list == null)
                 return HtmlView.of("This list is no longer available.");
