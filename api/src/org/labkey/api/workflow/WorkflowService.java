@@ -111,12 +111,12 @@ public interface WorkflowService extends QueryWorkflowHandler
     /**
      * Kanban 2260: rejects linking a run to a task that doesn't list its assay design, or a save that adds a run to a task
      * already holding the most runs allowed. Inside a transaction it also locks the task, so concurrent imports into it are
-     * counted one at a time.
+     * counted one at a time. The task's job must be in a folder the run's lookups can see, and a new link needs an active task.
      * @param excludedRunIds runs that mustn't count against the task: the run itself once saved, or one the save replaces or moves
      * @param addsRun false when the save only replaces or re-saves a run already on the task (see {@link #addsTaskRun});
-     *                then only the assay design is checked, with no count or lock
+     *                then only the task's folder and assay design are checked, with no status check, count or lock
      */
-    void checkTaskAcceptsAssayRun(long taskId, long protocolId, @NotNull Collection<Long> excludedRunIds, boolean addsRun) throws ValidationException;
+    void checkTaskAcceptsAssayRun(@NotNull Container runContainer, @NotNull User user, long taskId, long protocolId, @NotNull Collection<Long> excludedRunIds, boolean addsRun) throws ValidationException;
 
     /**
      * Kanban 2260: false when the run, or the run a re-import replaces, is already on the task, so a task over the runs
