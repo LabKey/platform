@@ -70,7 +70,7 @@ public class QueryTableInfo extends AbstractTableInfo implements ContainerFilter
     @Override
     public SQLFragment getFromSQL(String alias)
     {
-        try (var recursion = Query.queryRecursionCheck("Too many tables used in this query.  Query may be recursive.", null))
+        try (var recursion = Query.queryRecursionCheck(Query.NESTED_TOO_DEEPLY, null))
         {
             SQLFragment sql = _relation.getSql();
             if (null == sql)
@@ -226,7 +226,7 @@ public class QueryTableInfo extends AbstractTableInfo implements ContainerFilter
     }
 
 
-    /** Real tables in the FROM clauses of this query and the queries nested in it, counted once per use */
+    /** Real tables in the FROM clauses of this query and the queries nested in it, counted once per use, and at least 1 */
     public int getCountResolvedTables()
     {
         return _relation._query.getCountResolvedTables();

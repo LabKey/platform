@@ -73,6 +73,7 @@
 <%@ page import="org.labkey.api.reader.JSONDataLoader" %>
 <%@ page import="org.labkey.api.security.LimitedUser" %>
 <%@ page import="org.labkey.api.security.User" %>
+<%@ page import="org.labkey.api.settings.OptionalFeatureService" %>
 <%@ page import="org.labkey.api.util.DateUtil" %>
 <%@ page import="org.labkey.api.util.GUID" %>
 <%@ page import="org.labkey.api.util.JunitUtil" %>
@@ -1723,20 +1724,25 @@ d,seven,twelve,day,month,date,duration,guid
     public void testMaxTablesInQuery()
     {
         // _resolveTable() merges a simple SELECT into the outer query but keeps a SELECT DISTINCT as a TableInfo
-        testMaxTablesInQuery(false);
-        testMaxTablesInQuery(true);
+        testMaxTablesInQuery("QFanOut", "SELECT Name FROM core.Containers", false);
+        testMaxTablesInQuery("QFanOutDistinct", "SELECT Name FROM core.Containers", true);
+        // a query that uses no real tables counts as one
+        testMaxTablesInQuery("QFanOutNoTables", "SELECT 'a' AS Name", false);
+        testMaxTablesInQuery("QFanOutNoTablesDistinct", "SELECT 'a' AS Name", true);
     }
 
-    private void testMaxTablesInQuery(boolean distinct)
+    private void testMaxTablesInQuery(String prefix, String baseSql, boolean distinct)
     {
         User user = TestContext.get().getUser();
         Container c = JunitUtil.getTestContainer();
-        String prefix = distinct ? "QFanOutDistinct" : "QFanOut";
         List<String> names = new ArrayList<>();
+        OptionalFeatureService features = OptionalFeatureService.get();
+        boolean wasDisabled = features.isFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK);
         try
         {
+            features.setFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK, false, user);
             names.add(prefix + "0");
-            saveQueryDef(user, c, names.getLast(), "SELECT Name FROM core.Containers", false);
+            saveQueryDef(user, c, names.getLast(), baseSql, false);
             for (int tables = 1; tables <= Query.MAX_TABLES_IN_QUERY; tables *= 2)
             {
                 String below = names.getLast();
@@ -1752,11 +1758,21 @@ d,seven,twelve,day,month,date,duration,guid
             UserSchema core = QueryService.get().getUserSchema(user, c, "core");
             assertNotNull(core.getTable(underLimit));
             assertTooManyTables(core, overLimit);
+
+            features.setFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK, true, user);
+            assertNotNull(QueryService.get().getUserSchema(user, c, "core").getTable(overLimit));
         }
         finally
         {
-            for (String name : names)
-                deleteQueryDef(user, c, name);
+            try
+            {
+                for (String name : names)
+                    deleteQueryDef(user, c, name);
+            }
+            finally
+            {
+                features.setFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK, wasDisabled, user);
+            }
         }
     }
 

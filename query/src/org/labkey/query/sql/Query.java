@@ -41,6 +41,7 @@ import org.labkey.api.query.QueryService;
 import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.permissions.ReadPermission;
+import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.MemTracker;
@@ -253,7 +254,7 @@ public class Query
 	private void _parse(String queryText, boolean skipSuggestedColumns)
     {
         // recursion can happen through lookups and never invoke resolveTable() so check here as well (issue 52088)
-		try (var qrc = queryRecursionCheck("Too many tables used in this query.  Query may be recursive.", null))
+		try (var qrc = queryRecursionCheck(NESTED_TOO_DEEPLY, null))
 		{
             // see https://www.labkey.org/issues/home/Developer/issues/details.view?issueId=15562
             if (null == getSchema())
@@ -685,16 +686,18 @@ public class Query
     public static final int MAX_TABLES_IN_QUERY = 200;
     static final int MAX_RESOLVE_DEPTH = 40;
 
-    private static final String TOO_MANY_TABLES = "Too many tables used in this query (recursive?)";
+    private static final String TOO_MANY_TABLES = "Too many tables used in this query. The limit is " + MAX_TABLES_IN_QUERY + ", including the tables used by nested queries.";
+    static final String NESTED_TOO_DEEPLY = "Queries are nested too deeply. Query may be recursive.";
 
     // Real tables in the FROM clauses of this query and the queries nested in it, counted once per use
     private int _countResolvedTables = 0;
     int _depth = 1;
 
 
+    /** At least 1, so that nesting queries that use no real tables is limited too */
     int getCountResolvedTables()
     {
-        return _countResolvedTables;
+        return Math.max(1, _countResolvedTables);
     }
 
 
@@ -715,7 +718,7 @@ public class Query
     private boolean addResolvedTables(int count, List<QueryException> resolveExceptions, QNode node)
     {
         _countResolvedTables += count;
-        if (getTotalCountResolved() <= MAX_TABLES_IN_QUERY)
+        if (getTotalCountResolved() <= MAX_TABLES_IN_QUERY || OptionalFeatureService.get().isFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK))
             return true;
         parseError(resolveExceptions, TOO_MANY_TABLES, node);
         return false;
@@ -760,7 +763,7 @@ public class Query
         QueryDefinition[] queryDefOUT = new QueryDefinition[1];
         AbstractQueryRelation ret;
 
-        try (var recursion = queryRecursionCheck("Too many tables used in this query.  Query may be recursive.", node))
+        try (var recursion = queryRecursionCheck(NESTED_TOO_DEEPLY, node))
         {
             ret = _resolveTable(currentSchema, node, key, alias, resolveExceptions, queryDefOUT, cfType);
             if ((ret != null) && (queryDefOUT[0] == null))
@@ -855,7 +858,7 @@ public class Query
 
         if (_depth > MAX_RESOLVE_DEPTH)
         {
-            parseError(resolveExceptions, TOO_MANY_TABLES, node);
+            parseError(resolveExceptions, NESTED_TOO_DEEPLY, node);
             return null;
         }
 
@@ -991,8 +994,8 @@ public class Query
                 return null;
             }
 
-            // the nested query checked the limit including this query's count, so its total can't exceed it here
-            _countResolvedTables += query.getCountResolvedTables();
+            if (!addResolvedTables(query.getCountResolvedTables(), resolveExceptions, node))
+                return null;
 
             // merge list of QueryTable objects
             //_qtables.putAll(query._qtables);
