@@ -16,71 +16,22 @@
 
 package org.labkey.api.jsp.taglib;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-import org.labkey.api.action.LabKeyError;
-import org.labkey.api.util.DOM;
-import org.labkey.api.util.ExceptionUtil;
-import org.labkey.api.util.HtmlString;
-import org.labkey.api.view.HttpView;
-import org.labkey.api.view.ViewContext;
-import org.springframework.context.NoSuchMessageException;
-import org.springframework.validation.BindingResult;
-import org.springframework.validation.ObjectError;
-
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.jsp.JspException;
-import jakarta.servlet.jsp.JspWriter;
-import jakarta.servlet.jsp.PageContext;
 import jakarta.servlet.jsp.tagext.TagSupport;
+import org.labkey.api.util.DOM;
+
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Enumeration;
-import java.util.List;
 
 public class ErrorsTag extends TagSupport
 {
     @Override
     public int doStartTag() throws JspException
     {
-        ViewContext context = HttpView.currentContext();
-        JspWriter out = pageContext.getOut();
-
         try
         {
-            // There are spring tags for this.  But I want to make this work for migration beehive->spring
-            List<HtmlString> messages = new ArrayList<>();
-            Enumeration<String> e = pageContext.getAttributeNamesInScope(PageContext.REQUEST_SCOPE);
-            while (e.hasMoreElements())
-            {
-                String s = e.nextElement();
-                if (s.startsWith(BindingResult.MODEL_KEY_PREFIX))
-                {
-                    Object o = pageContext.getAttribute(s, PageContext.REQUEST_SCOPE);
-                    if (!(o instanceof BindingResult errors))
-                        continue;
-                    if (null != errors.getAllErrors())
-                        for (ObjectError m : errors.getAllErrors())
-                        {
-                            try
-                            {
-                                if (m instanceof LabKeyError)
-                                    messages.add(((LabKeyError)m).renderToHTML(context));
-                                else
-                                    messages.add(HtmlString.of(context.getMessage(m), true));
-                            }
-                            catch (NoSuchMessageException nsme)
-                            {
-                                messages.add(HtmlString.of("Unknown error: " + m));
-                                ExceptionUtil.logExceptionToMothership((HttpServletRequest)pageContext.getRequest(), nsme);
-                                Logger log = LogManager.getLogger(ErrorsTag.class);
-                                log.error("Failed to find a message: {}", m, nsme);
-                            }
-                        }
-                }
-            }
-            if (!messages.isEmpty())
-                out.println(DOM.createHtml(DOM.DIV(DOM.cl("labkey-error"), messages.stream().map(msg -> List.of(msg, DOM.BR())))));
+            DOM.Renderable errors = DOM.LK.ERRORS(pageContext);
+            if (null != errors)
+                pageContext.getOut().println(DOM.createHtml(errors));
         }
         catch (IOException e)
         {
