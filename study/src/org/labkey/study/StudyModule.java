@@ -768,7 +768,8 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 PublishConfirmContainerScopingTest.class,
                 CreateChildStudyAction.ContainerScopingTestCase.class,
                 StudyController.ContainerScopingTestCase.class,
-                ReportsController.ContainerScopingTestCase.class);
+                ReportsController.ContainerScopingTestCase.class,
+                SpecimenTablesProvider.TestCase.class);
     }
 
     @Override

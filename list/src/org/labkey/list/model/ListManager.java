@@ -37,6 +37,7 @@ import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.data.*;
 import org.labkey.api.data.Selector.ForEachBlock;
+import org.labkey.api.defaults.DefaultValueService;
 import org.labkey.api.exceptions.OptimisticConflictException;
 import org.labkey.api.exp.DomainNotFoundException;
 import org.labkey.api.exp.DomainURIFactory;
@@ -53,6 +54,8 @@ import org.labkey.api.exp.list.ListService;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.exp.property.PropertyService;
+import org.labkey.api.gwt.client.model.GWTDomain;
+import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
 import org.labkey.api.query.BatchValidationException;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryChangeListener;
@@ -1616,6 +1619,27 @@ public class ListManager implements SearchService.DocumentProvider
         private Container createWorkbook(String title)
         {
             return ContainerManager.createContainer(c, null, title, null, WorkbookContainerType.NAME, u);
+        }
+
+        @Test
+        public void testCreateDomainSavesDefaultValues()
+        {
+            GWTPropertyDescriptor key = new GWTPropertyDescriptor(KEY_FIELD_NAME, PropertyType.INTEGER.getTypeUri());
+            GWTPropertyDescriptor color = new GWTPropertyDescriptor("Color", PropertyType.STRING.getTypeUri());
+            color.setDefaultValue("Blue");
+
+            GWTDomain<GWTPropertyDescriptor> gwtDomain = new GWTDomain<>();
+            gwtDomain.setName("Defaults list");
+            gwtDomain.setFields(List.of(key, color));
+
+            ListDomainKindProperties properties = new ListDomainKindProperties();
+            properties.setKeyName(KEY_FIELD_NAME);
+            properties.setKeyType(ListDefinition.KeyType.Integer.name());
+
+            ListDomainKind kind = (ListDomainKind) PropertyService.get().getDomainKindByName(IntegerListDomainKind.NAMESPACE_PREFIX);
+            Domain domain = kind.createDomain(gwtDomain, properties, c, u, null, false);
+
+            assertEquals("Blue", DefaultValueService.get().getDefaultValues(c, domain).get(domain.getPropertyByName("Color")));
         }
     }
 }
