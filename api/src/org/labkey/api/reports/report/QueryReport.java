@@ -31,6 +31,8 @@ import org.labkey.api.query.QueryView;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.reports.Report;
 import org.labkey.api.thumbnail.Thumbnail;
+import org.labkey.api.util.DOM;
+import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HtmlView;
@@ -116,7 +118,7 @@ public class QueryReport extends AbstractReport
 
             if (!sb.isEmpty())
             {
-                return HtmlView.unsafe("<span class=\"labkey-error\">" + PageFlowUtil.filter(sb.toString(), true, false) + "</span>");
+                return new HtmlView(DOM.SPAN(DOM.cl("labkey-error"), HtmlString.of(sb.toString(), true)));
             }
             return null;
         }

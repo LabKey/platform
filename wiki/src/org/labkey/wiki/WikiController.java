@@ -75,6 +75,7 @@ import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.settings.AdminConsole;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.test.TestWhen;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
@@ -1287,14 +1288,14 @@ public class WikiController extends SpringActionController
                 if ("none".equals(getViewContext().getRequest().getParameter(ActionURL.Param._template.name())))
                 {
                     getPageConfig().setTemplate(Template.None);
-                    HtmlView html = HtmlView.unsafe(_wikiversion.getBody());
+                    HtmlView html = new HtmlView(HtmlString.unsafe(_wikiversion.getBody()));
                     html.setFrame(WebPartView.FrameType.NONE);
                     html.setContentType("text/plain");
                     return html;
                 }
                 else
                 {
-                    return HtmlView.unsafe("<pre>\n"+PageFlowUtil.filter(_wikiversion.getBody())+"\n</pre>");
+                    return new HtmlView(DOM.PRE(_wikiversion.getBody()));
                 }
             }
             else if (isPrint())

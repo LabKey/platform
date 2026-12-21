@@ -73,14 +73,15 @@ import org.labkey.api.study.actions.StudyPickerColumn;
 import org.labkey.api.study.assay.ParticipantVisitResolverType;
 import org.labkey.api.study.assay.ThawListResolverType;
 import org.labkey.api.study.publish.StudyPublishService;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
+import org.labkey.api.util.InputBuilder;
 import org.labkey.api.util.JavaScriptFragment;
 import org.labkey.api.util.LinkBuilder;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.URLHelper;
-import org.labkey.api.util.InputBuilder;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
@@ -685,7 +686,7 @@ public class UploadWizardAction<FormType extends AssayRunUploadForm<ProviderType
         }
 
         if (newRunForm.isSuccessfulUploadComplete())
-            vbox.addView(HtmlView.unsafe("<p class=\"labkey-header-large\">Upload successful.  Upload another run below, or click Cancel to view previously uploaded runs.</p>"));
+            vbox.addView(new HtmlView(DOM.P(DOM.cl("labkey-header-large"), "Upload successful.  Upload another run below, or click Cancel to view previously uploaded runs.")));
 
         vbox.addView(insertView);
         return vbox;
@@ -705,7 +706,7 @@ public class UploadWizardAction<FormType extends AssayRunUploadForm<ProviderType
             HtmlStringBuilder sb = HtmlStringBuilder.unsafe("<p>")
                 .append(String.format("The run you are replacing has data that is linked to %d %s. ", datasets.size(), datasets.size() > 1 ? "studies" : "study"))
                 .append("After re-import assay data will no longer be linked properly and will need to be recalled and relinked.");
-            var prefix = HtmlString.unsafe("<ul>");
+            var prefix = HtmlString.unsafe("</p><ul>");
             var postfix = HtmlString.unsafe("</p>");
             for (Dataset assayDataset : datasets)
             {
@@ -713,7 +714,7 @@ public class UploadWizardAction<FormType extends AssayRunUploadForm<ProviderType
                 {
                     sb.append(prefix);
                     prefix = HtmlString.EMPTY_STRING;
-                    postfix = HtmlString.unsafe("</ul></p>");
+                    postfix = HtmlString.unsafe("</ul>");
                     sb.unsafeAppend("<li>").append(assayDataset.getStudy().getLabel()).unsafeAppend("</li>");
                 }
             }

@@ -136,14 +136,14 @@ public class PopupMenuView extends HttpView<PopupMenu>
 
                     LI(
                         cl("dropdown-submenu"),
-                        LinkBuilder.simpleLink(HtmlStringBuilder.of(child.getText()).append(DOM.createHtmlFragment(I(cl("fa fa-chevron-right")))))
+                        LinkBuilder.simpleLink(HtmlStringBuilder.of(child.getText()).append(I(cl("fa fa-chevron-right"))))
                             .addClass("subexpand")
                             .addClass("subexpand-icon")
                             .tabindex(0),
                         UL(
                             cl("dropdown-layer-menu"),
                             LI(
-                                LinkBuilder.simpleLink(HtmlStringBuilder.of(DOM.createHtmlFragment(I(cl("fa fa-chevron-left")))).append(child.getText()))
+                                LinkBuilder.simpleLink(HtmlStringBuilder.of(I(cl("fa fa-chevron-left"))).append(child.getText()))
                                     .addClass("subcollapse")
                                     .tabindex(0)
                             ),

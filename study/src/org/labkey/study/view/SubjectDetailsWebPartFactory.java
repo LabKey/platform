@@ -20,6 +20,7 @@ import org.labkey.api.data.Container;
 import org.labkey.api.security.User;
 import org.labkey.api.study.Study;
 import org.labkey.api.study.StudyService;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.BaseWebPartFactory;
 import org.labkey.api.view.HtmlView;
@@ -49,7 +50,7 @@ public class SubjectDetailsWebPartFactory extends BaseWebPartFactory
                 VBox vbox = new VBox();
                 vbox.addView(StudyManager.getInstance().getParticipantDemographicsView(c, config, null));
                 // put a little space between the two views:
-                vbox.addView(HtmlView.unsafe("<p/>"));
+                vbox.addView(new HtmlView(DOM.P()));
                 vbox.addView(StudyManager.getInstance().getParticipantView(c, config));
                 return vbox;
             }

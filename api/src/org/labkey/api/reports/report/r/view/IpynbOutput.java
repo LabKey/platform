@@ -179,7 +179,7 @@ public class IpynbOutput extends HtmlOutput
                     else if (cell.has("prompt_number"))
                         execution_count = String.valueOf(cell.get("prompt_number"));
 
-                    HtmlString executionCountDiv = HtmlString.unsafe("<div class='ipynb-cell-index'>" + (execution_count != null ? "[ " + execution_count + " ]" : "") + "</div>");
+                    HtmlString executionCountDiv = HtmlString.of(DOM.DIV(DOM.cl("ipynb-cell-index"), execution_count != null ? "[ " + execution_count + " ]" : null));
                     sb.unsafeAppend("<div class='ipynb-cell'>");
                     sb.append(executionCountDiv);
 

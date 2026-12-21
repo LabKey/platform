@@ -18,7 +18,6 @@ package org.labkey.api.view;
 import org.apache.commons.lang3.StringUtils;
 import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
-import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.writer.HtmlWriter;
 
 /// A view that renders a fixed block of HTML content. Accepts either an [HtmlString] or a [DOM.Renderable].
@@ -68,29 +67,29 @@ public class HtmlView extends WebPartView<Object>
         _html = html;
     }
 
-    /** Use the HtmlString or Renderable constructor instead */
-    @Deprecated
+    /**
+     * DO NOT USE. Left behind temporarily to keep existing feature branches building.
+     */
+    @Deprecated(forRemoval = true)
     public HtmlView(String html)
     {
         this(HtmlString.unsafe(html));
     }
 
+    // msg is always encoded
     public static HtmlView of(String msg)
     {
         return new HtmlView(HtmlString.of(msg));
     }
 
-    public static HtmlView err(String error) {
-        return new HtmlView(
-            HtmlStringBuilder.of(HtmlString.unsafe("<span class='labkey-error'>"))
-                .append(error)
-                .unsafeAppend("</span>")
-        );
+    // msg is always encoded
+    public static HtmlView of(String title, String msg)
+    {
+        return new HtmlView(title, HtmlString.of(msg));
     }
 
-    public static HtmlView unsafe(String html)
-    {
-        return new HtmlView(HtmlString.unsafe(html));
+    public static HtmlView err(String error) {
+        return new HtmlView(DOM.SPAN(DOM.cl("labkey-error"), error));
     }
 
     public HtmlView(String title, HtmlString html)

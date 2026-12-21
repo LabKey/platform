@@ -37,7 +37,6 @@ import java.util.Map;
 
 import static org.labkey.api.util.DOM.I;
 import static org.labkey.api.util.DOM.cl;
-import static org.labkey.api.util.DOM.createHtmlFragment;
 
 /// A tree-structured navigation element used throughout the application to build menus, breadcrumbs,
 /// button dropdowns, tab strips, webpart controls, and other navigational UI. Each node carries display
@@ -724,7 +723,7 @@ public class NavTree implements Collapsible
             itemImageCls = "fa fa-check-square-o";
         HtmlStringBuilder html = HtmlStringBuilder.of();
         if (null != itemImageCls)
-            html.append(createHtmlFragment(I(cl(itemImageCls))));
+            html.append(I(cl(itemImageCls)));
         html.append(getText());
 
         String styleStr = "";

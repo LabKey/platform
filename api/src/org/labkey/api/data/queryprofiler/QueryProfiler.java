@@ -29,8 +29,8 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.data.Container;
-import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.ContainerManager;
+import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.QueryLogging;
 import org.labkey.api.data.SQLFragment;
@@ -505,7 +505,7 @@ public class QueryProfiler
             // The log option is useful for retrieving actual timing information about very long-running queries when
             // proxy timeouts prevent viewing the plan via the web page
             LOG.info("An administrator initiated the logging of this query execution plan with actual timing:\n{}{}", sqlWithParameters, fullPlan);
-            view = new HtmlView(HtmlString.of("Execution plan with actual timing was logged to the primary site log file"));
+            view = HtmlView.of("Execution plan with actual timing was logged to the primary site log file");
         }
         else
         {

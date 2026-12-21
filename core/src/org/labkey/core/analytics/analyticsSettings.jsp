@@ -30,7 +30,7 @@
     AnalyticsController.SettingsForm settingsForm = (AnalyticsController.SettingsForm) HttpView.currentModel();
     boolean hasAdminOpsPerms = getContainer().hasPermission(getUser(), AdminOperationsPermission.class);
 %>
-<%=getTroubleshooterWarning(hasAdminOpsPerms, HtmlString.unsafe("<br>"))%>
+<%=getTroubleshooterWarning(hasAdminOpsPerms, HtmlString.BR)%>
 <p>You can configure your LabKey Server to include JavaScript that reports usage information to a web analytics system.</p>
 
 <labkey:errors/>

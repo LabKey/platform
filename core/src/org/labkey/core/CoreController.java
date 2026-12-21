@@ -145,7 +145,6 @@ import org.labkey.api.util.Compress;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
-import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.JunitUtil;
@@ -2714,7 +2713,7 @@ public class CoreController extends SpringActionController
             }
             else
             {
-                return new HtmlView(HtmlString.of("An Assay QC provider is not configured for this server."));
+                return HtmlView.of("An Assay QC provider is not configured for this server.");
             }
         }
 

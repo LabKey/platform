@@ -199,7 +199,7 @@ public class HtmlRenderer implements WikiRenderer
             {
                 for (Map.Entry<Element, String> link : linkExceptions.entrySet())
                 {
-                    String linkHtml = "<span class='labkey-error'>" + link.getValue() + "</span>";
+                    String linkHtml = "<span class='labkey-error'>" + PageFlowUtil.filter(link.getValue()) + "</span>";
                     bodyHtml = bodyHtml.replace(PageFlowUtil.convertNodeToHtml(link.getKey()), linkHtml);
                 }
             }
@@ -210,7 +210,7 @@ public class HtmlRenderer implements WikiRenderer
         catch (Exception e)
         {
             innerHtml = new StringBuilder("<div class=\"labkey-error\"><b>An exception occurred while generating the HTML.  Please correct this content.</b></div><br>The error message was: ");
-            innerHtml.append(e.getMessage()); 
+            innerHtml.append(PageFlowUtil.filter(e.getMessage()));
             volatilePage = false;
         }
 

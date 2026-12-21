@@ -45,7 +45,7 @@
 <p class="labkey-error">
 <%=type.getAdminGuidance()%>
 </p>
-<%=getTroubleshooterWarning(hasAdminOpsPerms, HtmlString.EMPTY_STRING, HtmlString.unsafe("<br>"))%>
+<%=getTroubleshooterWarning(hasAdminOpsPerms, HtmlString.EMPTY_STRING, HtmlString.BR)%>
 <div class="list-group">
 <%
     for (OptionalFeatureFlag flag : OptionalFeatureService.get().getOptionalFeatureFlags(type))

@@ -2479,7 +2479,7 @@ public class AdminController extends SpringActionController
         @Override
         public ModelAndView getSuccessView(Object o)
         {
-            return new HtmlView(HtmlString.of("Heap dumped to " + _destination.getAbsolutePath()));
+            return HtmlView.of("Heap dumped to " + _destination.getAbsolutePath());
         }
 
         @Override
@@ -4616,7 +4616,7 @@ public class AdminController extends SpringActionController
                         {
                             contentBuilder.unsafeAppend("<b>")
                                 .append(schema.getDisplayName())
-                                .unsafeAppend("</b><br<ul style=\"list-style: none;\">");
+                                .unsafeAppend("</b><br><ul style=\"list-style: none;\">");
                             for (var r : results)
                             {
                                 HtmlString item = r.getMessage().isEmpty() ? NBSP : r.getMessage();
@@ -6699,9 +6699,11 @@ public class AdminController extends SpringActionController
             queryView.setButtonBarPosition(DataRegion.ButtonBarPosition.TOP);
 
             VBox defaultsView = new VBox(
-                HtmlView.unsafe(
-                    "<div class=\"labkey-announcement-title\"><span>Default settings</span></div><div class=\"labkey-title-area-line\"></div>" +
-                        "You can change this folder's default settings for email notifications here.")
+                new HtmlView(DOM.createHtmlFragment(
+                    DOM.DIV(DOM.cl("labkey-announcement-title"), DOM.SPAN("Default settings")),
+                    DOM.DIV(DOM.cl("labkey-title-area-line")),
+                    "You can change this folder's default settings for email notifications here."
+                ))
             );
 
             PanelConfig config = new PanelConfig(getViewContext().getActionURL().clone(), key);
@@ -6714,11 +6716,13 @@ public class AdminController extends SpringActionController
                 new JspView<>("/org/labkey/core/admin/view/folderSettingsHeader.jsp", null, errors),
                 defaultsView,
                 new VBox(
-                    HtmlView.unsafe(
-                        "<div class='labkey-announcement-title'><span>User settings</span></div><div class='labkey-title-area-line'></div>" +
-                            "The list below contains all users with read access to this folder who are able to receive notifications. Each user's current<br/>" +
-                            "notification setting is visible in the appropriately named column.<br/><br/>" +
-                            "To bulk edit individual settings: select one or more users, click the 'Update user settings' menu, and select the notification type."),
+                    new HtmlView(DOM.createHtmlFragment(
+                        DOM.DIV(DOM.cl("labkey-announcement-title"), DOM.SPAN("User settings")),
+                        DOM.DIV(DOM.cl("labkey-title-area-line")),
+                        "The list below contains all users with read access to this folder who are able to receive notifications. Each user's current", DOM.BR(),
+                        "notification setting is visible in the appropriately named column.", DOM.BR(), DOM.BR(),
+                        "To bulk edit individual settings: select one or more users, click the 'Update user settings' menu, and select the notification type."
+                    )),
                     queryView
                 )
             );
@@ -8820,7 +8824,7 @@ public class AdminController extends SpringActionController
         {
             getPageConfig().setShowHeader(false);
             getPageConfig().setTitle("Recreate Views?");
-            return new HtmlView(HtmlString.of("Are you sure you want to drop and recreate all module views?"));
+            return HtmlView.of("Are you sure you want to drop and recreate all module views?");
         }
 
         @Override
@@ -9633,7 +9637,7 @@ public class AdminController extends SpringActionController
         @Override
         public ModelAndView getView(ModuleForm moduleForm, BindException errors) throws Exception
         {
-            return new HtmlView(HtmlString.of("This is a premium feature, please refer to our documentation on www.labkey.org"));
+            return HtmlView.of("This is a premium feature, please refer to our documentation on www.labkey.org");
         }
 
         @Override
@@ -9648,7 +9652,7 @@ public class AdminController extends SpringActionController
         @Override
         public ModelAndView getView(ModuleForm moduleForm, BindException errors) throws Exception
         {
-            return new HtmlView(HtmlString.of("This is a premium feature, please refer to our documentation on www.labkey.org"));
+            return HtmlView.of("This is a premium feature, please refer to our documentation on www.labkey.org");
         }
 
         @Override

@@ -927,7 +927,7 @@ public class DOM
                         if (error instanceof LabKeyError)
                             return createHtmlFragment((((LabKeyError)error).renderToHTML(context)),BR());
                         else
-                            return createHtmlFragment(HtmlString.unsafe(PageFlowUtil.filter(context.getMessage(error), true)),BR());
+                            return createHtmlFragment(HtmlString.of(context.getMessage(error), true),BR());
                     }
                     catch (NoSuchMessageException nsme)
                     {

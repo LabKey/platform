@@ -71,7 +71,7 @@ public class ErrorsTag extends TagSupport
                             }
                             catch (NoSuchMessageException nsme)
                             {
-                                out.print(HtmlString.unsafe("Unknown error: " + m));
+                                out.print(HtmlString.of("Unknown error: " + m));
                                 ExceptionUtil.logExceptionToMothership((HttpServletRequest)pageContext.getRequest(), nsme);
                                 Logger log = LogManager.getLogger(ErrorsTag.class);
                                 log.error("Failed to find a message: {}", m, nsme);

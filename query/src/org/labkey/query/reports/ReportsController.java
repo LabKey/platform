@@ -950,12 +950,12 @@ public class ReportsController extends SpringActionController
                 return new AjaxScriptReportView(null, form, Mode.create);
             else
             {
-                HtmlStringBuilder sb = HtmlStringBuilder.of();
+                HtmlStringBuilder builder = HtmlStringBuilder.of();
 
                 for (ValidationError error : reportErrors)
-                    sb.append(error.getMessage()).unsafeAppend("<br>");
+                    builder.append(error.getMessage()).unsafeAppend("<br>");
 
-                return new HtmlView(sb.getHtmlString());
+                return new HtmlView(builder);
             }
         }
 
@@ -1138,7 +1138,7 @@ public class ReportsController extends SpringActionController
                 html.append("<tr><td class=\"labkey-form-label\">Status</td><td>Not Run</td></tr>");
             }
 
-            html.append("<table>\n");
+            html.append("</table>\n");
             vbox.addView(new HtmlView(HtmlString.unsafe(html.toString())));
 
             if (statusFile != null &&
@@ -1214,7 +1214,7 @@ public class ReportsController extends SpringActionController
                 return new JspView<>("/org/labkey/query/reports/view/reportDetails.jsp", form);
             }
             else
-                return new HtmlView(HtmlString.of("Specified report not found"));
+                return HtmlView.of("Specified report not found");
         }
 
         @Override
@@ -1523,7 +1523,7 @@ public class ReportsController extends SpringActionController
                     return null;
                 }
             }
-            return new HtmlView(HtmlString.of("Requested resource not found"));
+            return HtmlView.of("Requested resource not found");
         }
 
         @Override
