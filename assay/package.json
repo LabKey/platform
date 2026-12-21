@@ -15,7 +15,7 @@
     "lint-fix": "eslint --fix"
   },
   "dependencies": {
-    "@labkey/components": "7.84.1-fb-jest-tests-types.4"
+    "@labkey/components": "7.84.1-fb-jest-tests-types.7"
   },
   "devDependencies": {
     "@labkey/build": "10.1.7",
