@@ -4549,114 +4549,66 @@ public class AdminController extends SpringActionController
         {
             try (var ignore=SpringActionController.ignoreSqlUpdates())
             {
-                ActionURL currentUrl = getViewContext().cloneActionURL();
-                String fixRequested = currentUrl.getParameter("_fix");
-                HtmlStringBuilder contentBuilder = HtmlStringBuilder.of(HtmlString.unsafe("<table class=\"DataRegion\"><tr><td>"));
+                String fixRequested = getViewContext().getActionURL().getParameter("_fix");
+                List<Object> content = new ArrayList<>();
 
                 if (null != fixRequested)
                 {
-                    HtmlString sqlCheck = HtmlString.EMPTY_STRING;
                     if (fixRequested.equalsIgnoreCase("container"))
-                        sqlCheck = DbSchema.checkAllContainerCols(getUser(), true);
+                        content.add(DbSchema.checkAllContainerCols(getUser(), true));
                     else if (fixRequested.equalsIgnoreCase("descriptor"))
-                        sqlCheck = OntologyManager.doProjectColumnCheck(true);
-                    contentBuilder.append(sqlCheck);
+                        content.add(OntologyManager.doProjectColumnCheck(true));
                 }
                 else
                 {
                     LOG.info("Starting database check"); // Debugging test timeout
                     LOG.info("Checking container column references"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Checking Container Column References...");
-                    HtmlString strTemp = DbSchema.checkAllContainerCols(getUser(), false);
-                    if (!strTemp.isEmpty())
-                    {
-                        contentBuilder.append(strTemp);
-                        currentUrl = getViewContext().cloneActionURL();
-                        currentUrl.addParameter("_fix", "container");
-                        contentBuilder.unsafeAppend("<br/><br/>&nbsp;&nbsp;&nbsp;&nbsp;")
-                            .append(" click ")
-                            .append(LinkBuilder.simpleLink("here", currentUrl))
-                            .append(" to attempt recovery.");
-                    }
+                    Collections.addAll(content, BR(), BR(), "Checking Container Column References...");
+                    addProblems(content, DbSchema.checkAllContainerCols(getUser(), false), "container");
 
                     LOG.info("Checking PropertyDescriptor and DomainDescriptor consistency"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Checking PropertyDescriptor and DomainDescriptor consistency...");
-                    strTemp = OntologyManager.doProjectColumnCheck(false);
-                    if (!strTemp.isEmpty())
-                    {
-                        contentBuilder.append(strTemp);
-                        currentUrl = getViewContext().cloneActionURL();
-                        currentUrl.addParameter("_fix", "descriptor");
-                        contentBuilder.unsafeAppend("<br/><br/>&nbsp;&nbsp;&nbsp;&nbsp;")
-                            .append(" click ")
-                            .append(LinkBuilder.simpleLink("here", currentUrl))
-                            .append(" to attempt recovery.");
-                    }
+                    Collections.addAll(content, BR(), BR(), "Checking PropertyDescriptor and DomainDescriptor consistency...");
+                    addProblems(content, OntologyManager.doProjectColumnCheck(false), "descriptor");
 
                     LOG.info("Checking Schema consistency with tableXML"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Checking Schema consistency with tableXML.")
-                        .unsafeAppend("<br><br>");
-                    Set<DbSchema> schemas = DbSchema.getAllSchemasToTest();
+                    Collections.addAll(content, BR(), BR(), "Checking Schema consistency with tableXML.", BR(), BR());
 
-                    for (DbSchema schema : schemas)
+                    for (DbSchema schema : DbSchema.getAllSchemasToTest())
                     {
                         SiteValidationResultList schemaResult = TableXmlUtils.compareXmlToMetaData(schema, form.getFull(), false, true);
                         List<SiteValidationResult> results = schemaResult.getResults(null);
                         if (results.isEmpty())
                         {
-                            contentBuilder.unsafeAppend("<b>")
-                                .append(schema.getDisplayName())
-                                .append(": OK")
-                                .unsafeAppend("</b><br>");
+                            Collections.addAll(content, B(schema.getDisplayName(), ": OK"), BR());
                         }
                         else
                         {
-                            contentBuilder.unsafeAppend("<b>")
-                                .append(schema.getDisplayName())
-                                .unsafeAppend("</b><br><ul style=\"list-style: none;\">");
-                            for (var r : results)
-                            {
-                                HtmlString item = r.getMessage().isEmpty() ? NBSP : r.getMessage();
-                                contentBuilder.unsafeAppend("<li>")
-                                    .append(item)
-                                    .unsafeAppend("</li>\n");
-                            }
-                            contentBuilder.unsafeAppend("</ul>");
+                            Collections.addAll(content, B(schema.getDisplayName()), BR(),
+                                UL(at(style, "list-style: none;"), results.stream().map(r -> LI(r.getMessage().isEmpty() ? NBSP : r.getMessage()))));
                         }
                     }
 
                     LOG.info("Checking consistency of provisioned storage"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Checking Consistency of Provisioned Storage...\n");
                     StorageProvisioner.ProvisioningReport pr = StorageProvisioner.get().getProvisioningReport();
-                    contentBuilder.append(String.format("%d domains use Storage Provisioner", pr.getProvisionedDomains().size()));
-                    for (StorageProvisioner.ProvisioningReport.DomainReport dr : pr.getProvisionedDomains())
-                    {
-                        for (String error : dr.getErrors())
-                        {
-                            contentBuilder.unsafeAppend("<div class=\"warning\">")
-                                .append(error)
-                                .unsafeAppend("</div>");
-                        }
-                    }
-                    for (String error : pr.getGlobalErrors())
-                    {
-                        contentBuilder.unsafeAppend("<div class=\"warning\">")
-                            .append(error)
-                            .unsafeAppend("</div>");
-                    }
+                    Collections.addAll(content, BR(), BR(), "Checking Consistency of Provisioned Storage...\n",
+                        String.format("%d domains use Storage Provisioner", pr.getProvisionedDomains().size()));
+                    pr.getProvisionedDomains().forEach(dr -> dr.getErrors().forEach(error -> content.add(DIV(cl("warning"), error))));
+                    pr.getGlobalErrors().forEach(error -> content.add(DIV(cl("warning"), error)));
 
                     LOG.info("Database check complete"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Database Consistency checker complete");
+                    Collections.addAll(content, BR(), BR(), "Database Consistency checker complete");
                 }
 
-                contentBuilder.unsafeAppend("</td></tr></table>");
+                return new HtmlView(TABLE(cl("DataRegion"), TR(TD(content))));
+            }
+        }
 
-                return new HtmlView(contentBuilder);
+        private void addProblems(List<Object> content, HtmlString problems, String fix)
+        {
+            if (!problems.isEmpty())
+            {
+                ActionURL fixUrl = getViewContext().cloneActionURL().addParameter("_fix", fix);
+                Collections.addAll(content, problems, BR(), BR(), NBSP, NBSP, NBSP, NBSP, " click ", LinkBuilder.simpleLink("here", fixUrl), " to attempt recovery.");
             }
         }
 
