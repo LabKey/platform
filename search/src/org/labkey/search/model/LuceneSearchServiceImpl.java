@@ -1844,7 +1844,7 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
                         customFields = customFieldsList.toArray(new String[0]);
                 }
 
-                QueryParser queryParser = new MultiFieldQueryParser(customFields != null ? customFields : standardFields, getAnalyzer(), boosts);
+                QueryParser queryParser = new LiteralPrefixQueryParser(customFields != null ? customFields : standardFields, getAnalyzer(), boosts);
                 queryBuilder.add(queryParser.parse(options.queryString), BooleanClause.Occur.MUST);
             }
             catch (ParseException x)
@@ -2104,6 +2104,32 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
     private Analyzer getAnalyzer()
     {
         return _standardAnalyzer;
+    }
+
+    // GH Issue 260: getPrefixQuery() rejects a leading '*' after the parser has unescaped it, yet the grammar only yields such a
+    // prefix term from an escaped '\*', and PrefixQuery matches it literally ("\*abc*" finds "*abcd", never "xabcd").
+    // Unescaped leading wildcards take the getWildcardQuery() path, which still rejects them.
+    private static class LiteralPrefixQueryParser extends MultiFieldQueryParser
+    {
+        LiteralPrefixQueryParser(String[] fields, Analyzer analyzer, Map<String, Float> boosts)
+        {
+            super(fields, analyzer, boosts);
+        }
+
+        @Override
+        protected Query getPrefixQuery(String field, String termStr) throws ParseException
+        {
+            boolean allowLeadingWildcard = getAllowLeadingWildcard();
+            setAllowLeadingWildcard(true);
+            try
+            {
+                return super.getPrefixQuery(field, termStr);
+            }
+            finally
+            {
+                setAllowLeadingWildcard(allowLeadingWildcard);
+            }
+        }
     }
 
     @TestTimeout(120) // Initial load of PDF parser takes a minute on Windows (Started with Tika 2.9.2)
@@ -2430,11 +2456,11 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
             index("testresource:keywordsLo", "Test keywordsLo", body, props);
 
             props = new HashMap<>();
-            props.put(PROPERTY.identifiersHi.toString(), "123ABC running coding dancing 456def");
+            props.put(PROPERTY.identifiersHi.toString(), "123ABC running coding dancing 456def *901STU");
             index("testresource:identifiersHi", "Test identifiersHi", body, props);
 
             props = new HashMap<>();
-            props.put(PROPERTY.identifiersMed.toString(), "789GHI running coding dancing 012jkl");
+            props.put(PROPERTY.identifiersMed.toString(), "789GHI running coding dancing 012jkl 901STU foo901STU");
             index("testresource:identifiersMed", "Test identifiersMed", body, props);
 
             props = new HashMap<>();
@@ -2459,6 +2485,12 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
             test("012jkl", 1);
             test("345MNO", 1);
             test("678pqr", 1);
+
+            // GH Issue 260: escaped leading '*' is a literal, while an unescaped one is still a rejected leading wildcard
+            test("\\*901STU", 1);
+            test("\\*901st*", 1);
+            test("\\*901STU OR \\*901STU*", 1);
+            assertThrows(IOException.class, () -> search("*901st*"));
 
             // These should hit both stemmed and non-stemmed fields
             test("running", 6);

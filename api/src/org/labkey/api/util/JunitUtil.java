@@ -27,6 +27,7 @@ import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.module.Module;
+import org.labkey.api.security.AuthenticationManager;
 import org.labkey.api.settings.AppProps;
 import org.w3c.dom.Node;
 
@@ -217,6 +218,25 @@ public class JunitUtil
         //noinspection AssertWithSideEffects,ConstantValue
         assert enabled = true;
         Assume.assumeTrue("Requires assertions to be enabled (-ea)", enabled);
+    }
+
+    public interface Restorer extends AutoCloseable
+    {
+        @Override
+        void close();
+    }
+
+    /**
+     * Allows guest access until close(), for tests that act as the guest. New installs disallow it, which deactivates
+     * the guest. Use with try-with-resources.
+     */
+    public static Restorer allowGuestAccess()
+    {
+        if (AuthenticationManager.isGuestAccessAllowed())
+            return () -> {};
+
+        AuthenticationManager.saveAuthSetting(TestContext.get().getUser(), AuthenticationManager.ALLOW_GUEST_ACCESS_KEY, true);
+        return () -> AuthenticationManager.saveAuthSetting(TestContext.get().getUser(), AuthenticationManager.ALLOW_GUEST_ACCESS_KEY, false);
     }
 
 

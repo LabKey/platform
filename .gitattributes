@@ -2001,7 +2001,6 @@ experiment/src/org/labkey/experiment/XarExportPipelineJob.java -text
 experiment/src/org/labkey/experiment/XarExportType.java -text
 experiment/src/org/labkey/experiment/XarReader.java -text
 experiment/webapp/experiment/domainTemplate.js -text
-experiment/webapp/experiment/QCFlagToggle.css -text
 experiment/webapp/experiment/QCFlagToggleWindow.js -text
 experiment/webapp/WEB-INF/experiment/experimentContext.xml -text
 filecontent/module.properties -text

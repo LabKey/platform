@@ -63,6 +63,7 @@ import org.labkey.api.settings.AppProps;
 import org.labkey.api.util.ButtonBuilder;
 import org.labkey.api.util.CsrfInput;
 import org.labkey.api.util.FileUtil;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.LinkBuilder;
@@ -107,6 +108,23 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+
+import static org.labkey.api.util.DOM.Attribute.align;
+import static org.labkey.api.util.DOM.Attribute.checked;
+import static org.labkey.api.util.DOM.Attribute.colspan;
+import static org.labkey.api.util.DOM.Attribute.method;
+import static org.labkey.api.util.DOM.Attribute.name;
+import static org.labkey.api.util.DOM.Attribute.size;
+import static org.labkey.api.util.DOM.Attribute.type;
+import static org.labkey.api.util.DOM.Attribute.value;
+import static org.labkey.api.util.DOM.BR;
+import static org.labkey.api.util.DOM.FORM;
+import static org.labkey.api.util.DOM.INPUT;
+import static org.labkey.api.util.DOM.TABLE;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TH;
+import static org.labkey.api.util.DOM.TR;
+import static org.labkey.api.util.DOM.at;
 
 public class SqlScriptController extends SpringActionController
 {
@@ -231,8 +249,7 @@ public class SqlScriptController extends SpringActionController
         {
             setHelpTopic("sqlScripts#admin");
 
-            HtmlStringBuilder html = HtmlStringBuilder.of();
-            html.unsafeAppend("<table>");
+            HtmlStringBuilder html = HtmlStringBuilder.unsafe("<table>");
 
             html.unsafeAppend("<tr><td colspan=4>");
 
@@ -409,8 +426,7 @@ public class SqlScriptController extends SpringActionController
                 }
             }
 
-            HtmlStringBuilder html = HtmlStringBuilder.of();
-            html.unsafeAppend("<table><tr>");
+            HtmlStringBuilder html = HtmlStringBuilder.unsafe("<table><tr>");
             appendScripts(html, scriptsWithErrors);
 
             html.unsafeAppend("<td>\n");
@@ -505,34 +521,20 @@ public class SqlScriptController extends SpringActionController
         {
             setHelpTopic("sqlScripts#admin");
 
-            double _fromVersion = form.getFromVersion();
-            double _toVersion = form.getToVersion();
-
-            HtmlStringBuilder formHtml = HtmlStringBuilder.of();
-
-            formHtml.unsafeAppend("<form method=\"get\">\n");
-            formHtml.unsafeAppend("  <table>\n");
-            formHtml.unsafeAppend("    <tr><td>From:</td><td><input name=\"fromVersion\" size=\"10\" value=\"");
-            formHtml.append(ModuleContext.formatVersion(_fromVersion));
-            formHtml.unsafeAppend("\"/></td></tr>\n");
-            formHtml.unsafeAppend("    <tr><td>To:</td><td><input name=\"toVersion\" size=\"10\" value=\"");
-            formHtml.append(ModuleContext.formatVersion(_toVersion));
-            formHtml.unsafeAppend("\"/></td></tr>\n");
-
-            appendExtraRows(formHtml, form);
-
-            formHtml.unsafeAppend("    <tr><td colspan=2>");
-            formHtml.append(PageFlowUtil.button("Update").submit(true));
-            formHtml.unsafeAppend("</td></tr>\n");
-            formHtml.unsafeAppend("  </table>\n");
-            formHtml.unsafeAppend("</form><br>\n");
-
-            formHtml.append(getScriptHtml(form));
-
-            return new HtmlView(formHtml);
+            return new HtmlView(DOM.createHtmlFragment(
+                FORM(at(method, "get"),
+                    TABLE(
+                        TR(TD("From:"), TD(INPUT(at(name, "fromVersion", size, 10, value, ModuleContext.formatVersion(form.getFromVersion()))))),
+                        TR(TD("To:"), TD(INPUT(at(name, "toVersion", size, 10, value, ModuleContext.formatVersion(form.getToVersion()))))),
+                        getExtraRows(form),
+                        TR(TD(at(colspan, 2), PageFlowUtil.button("Update").submit(true)))
+                    )),
+                BR(),
+                getScriptHtml(form)
+            ));
         }
 
-        protected abstract void appendExtraRows(HtmlStringBuilder html, K form);
+        protected abstract @Nullable DOM.Renderable getExtraRows(K form);
         public abstract HtmlStringBuilder getScriptHtml(K form);
     }
 
@@ -541,11 +543,11 @@ public class SqlScriptController extends SpringActionController
     public class ConsolidateScriptsAction extends AbstractScriptRangeAction<ConsolidateForm>
     {
         @Override
-        protected void appendExtraRows(HtmlStringBuilder html, ConsolidateForm form)
+        protected DOM.Renderable getExtraRows(ConsolidateForm form)
         {
-            html.unsafeAppend("    <tr><td colspan=2><input type=\"checkbox\" name=\"includeSingleScripts\"");
-            html.append(form.getIncludeSingleScripts() ? " checked" : "");
-            html.unsafeAppend("/>Include single scripts that don't start with 0.000</td></tr>\n");
+            return TR(TD(at(colspan, 2),
+                INPUT(at(type, "checkbox", name, "includeSingleScripts").at(form.getIncludeSingleScripts(), checked, true)),
+                "Include single scripts that don't start with 0.000"));
         }
 
         @Override
@@ -820,8 +822,7 @@ public class SqlScriptController extends SpringActionController
             ScriptConsolidator consolidator = getConsolidator(form);
             String consolidated = consolidator.getConsolidatedScript();
 
-            HtmlStringBuilder html = HtmlStringBuilder.of();
-            html.append(getErrorHtml(consolidator.getErrors()));
+            HtmlStringBuilder html = HtmlStringBuilder.of(getErrorHtml(consolidator.getErrors()));
 
             html.unsafeAppend("<pre>\n");
             html.append(consolidated);
@@ -889,17 +890,15 @@ public class SqlScriptController extends SpringActionController
         if (errors.isEmpty())
             return HtmlString.EMPTY_STRING;
 
-        HtmlStringBuilder html = HtmlStringBuilder.of();
+        HtmlStringBuilder html = HtmlStringBuilder.unsafe("<div class=\"labkey-error\">");
 
-            html.unsafeAppend("<div class=\"labkey-error\">");
+        for (String message : errors)
+        {
+            html.append(message);
+            html.unsafeAppend("<br>\n");
+        }
 
-            for (String message : errors)
-            {
-                html.append(message);
-                html.unsafeAppend("<br>\n");
-            }
-
-            html.unsafeAppend("</div>\n");
+        html.unsafeAppend("</div>\n");
 
         return html.getHtmlString();
     }
@@ -992,26 +991,19 @@ public class SqlScriptController extends SpringActionController
                 unclaimedFiles.addAll(allFiles);
             }
 
-            HtmlStringBuilder html = HtmlStringBuilder.of();
-            html.unsafeAppend("  <table>\n");
-            html.unsafeAppend("    <tr><td>The SQL scripts listed below will never execute, because another script has the same" +
-                    " \"from\" version and a later \"to\" version. These scripts can be deleted safely.</td></tr>\n");
-            html.unsafeAppend("    <tr><td>&nbsp;</td></tr>\n");
-            html.unsafeAppend("  </table>\n");
-
-            html.unsafeAppend("  <table>\n");
-            html.unsafeAppend("    <tr><th align=\"left\">Orphaned Script</th><th align=\"left\">Superseded By</th></tr>\n");
-
-            for (SqlScript orphanedScript : orphanedScripts)
-            {
-                html.unsafeAppend("    <tr><td>");
-                html.append(orphanedScript.getDescription());
-                html.unsafeAppend("</td><td>");
-                html.append(successors.get(orphanedScript).getDescription());
-                html.unsafeAppend("</td></tr>\n");
-            }
-
-            html.unsafeAppend("  </table>\n");
+            HtmlStringBuilder html = HtmlStringBuilder.of(DOM.createHtmlFragment(
+                TABLE(
+                    TR(TD("The SQL scripts listed below will never execute, because another script has the same" +
+                        " \"from\" version and a later \"to\" version. These scripts can be deleted safely.")),
+                    TR(TD(HtmlString.NBSP))
+                ),
+                TABLE(
+                    TR(TH(at(align, "left"), "Orphaned Script"), TH(at(align, "left"), "Superseded By")),
+                    orphanedScripts.stream().map(orphanedScript -> TR(
+                        TD(orphanedScript.getDescription()),
+                        TD(successors.get(orphanedScript).getDescription())))
+                )
+            ));
 
             if (!unclaimedFiles.isEmpty())
             {

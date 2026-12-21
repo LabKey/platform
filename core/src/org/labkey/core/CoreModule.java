@@ -269,6 +269,7 @@ import org.labkey.core.metrics.DeploymentMetrics;
 import org.labkey.core.metrics.SimpleMetricsServiceImpl;
 import org.labkey.core.metrics.WebSocketConnectionManager;
 import org.labkey.core.metrics.WebSocketMXBean;
+import org.labkey.core.notification.EmailPreferenceConfigManager;
 import org.labkey.core.notification.EmailPreferenceConfigServiceImpl;
 import org.labkey.core.notification.EmailPreferenceContainerListener;
 import org.labkey.core.notification.EmailPreferenceUserListener;
@@ -963,8 +964,8 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             // Create all the standard containers (Home, Home/support, Shared) using an empty Collaboration folder type
             FolderType collaborationType = new CollaborationFolderType(Collections.emptyList());
 
-            // Users & guests can read from /home
-            Container home = ContainerManager.bootstrapContainer(ContainerManager.HOME_PROJECT_PATH, readerRole, readerRole);
+            // Only users can read from /home; admins who allow guest access choose what guests can see
+            Container home = ContainerManager.bootstrapContainer(ContainerManager.HOME_PROJECT_PATH, readerRole, null);
             home.setFolderType(collaborationType, null);
 
             ContainerManager.createDefaultSupportContainer().setFolderType(collaborationType, null);
@@ -1203,14 +1204,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             .filter(DataLoaderFactory::indexable)
             .forEach(ss::addDocumentParser);
 
-        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(
-            AppProps.OPTIONAL_NO_GUESTS,
-            "No Guest Account",
-            "Disable the guest account",
-            false,
-            false,
-            FeatureType.Optional
-        ));
         OptionalFeatureService.get().addExperimentalFeatureFlag(AppProps.EXPERIMENTAL_BLOCKER,
             "Block malicious clients",
             "Reject requests from clients that appear malicious. Turn this feature off if you want to run a security scanner.",
@@ -1507,9 +1500,11 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         // Must be mutable since we add the dialect tests below
         Set<Class<?>> testClasses = Sets.newHashSet
         (
+            AdminController.CspReportTestCase.class,
             AdminController.SchemaVersionTestCase.class,
             AdminController.SerializationTest.class,
             AdminController.TestCase.class,
+            CoreQuerySchema.TestCase.class,
             AdminController.WorkbookDeleteTestCase.class,
             AdminController.ImportFolderSourceScopingTestCase.class,
             AdminController.RevertFolderScopingTestCase.class,
@@ -1522,12 +1517,14 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             DavController.TestCase.class,
             DavController.MoveActionContainerScopingTestCase.class,
             LabKeyAssistantAgentAction.TestCase.class,
+            EmailPreferenceConfigManager.TestCase.class,
             EmailServiceImpl.TestCase.class,
             FilesSiteSettingsAction.TestCase.class,
             HealthCheckTestCase.class,
             LoggerController.TestCase.class,
             LoggingTestCase.class,
             LoginAttemptDisableLoginProvider.TestCase.class,
+            LoginController.ChangePasswordTestCase.class,
             LoginController.TestCase.class,
             MarkdownTestCase.class,
             ModuleInfoTestCase.class,

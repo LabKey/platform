@@ -73,7 +73,8 @@ public class AttachmentsTable extends FilteredTable<CoreQuerySchema>
                 .unsafeAppend(") ")
                 .appendIdentifier(am.decideAlias("x")))
             .filter(Objects::nonNull)
-            .collect(LabKeyCollectors.joining(SQLFragment.unsafe("\nUNION\n")));
+            // UNION would sort and dedupe every possible parent row before the join; branches are disjoint by ParentType
+            .collect(LabKeyCollectors.joining(SQLFragment.unsafe("\nUNION ALL\n")));
 
         return SQLFragment.unsafe("(SELECT ap.*, a.Size, p.Description AS ParentDescription, ")
             .append(dialect.wrapBooleanExpression(SQLFragment.unsafe("EntityId IS NULL")))

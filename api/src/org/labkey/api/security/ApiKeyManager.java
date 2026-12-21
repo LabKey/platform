@@ -405,6 +405,33 @@ public class ApiKeyManager
             }
         }
 
+        @Test
+        public void testBadKeysRefusedWithoutBlockingValidKeys() throws InvalidEmailException
+        {
+            User user = TestContext.get().getUser();
+            String apiKey = ApiKeyManager.get().createKey(user, 10, "ApiKeyManager.TestCase " + GUID.makeGUID());
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.setRemoteAddr("10.0.1." + (int) (Math.random() * 256));
+
+            try
+            {
+                // A short burst, such as a retried request, still gets the real reason
+                for (int i = 0; i < 10; i++)
+                    assertEquals("attempt " + i, AuthenticationStatus.BadApiKey, AuthenticationManager.authenticate(request, SecurityManager.API_KEY, "bogus" + GUID.makeGUID(), null, true).getStatus());
+
+                AuthenticationStatus status = null;
+                for (int i = 0; i < 200 && status != AuthenticationStatus.LoginPaused; i++)
+                    status = AuthenticationManager.authenticate(request, SecurityManager.API_KEY, "bogus" + GUID.makeGUID(), null, true).getStatus();
+                assertEquals("Bad keys from one address were never refused", AuthenticationStatus.LoginPaused, status);
+
+                assertEquals(AuthenticationStatus.Success, AuthenticationManager.authenticate(request, SecurityManager.API_KEY, apiKey, null, false).getStatus());
+            }
+            finally
+            {
+                ApiKeyManager.get().deleteKey(apiKey);
+            }
+        }
+
         @Test(expected = IllegalStateException.class)
         public void testGuest()
         {

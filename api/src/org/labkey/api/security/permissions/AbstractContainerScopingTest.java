@@ -36,6 +36,7 @@ import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.view.ActionURL;
@@ -102,6 +103,7 @@ public abstract class AbstractContainerScopingTest extends Assert
     private final List<Container> _containers = new ArrayList<>();
     private final List<User> _users = new ArrayList<>();
     private final List<Pair<User, Class<? extends Role>>> _rootRoleGrants = new ArrayList<>();
+    private JunitUtil.Restorer _guestAccess = null;
 
     /** The site-admin user (from {@link TestContext}) that owns the test fixtures. */
     protected User getAdmin()
@@ -150,11 +152,7 @@ public abstract class AbstractContainerScopingTest extends Assert
      */
     protected Container createProject(String name, Module... enabledModules)
     {
-        String projectName = "_junit-" + getClass().getName().replaceAll("[^A-Za-z0-9]", "_") + "-" + name;
-        Container existing = ContainerManager.getForPath(projectName);
-        if (existing != null)
-            ContainerManager.deleteAll(existing, getAdmin());
-        Container c = activateModules(ContainerManager.createContainer(ContainerManager.getRoot(), projectName, getAdmin()), enabledModules);
+        Container c = activateModules(createFreshContainer(ContainerManager.getRoot(), "_junit-", name), enabledModules);
         _containers.add(c);
         return c;
     }
@@ -172,14 +170,18 @@ public abstract class AbstractContainerScopingTest extends Assert
 
     private Container createFreshContainer(String name)
     {
-        Container junit = JunitUtil.getTestContainer();
+        return createFreshContainer(JunitUtil.getTestContainer(), "", name);
+    }
+
+    private Container createFreshContainer(Container parent, String leading, String name)
+    {
         // Use the fully-qualified class name, not getSimpleName(): the nested test class is named
         // "ContainerScopingTestCase" in nearly every controller, so getSimpleName() would give them all the SAME
         // /_junit child path and they would share fixtures (and collide on unique constraints across runs). Sanitize
         // to a valid folder name, and force-delete any fixture an interrupted prior run left behind so each run starts
         // from a clean container even when a previous @After could not complete.
         String prefix = getClass().getName().replaceAll("[^A-Za-z0-9]", "_");
-        var path = junit.getParsedPath().append(prefix + "-" + name, true);
+        var path = parent.getParsedPath().append(leading + prefix + "-" + name, true);
         Container existing = ContainerManager.getForPath(path);
         if (existing != null)
             ContainerManager.deleteAll(existing, getAdmin());
@@ -205,10 +207,17 @@ public abstract class AbstractContainerScopingTest extends Assert
      */
     protected User createUserInRole(Container scope, Class<? extends Role> role) throws Exception
     {
+        User user = createUser();
+        grantRole(user, scope, role);
+        return user;
+    }
+
+    /** Create a user with no role assignments, registered for automatic cleanup. */
+    protected User createUser() throws Exception
+    {
         String email = getClass().getSimpleName().toLowerCase() + "-" + _users.size() + "@containerscoping.test";
         User user = SecurityManager.addUser(new ValidEmail(email), null).getUser();
         _users.add(user);
-        grantRole(user, scope, role);
         return user;
     }
 
@@ -250,6 +259,12 @@ public abstract class AbstractContainerScopingTest extends Assert
     protected MockHttpServletResponse post(ActionURL url, User user) throws Exception
     {
         return ViewServlet.POST(url, user, FORM_HEADERS, null);
+    }
+
+    /** Dispatch a POST as {@code user} with {@code parameters} in a form-encoded body, for values refused on a URL. */
+    protected MockHttpServletResponse postForm(ActionURL url, User user, Map<String, String> parameters) throws Exception
+    {
+        return ViewServlet.POST(url, user, FORM_HEADERS, PageFlowUtil.toQueryString(parameters.entrySet()));
     }
 
     /** Dispatch a JSON POST to a {@code @Marshal(Jackson)} API action, with {@code body} supplied as the request body. */
@@ -299,6 +314,19 @@ public abstract class AbstractContainerScopingTest extends Assert
 
         _containers.forEach(AbstractContainerScopingTest::deleteQuietly);
         _containers.clear();
+
+        if (_guestAccess != null)
+        {
+            _guestAccess.close();
+            _guestAccess = null;
+        }
+    }
+
+    /** Allow guest access for the rest of the test, for tests that act as the guest. Restored after the test. */
+    protected void allowGuestAccess()
+    {
+        if (_guestAccess == null)
+            _guestAccess = JunitUtil.allowGuestAccess();
     }
 
     private static void deleteQuietly(Container c)

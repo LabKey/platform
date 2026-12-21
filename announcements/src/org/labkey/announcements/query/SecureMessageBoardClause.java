@@ -123,13 +123,13 @@ class SecureMessageBoardClause extends SimpleFilter.FilterClause
 
         if (!hidden.isEmpty())
         {
-            sql.unsafeAppend(" AND NOT ").append(_containerFieldKey).appendInClause(hidden, _dialect);
+            sql.unsafeAppend(" AND NOT ").appendIdentifier(_containerFieldKey.getName()).appendInClause(hidden, _dialect);
         }
 
         if (!memberListOnly.isEmpty())
         {
             CommSchema comm = CommSchema.getInstance();
-            sql.unsafeAppend(" AND (NOT ").append(_containerFieldKey).appendInClause(memberListOnly, _dialect);
+            sql.unsafeAppend(" AND (NOT ").appendIdentifier(_containerFieldKey.getName()).appendInClause(memberListOnly, _dialect);
             sql.unsafeAppend(" OR ").append(_threadEntityIdSql).unsafeAppend(" IN (SELECT t.EntityId FROM ");
             sql.append(comm.getTableInfoThreads(), "t");
             sql.unsafeAppend(" INNER JOIN ");

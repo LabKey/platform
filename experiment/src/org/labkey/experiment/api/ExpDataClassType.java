@@ -122,7 +122,7 @@ public class ExpDataClassType implements AttachmentParentType
 
         return selectStatements.isEmpty() ?
             NO_ROWS : // No ExpDataClasses with attachment columns
-            SQLFragment.join(selectStatements, SQLFragment.unsafe("\n    UNION"));
+            SQLFragment.join(selectStatements, SQLFragment.unsafe("\n    UNION ALL"));
     }
 }
 
