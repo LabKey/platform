@@ -94,6 +94,8 @@ public class UserIdQueryForeignKey extends QueryForeignKey
             // Clear out the filter that might be preventing us from resolving the lookup if the user list is being filtered
             FilteredTable<UserSchema> table = (FilteredTable<UserSchema>) ret;
             table.clearConditions(FieldKey.fromParts("UserId"));
+            // Lookup metadata takes its query name from this table; clients querying SiteUsers would see only themselves
+            table.setName(_tableName);
         }
         ret.setLocked(true);
         return ret;
