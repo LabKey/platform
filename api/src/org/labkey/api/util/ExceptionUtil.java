@@ -74,7 +74,6 @@ import org.labkey.api.view.template.PageConfig;
 import org.labkey.api.webdav.DavException;
 import org.labkey.api.writer.PrintWriters;
 import org.labkey.filters.ContentSecurityPolicyFilter;
-import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -119,6 +118,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.WeakHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -212,12 +212,15 @@ public class ExceptionUtil
         return ex;
     }
 
-    // RuntimeSQLException impersonates its SQLException rather than exposing it as the cause
     private static @Nullable SQLGenerationException getSqlParameterException(Throwable ex)
     {
-        Throwable sqlx = ex instanceof RuntimeSQLException rse ? rse.getSQLException() : ex instanceof DataAccessException ? ex.getCause() : ex;
-        // SQLParameterException lives in the query module; other SQLGenerationExceptions can come from saved views or code bugs
-        return sqlx instanceof SQLGenerationException sge && sqlx instanceof SkipMothershipLogging ? sge : null;
+        for (Throwable t = ex; t != null; t = getCause(t))
+        {
+            // SQLParameterException lives in the query module; other SQLGenerationExceptions can come from saved views or code bugs
+            if (t instanceof SQLGenerationException sge && t instanceof SkipMothershipLogging)
+                return sge;
+        }
+        return null;
     }
 
     public static HtmlString renderException(Throwable e)
@@ -1705,7 +1708,7 @@ public class ExceptionUtil
             }
             SQLGenerationException parameterException = new ParameterException();
 
-            for (Exception ex : List.of(new UncategorizedSQLException("ExecutingSelector", null, parameterException), new RuntimeSQLException(parameterException)))
+            for (Exception ex : List.of(new UncategorizedSQLException("ExecutingSelector", null, parameterException), new RuntimeSQLException(parameterException), new ExecutionException(new RuntimeSQLException(parameterException))))
             {
                 ExceptionResponse answer = handleIt(guest, ex);
                 assertEquals(HttpServletResponse.SC_BAD_REQUEST, answer.response.status);
