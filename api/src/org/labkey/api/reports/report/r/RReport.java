@@ -33,6 +33,7 @@ import org.labkey.api.query.ValidationError;
 import org.labkey.api.reports.ExternalScriptEngineDefinition;
 import org.labkey.api.reports.LabKeyScriptEngine;
 import org.labkey.api.reports.LabKeyScriptEngineManager;
+import org.labkey.api.reports.RemoteWorkingDirScriptEngine;
 import org.labkey.api.reports.Report;
 import org.labkey.api.reports.ReportService;
 import org.labkey.api.reports.report.ExternalScriptEngineReport;
@@ -381,7 +382,10 @@ public class RReport extends ExternalScriptEngineReport
 
         ActionURL url = context.getActionURL();
         labkey.append("labkey.url.path=").append(toR(url.getExtraPath() + "/")).append("\n");
-        labkey.append("labkey.url.base=").append(toR(url.getBaseServerURI() + context.getContextPath() + "/")).append("\n");
+        String urlBase = url.getBaseServerURI() + context.getContextPath() + "/";
+        if (engine instanceof RemoteWorkingDirScriptEngine)
+            urlBase = RemoteWorkingDirScriptEngine.serverUrlForRunner(urlBase);
+        labkey.append("labkey.url.base=").append(toR(urlBase)).append("\n");
 
         //
         // todo:  remove the fallback to URL parameters off the query string when we explicitly pass in parameters in the
