@@ -64,6 +64,7 @@ import org.labkey.api.data.MutableColumnInfo;
 import org.labkey.api.data.PHI;
 import org.labkey.api.data.Parameter;
 import org.labkey.api.data.QueryLogging;
+import org.labkey.api.data.RequestCancellation;
 import org.labkey.api.data.Results;
 import org.labkey.api.data.ResultsImpl;
 import org.labkey.api.data.RuntimeSQLException;
@@ -74,6 +75,7 @@ import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
+import org.labkey.api.data.TransactionFilter;
 import org.labkey.api.data.VirtualTable;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.exp.PropertyType;
@@ -120,6 +122,7 @@ import org.labkey.api.resource.Resource;
 import org.labkey.api.security.User;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.sql.LabKeySql;
+import org.labkey.api.util.AbortedRequestException;
 import org.labkey.api.util.CSRFUtil;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.ContainerContext;
@@ -2003,6 +2006,12 @@ public class QueryServiceImpl implements QueryService
         return null;
     }
 
+    /** A cancelled request must unwind; swallowing its exception lifts the thread's connection ban and makes the schema look missing */
+    private static boolean isRequestCancelled(Exception e)
+    {
+        return e instanceof AbortedRequestException || RequestCancellation.getSource(Thread.currentThread()) != null;
+    }
+
     public Map<String, UserSchema> getExternalSchemas(User user, Container c)
     {
         Map<String, UserSchema> ret = new HashMap<>();
@@ -2017,6 +2026,8 @@ public class QueryServiceImpl implements QueryService
             }
             catch (Exception e)
             {
+                if (isRequestCancelled(e))
+                    throw e;
                 LOG.warn("Could not load schema {} from {}", def.getSourceSchemaName(), def.getDataSource(), e);
             }
         }
@@ -2036,6 +2047,8 @@ public class QueryServiceImpl implements QueryService
             }
             catch (Exception e)
             {
+                if (isRequestCancelled(e))
+                    throw e;
                 LOG.warn("Could not load schema {} from {}", def.getSourceSchemaName(), def.getDataSource(), e);
             }
         }
@@ -2058,6 +2071,8 @@ public class QueryServiceImpl implements QueryService
             }
             catch (Exception e)
             {
+                if (isRequestCancelled(e))
+                    throw e;
                 LOG.error("Error creating linked schema {}", def.getUserSchemaName(), e);
             }
         }
@@ -2078,6 +2093,8 @@ public class QueryServiceImpl implements QueryService
             }
             catch (Exception e)
             {
+                if (isRequestCancelled(e))
+                    throw e;
                 LOG.error("Error creating linked schema {}", def.getUserSchemaName(), e);
             }
         }
@@ -4000,6 +4017,49 @@ public class QueryServiceImpl implements QueryService
                 QueryDef toDelete = new TableSelector(QueryManager.get().getTableInfoQueryDef()).getObject(queryDefId, QueryDef.class);
                 if (toDelete != null)
                     QueryManager.get().delete(toDelete);
+            }
+        }
+
+        /** A request cancelled while loading a linked schema unwinds instead of logging an error and reporting no schema */
+        @Test
+        public void testLinkedSchemaRequestCancelled() throws Exception
+        {
+            Container c = JunitUtil.getTestContainer();
+            User user = TestContext.get().getUser();
+            QueryServiceImpl service = QueryServiceImpl.get();
+            String name = "junit" + GUID.makeHash();
+
+            try
+            {
+                service.createLinkedSchema(user, c, name, c.getId(), CoreSchema.getInstance().getSchemaName(), null, null, null);
+                List<Supplier<Object>> loaders = List.of(() -> service.getLinkedSchema(user, c, name), () -> service.getLinkedSchemas(user, c).get(name));
+
+                for (Supplier<Object> loader : loaders)
+                {
+                    assertNotNull("Linked schema should load", loader.get());
+                    RequestCancellation.TestCase.runOnRequestThread(() -> {
+                        String tabId = GUID.makeGUID();
+                        String sessionId = GUID.makeGUID();
+                        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/test");
+                        request.setUserPrincipal(user);
+                        request.setRequestedSessionId(sessionId);
+                        request.addHeader(RequestCancellation.TAB_ID_HEADER, tabId);
+                        request.addHeader(RequestCancellation.REQUEST_ID_HEADER, GUID.makeGUID());
+
+                        RequestCancellation.TestCase.doRequest(request, null, () -> {
+                            // Loading the schema now needs a DB connection, which the cancel bans
+                            QueryDefCache.uncache(c);
+                            TransactionFilter.cancelRequests(user.getUserId(), sessionId, tabId, null, RequestCancellation.Source.WS_CLOSE);
+                            // Leave only the ban, so an interrupted wait can't fail first
+                            assertTrue("Request wasn't cancelled", Thread.interrupted());
+                            assertThrows(AbortedRequestException.class, loader::get);
+                        });
+                    });
+                }
+            }
+            finally
+            {
+                service.deleteLinkedSchema(user, c, name);
             }
         }
 
