@@ -18,6 +18,7 @@
 <%@ page import="com.google.errorprone.annotations.CompileTimeConstant" %>
 <%@ page import="org.apache.commons.io.IOUtils" %>
 <%@ page import="org.apache.commons.lang3.StringUtils" %>
+<%@ page import="org.apache.commons.lang3.exception.ExceptionUtils" %>
 <%@ page import="org.jetbrains.annotations.NotNull" %>
 <%@ page import="org.jetbrains.annotations.Nullable" %>
 <%@ page import="org.junit.After" %>
@@ -72,6 +73,7 @@
 <%@ page import="org.labkey.api.reader.JSONDataLoader" %>
 <%@ page import="org.labkey.api.security.LimitedUser" %>
 <%@ page import="org.labkey.api.security.User" %>
+<%@ page import="org.labkey.api.settings.OptionalFeatureService" %>
 <%@ page import="org.labkey.api.util.DateUtil" %>
 <%@ page import="org.labkey.api.util.GUID" %>
 <%@ page import="org.labkey.api.util.JunitUtil" %>
@@ -1715,6 +1717,69 @@ d,seven,twelve,day,month,date,duration,guid
             deleteQueryDef(user, c, "QFolderPathInherited");
             deleteQueryDef(user, sub, "QFolderPathInner");
         }
+    }
+
+    // Each query uses the one below it twice, doubling the real tables per level, while any one path of nested queries sees only a few
+    @Test
+    public void testMaxTablesInQuery()
+    {
+        // _resolveTable() merges a simple SELECT into the outer query but keeps a SELECT DISTINCT as a TableInfo
+        testMaxTablesInQuery("QFanOut", "SELECT Name FROM core.Containers", false);
+        testMaxTablesInQuery("QFanOutDistinct", "SELECT Name FROM core.Containers", true);
+        // a query that uses no real tables counts as one
+        testMaxTablesInQuery("QFanOutNoTables", "SELECT 'a' AS Name", false);
+        testMaxTablesInQuery("QFanOutNoTablesDistinct", "SELECT 'a' AS Name", true);
+    }
+
+    private void testMaxTablesInQuery(String prefix, String baseSql, boolean distinct)
+    {
+        User user = TestContext.get().getUser();
+        Container c = JunitUtil.getTestContainer();
+        List<String> names = new ArrayList<>();
+        OptionalFeatureService features = OptionalFeatureService.get();
+        boolean wasDisabled = features.isFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK);
+        try
+        {
+            features.setFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK, false, user);
+            names.add(prefix + "0");
+            saveQueryDef(user, c, names.getLast(), baseSql, false);
+            for (int tables = 1; tables <= Query.MAX_TABLES_IN_QUERY; tables *= 2)
+            {
+                String below = names.getLast();
+                names.add(prefix + names.size());
+                saveQueryDef(user, c, names.getLast(), "SELECT " + (distinct ? "DISTINCT " : "") + "a.Name FROM " + below + " a INNER JOIN " + below + " b ON a.Name = b.Name", false);
+            }
+            String overLimit = names.getLast();
+            String underLimit = names.get(names.size() - 2);
+
+            assertTooManyTables(QueryService.get().getUserSchema(user, c, "core"), overLimit);
+
+            // the query below the limit still counts its tables when it comes from the schema's TableInfo cache
+            UserSchema core = QueryService.get().getUserSchema(user, c, "core");
+            assertNotNull(core.getTable(underLimit));
+            assertTooManyTables(core, overLimit);
+
+            features.setFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK, true, user);
+            assertNotNull(QueryService.get().getUserSchema(user, c, "core").getTable(overLimit));
+        }
+        finally
+        {
+            try
+            {
+                for (String name : names)
+                    deleteQueryDef(user, c, name);
+            }
+            finally
+            {
+                features.setFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK, wasDisabled, user);
+            }
+        }
+    }
+
+    private void assertTooManyTables(UserSchema schema, String queryName)
+    {
+        QueryException e = assertThrows(queryName, QueryException.class, () -> schema.getTable(queryName));
+        assertTrue(queryName + ": " + e.getMessage(), ExceptionUtils.getThrowableList(e).stream().anyMatch(t -> StringUtils.contains(t.getMessage(), "Too many tables")));
     }
 
     private void saveQueryDef(User user, Container container, String name, String sql, boolean canInherit)
