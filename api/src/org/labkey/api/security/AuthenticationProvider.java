@@ -333,6 +333,8 @@ public interface AuthenticationProvider
         private boolean _reauth = false;
         private @Nullable String _successDetails = null;                                  // An optional string describing how successful authentication took place, which will
                                                                                           // appear in the audit log. If null, the configuration's description will be used.
+        private @Nullable User _failureOwner = null;                                      // On failure, the account the rejected credential belongs to, if known
+        private @Nullable String _failureDetails = null;
 
         private AuthenticationResponse(@NotNull PrimaryAuthenticationConfiguration<?> configuration, @Nullable ValidEmail email, @Nullable User user)
         {
@@ -461,6 +463,24 @@ public interface AuthenticationProvider
             return this;
         }
 
+        public @Nullable User getFailureOwner()
+        {
+            return _failureOwner;
+        }
+
+        public @Nullable String getFailureDetails()
+        {
+            return _failureDetails;
+        }
+
+        /** Names the account and credential in the failure's audit event; never shown to the client */
+        public AuthenticationResponse setFailureOwner(@Nullable User owner, @Nullable String details)
+        {
+            _failureOwner = owner;
+            _failureDetails = details;
+            return this;
+        }
+
         public boolean requireSecondary()
         {
             return _requireSecondary;
@@ -502,6 +522,14 @@ public interface AuthenticationProvider
             {
                 // This override prevents logging a strange "apikey@domain.com"-type failure message. Invalid API key
                 // means email is unknown, so always return null.
+                return null;
+            }
+        },
+        expiredApiKey(ReportType.onFailure, "expired API key", AuthenticationStatus.ExpiredApiKey) {
+            @Override
+            public @Nullable String getEmailAddress(ValidEmail email)
+            {
+                // The id is "apikey"; the response's failure owner names the account instead
                 return null;
             }
         };

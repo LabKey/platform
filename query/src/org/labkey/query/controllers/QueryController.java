@@ -3238,6 +3238,10 @@ public class QueryController extends SpringActionController
             table = schema.getTable(queryName, null);
             if (null == table)
                 throw new NotFoundException("The query '" + queryName + "' in the schema '" + schemaName + "' does not exist.");
+
+            // GH Issue 2029: check the table's own delete check
+            if (!table.hasPermission(getUser(), DeletePermission.class))
+                throw new UnauthorizedException("You do not have permission to truncate this table.");
         }
 
         @Override

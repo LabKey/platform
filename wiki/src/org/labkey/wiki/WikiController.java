@@ -42,6 +42,8 @@ import org.labkey.api.action.SimpleViewAction;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.attachments.Attachment;
+import org.labkey.api.attachments.AttachmentDownloadTestUtil.InlineParam;
+import org.labkey.api.attachments.AttachmentDownloadTestUtil.UploadedFile;
 import org.labkey.api.attachments.AttachmentForm;
 import org.labkey.api.attachments.AttachmentParent;
 import org.labkey.api.attachments.AttachmentService;
@@ -139,6 +141,10 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.FILES;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.assertDownload;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.expectInline;
 
 public class WikiController extends SpringActionController
 {
@@ -3180,6 +3186,28 @@ public class WikiController extends SpringActionController
                 controller.new PrintAllRawAction(),
                 controller.new PrintBranchAction()
             );
+        }
+    }
+
+    // GH Issue 1972: wiki attachments download even when the URL asks for inline=true
+    public static class AttachmentDownloadTestCase extends AbstractContainerScopingTest
+    {
+        @Test
+        public void testDownloadHeaders() throws Exception
+        {
+            Container c = createContainer("A");
+            WikiManager.get().insertWiki(getAdmin(), c, "page", "body", WikiRendererType.HTML, "Page");
+            Wiki wiki = Objects.requireNonNull(WikiSelectManager.getWiki(c, "page"));
+            AttachmentService.get().addAttachments(wiki.getAttachmentParent(), FILES.stream().map(file -> file.toAttachmentFile("")).toList(), getAdmin());
+
+            for (UploadedFile file : FILES)
+            {
+                for (InlineParam param : InlineParam.values())
+                {
+                    ActionURL url = param.apply(getDownloadURL(c, wiki, file.name()));
+                    assertDownload(url.getLocalURIString(), get(url, getAdmin()), file.name(), expectInline(file.name(), param, false));
+                }
+            }
         }
     }
 }

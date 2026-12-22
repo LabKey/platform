@@ -57,8 +57,9 @@ public class SampleStateManager extends DataStateManager
         List<DataState> states = getStates(container);
         if (!container.isProject())
             states.addAll(getStates(container.getProject()));
-        if (container != ContainerManager.getSharedContainer())
-            states.addAll(getStates(ContainerManager.getSharedContainer()));
+        Container shared = ContainerManager.getSharedContainer();
+        if (!shared.equals(container.getProject()))
+            states.addAll(getStates(shared));
         return states;
     }
 
