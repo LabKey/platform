@@ -43,6 +43,8 @@ import org.labkey.api.action.SimpleViewAction;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.attachments.Attachment;
+import org.labkey.api.attachments.AttachmentDownloadTestUtil.InlineParam;
+import org.labkey.api.attachments.AttachmentDownloadTestUtil.UploadedFile;
 import org.labkey.api.attachments.AttachmentFile;
 import org.labkey.api.attachments.AttachmentForm;
 import org.labkey.api.attachments.AttachmentParent;
@@ -141,6 +143,7 @@ import org.labkey.api.thumbnail.ThumbnailService;
 import org.labkey.api.thumbnail.ThumbnailService.ImageType;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.ExceptionUtil;
+import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
@@ -192,6 +195,7 @@ import javax.script.ScriptException;
 import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.file.Files;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.sql.SQLException;
@@ -216,6 +220,11 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.CONTENT;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.FILES;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.assertDownload;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.expectInline;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.isInlineType;
 import static org.labkey.api.reports.model.ViewCategoryManager.UNCATEGORIZED_ROWID;
 import static org.labkey.api.util.DOM.A;
 import static org.labkey.api.util.DOM.Attribute.href;
@@ -1537,7 +1546,8 @@ public class ReportsController extends SpringActionController
     {
         return new ActionURL(DownloadAction.class, ContainerManager.getForId(report.getContainerId()))
             .addParameter("entityId", report.getEntityId())
-            .addParameter("name", attachment.getName());
+            .addParameter("name", attachment.getName())
+            .addParameter("inline", true);
     }
 
     @RequiresPermission(ReadPermission.class)
@@ -1554,6 +1564,12 @@ public class ReportsController extends SpringActionController
             }
 
             return report instanceof RReport || report instanceof AttachmentReport ? new Pair<>(report, form.getName()) : null;
+        }
+
+        @Override
+        protected boolean allowInline()
+        {
+            return true;
         }
     }
 
@@ -2050,9 +2066,8 @@ public class ReportsController extends SpringActionController
                 if (!file.exists())
                     throw new NotFoundException("Could not find file with name " + aReport.getFilePath());
 
-                boolean isInlineImage = _mimeMap.isInlineImageFor(aReport.getFilePath());
-                boolean asAttachment = !isInlineImage;
-
+                // GH Issue 1972: PDF opens inline as of 26.11 (it previously downloaded), consistent with reports-download
+                boolean asAttachment = !_mimeMap.allowInlineForFilenameDefault(aReport.getFilePath());
                 PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), asAttachment);
             }
             return null;
@@ -4158,6 +4173,48 @@ public class ReportsController extends SpringActionController
             int split = html.indexOf(marker);
             assertTrue("Page should have an existing reports section", split >= 0);
             return new String[] {html.substring(0, split), html.substring(split + marker.length())};
+        }
+    }
+
+    public static class AttachmentReportDownloadTestCase extends AbstractContainerScopingTest
+    {
+        // Uploaded reports open inline only with inline=true; server file reports open the same types inline without it
+        @Test
+        public void testDownloadHeaders() throws Exception
+        {
+            Container c = createContainer("A");
+            FileLike dir = FileUtil.createTempDirectoryFileLike("attachmentReportDownload");
+            try
+            {
+                for (UploadedFile file : FILES)
+                {
+                    AttachmentReport uploaded = saveAttachmentReport(c, null);
+                    AttachmentService.get().addAttachments(uploaded, List.of(file.toAttachmentFile("")), getAdmin());
+                    ActionURL uploadedUrl = getDownloadURL(uploaded, Objects.requireNonNull(uploaded.getLatestVersion()));
+                    for (InlineParam param : InlineParam.values())
+                    {
+                        ActionURL url = param.apply(uploadedUrl);
+                        assertDownload(url.getLocalURIString(), get(url, getAdmin()), file.name(), expectInline(file.name(), param, true));
+                    }
+
+                    AttachmentReport serverFile = saveAttachmentReport(c, Files.write(dir.resolveChild(file.name()).toNioPathForWrite(), CONTENT).toString());
+                    ActionURL serverFileUrl = new ActionURL(DownloadReportFileAction.class, c).addParameter("reportId", serverFile.getReportId().toString());
+                    assertDownload(serverFileUrl.getLocalURIString(), get(serverFileUrl, getAdmin()), file.name(), isInlineType(file.name()));
+                }
+            }
+            finally
+            {
+                FileUtil.deleteTempDirectoryFileLike(dir);
+            }
+        }
+
+        private AttachmentReport saveAttachmentReport(Container c, @Nullable String filePath)
+        {
+            AttachmentReport report = (AttachmentReport) Objects.requireNonNull(ReportService.get().createReportInstance(AttachmentReport.TYPE));
+            report.getDescriptor().setReportName("attachment-report-download-" + GUID.makeGUID());
+            report.setFilePath(filePath);
+            ReportIdentifier id = ReportService.get().saveReportEx(new DefaultContainerUser(c, getAdmin()), "attachment-report-download", report, true);
+            return (AttachmentReport) Objects.requireNonNull(id.getReport(new DefaultContainerUser(c, getAdmin())));
         }
     }
 }
