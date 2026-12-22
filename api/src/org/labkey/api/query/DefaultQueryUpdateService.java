@@ -703,6 +703,12 @@ public class DefaultQueryUpdateService extends AbstractQueryUpdateService
     @Override
     protected int truncateRows(User user, Container container) throws QueryUpdateServiceException, SQLException
     {
+        boolean hasContainerColumn = null != getDbTable().getColumn("container");
+
+        // GH Issue 2029: without a container column the delete spans every folder
+        if (!hasContainerColumn && !user.hasApplicationAdminPermission())
+            throw new UnauthorizedException("Only an application or site administrator can truncate a table shared across folders.");
+
         // get rid of the properties for this table
         if (null != getObjectUriColumn())
         {
@@ -711,7 +717,7 @@ public class DefaultQueryUpdateService extends AbstractQueryUpdateService
                     .unsafeAppend("SELECT t.").appendIdentifier(objectUri)
                     .unsafeAppend(" FROM ").append(getDbTable(), "t")
                     .unsafeAppend(" WHERE t.").appendIdentifier(objectUri).unsafeAppend(" IS NOT NULL");
-            if (null != getDbTable().getColumn("container"))
+            if (hasContainerColumn)
             {
                 lsids.unsafeAppend(" AND t.Container = ?");
                 lsids.add(container.getId());
@@ -722,7 +728,7 @@ public class DefaultQueryUpdateService extends AbstractQueryUpdateService
 
         // delete all the rows in this table, scoping to the container if the column
         // is available
-        if (null != getDbTable().getColumn("container"))
+        if (hasContainerColumn)
             return Table.delete(getDbTable(), SimpleFilter.createContainerFilter(container));
 
        return Table.delete(getDbTable());
