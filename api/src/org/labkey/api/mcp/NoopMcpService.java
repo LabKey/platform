@@ -144,8 +144,14 @@ class NoopMcpService implements McpService
     }
 
     @Override
-    public void deleteUnusedVectorStores()
+    public void onVectorStorePopulated()
     {
+    }
+
+    @Override
+    public @Nullable String getEmbeddingModelChange()
+    {
+        return null;
     }
 
     @Override
