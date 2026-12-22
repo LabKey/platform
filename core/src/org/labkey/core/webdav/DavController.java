@@ -137,6 +137,7 @@ import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.PropertyValues;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.validation.BindException;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.MultipartFile;
@@ -4684,11 +4685,14 @@ public class DavController extends SpringActionController
     private @Nullable Path getErrorCacheKey()
     {
         Path path = getResourcePath();
+        // Static requests overlap login on the sign-in page. Creating a session for one could replace the logged-in session's cookie.
+        if (null != path && isStaticContent(path))
+            return null;
         HttpServletRequest request = getRequest();
         HttpSession session = null;
         try
         {
-            request.getSession(true);
+            session = request.getSession(false);
         }
         catch (IllegalStateException ignored) {}
         if (null == session)
@@ -5806,6 +5810,8 @@ public class DavController extends SpringActionController
             if (resourceRootPath != null)
                 page.root = resourceRootPath;
 
+            // Element ids need a session, which can't be created once the response is committed
+            getViewContext().getSession();
             PageConfig config = new PageConfig(getViewContext().getRequest(), resource.getPath() + "-- webdav");
 
             if ("html".equals(getViewContext().getRequest().getParameter("listing")))
@@ -6892,6 +6898,39 @@ public class DavController extends SpringActionController
             assertSandboxed("listing", HttpServletResponse.SC_OK, false, doRequest("GET", _folder, filesPath(_folder), getAdmin(), Map.of()));
         }
 
+        @Test
+        public void testStaticContentDoesNotCreateSession() throws Exception
+        {
+            MockHttpServletRequest req = (MockHttpServletRequest) ViewServlet.mockRequest("GET", new ActionURL(name, "get", _folder), User.guest, Map.of(), null);
+            req.setServletPath("/login.js");
+            req.setRequestURI("/login.js");
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            new WebdavServlet(true).service(req, resp);
+            assertEquals(HttpServletResponse.SC_OK, resp.getStatus());
+            assertNull("Serving static content must not create a session", req.getSession(false));
+        }
+
+        // Webdav.js requests LASTERROR to explain a failure
+        @Test
+        public void testLastError() throws Exception
+        {
+            writeFile(ensureFilesDir(_folder));
+            Path path = filesPath(_folder).append("secret.txt");
+            MockHttpSession session = new MockHttpSession();
+
+            assertEquals(HttpServletResponse.SC_FORBIDDEN, doRequest("DELETE", _folder, path, _mover, Map.of(), session).getStatus());
+            assertEquals("Another session must not see the error", 0, getLastErrors(path, new MockHttpSession()).length());
+            assertEquals(1, getLastErrors(path, session).length());
+            assertEquals("Reading the error clears it", 0, getLastErrors(path, session).length());
+        }
+
+        private JSONArray getLastErrors(Path path, MockHttpSession session) throws Exception
+        {
+            MockHttpServletResponse resp = doRequest("GET", _folder, path, _mover, Map.of("Method", "LASTERROR"), session);
+            assertEquals(HttpServletResponse.SC_OK, resp.getStatus());
+            return new JSONObject(resp.getContentAsString()).getJSONArray("errors");
+        }
+
         private static void assertSandboxed(String message, int expectedStatus, boolean expected, MockHttpServletResponse resp)
         {
             assertEquals(message, expectedStatus, resp.getStatus());
@@ -6971,6 +7010,11 @@ public class DavController extends SpringActionController
 
         private static MockHttpServletResponse doRequest(String method, Container c, Path resource, User user, Map<String, Object> headers) throws Exception
         {
+            return doRequest(method, c, resource, user, headers, null);
+        }
+
+        private static MockHttpServletResponse doRequest(String method, Container c, Path resource, User user, Map<String, Object> headers, @Nullable HttpSession session) throws Exception
+        {
             String webdavPath = resource.toString();
             String servletPath = "/" + WebdavService.getServletPath();
 
@@ -6979,6 +7023,8 @@ public class DavController extends SpringActionController
             req.setServletPath(servletPath);
             req.setPathInfo(webdavPath.substring(servletPath.length()));
             req.setRequestURI(webdavPath);
+            if (null != session)
+                req.setSession(session);
 
             MockHttpServletResponse resp = new MockHttpServletResponse();
             new WebdavServlet(false).service(req, resp);
