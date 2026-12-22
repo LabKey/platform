@@ -538,6 +538,7 @@ public class ExpDataClassDataTableImpl extends ExpRunItemTableImpl<ExpDataClassD
         }
         else
         {
+            url.addParameter("inline", true);
             col.setURLTarget("_blank");
         }
         col.setURL(StringExpressionFactory.createURL(url));

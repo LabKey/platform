@@ -406,6 +406,7 @@ public class QueryModule extends DefaultModule
             QueryController.UpdateRowFormTestCase.class,
             QueryServiceImpl.TestCase.class,
             ReportServiceImpl.ScriptAuthorshipTestCase.class,
+            ReportsController.AttachmentReportDownloadTestCase.class,
             ReportsController.ScriptReportAuthorsTestCase.class,
             RolapReader.RolapTest.class,
             RolapTestCase.class,
