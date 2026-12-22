@@ -43,22 +43,30 @@ public abstract class BaseDownloadAction<FORM extends BaseDownloadAction.InlineD
         Pair<AttachmentParent, String> attachment = getAttachment(form);
 
         if (null != attachment)
-            AttachmentService.get().download(response, attachment.first, attachment.second, form.getAlias(), form.isInline());
+            AttachmentService.get().download(response, attachment.first, attachment.second, form.getAlias(), allowInline() && form.isInline());
     }
 
     public abstract @Nullable Pair<AttachmentParent, String> getAttachment(FORM form);
 
-    /**
-     * Optional URL parameter binding for forms. Use false to indicate that files should always be sent
-     * as a download instead of opening within the browser.
-     */
+    /** True if a request with inline=true may open a {@link org.labkey.api.util.MimeMap#allowInlineForFilenameDefault} file in the browser */
+    protected boolean allowInline()
+    {
+        return false;
+    }
+
+    /** Optional URL parameter bindings for forms */
     public interface InlineDownloader
     {
-        default boolean isInline() { return true; }
-
+        /** The filename to download the attachment as */
         default String getAlias()
         {
             return null;
+        }
+
+        /** True when the URL asks for inline=true; honored only by actions whose allowInline() is true */
+        default boolean isInline()
+        {
+            return false;
         }
     }
 }

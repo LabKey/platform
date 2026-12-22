@@ -64,6 +64,7 @@ import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.lang.reflect.InvocationTargetException;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
@@ -377,7 +378,7 @@ public class ViewServlet extends HttpServlet
         return url;
     }
 
-    private Container canonicalizeContainer(HttpServletRequest request, ActionURL url)
+    static Container canonicalizeContainer(HttpServletRequest request, ActionURL url)
     {
         Path path = url.getParsedExtraPath();
         request.setAttribute(ORIGINAL_URL_CONTAINER_PATH, path);
@@ -403,34 +404,11 @@ public class ViewServlet extends HttpServlet
             }
         }
 
-        // We support two types of permanent link encoding for containers:
-        // 1) for backwards compatibility, long container ids (37 chars long, including the first "/"
-        // 2) shorter row ids, starting with "/__r".
-        if (null == c && path.size() == 1)
-        {
-            String name = path.getName();
-            if (name.length()==36)
-                c = ContainerManager.getForId(path.getName());
-            if (null == c && name.startsWith("__r"))
-            {
-                try
-                {
-                    c = ContainerManager.getForRowId(Integer.parseInt(path.getName().substring(3)));
-                }
-                catch (NumberFormatException e)
-                {
-                    // Continue to try other ways to look up the container
-                }
-            }
-        }
+        if (null == c)
+            c = ContainerManager.getForPermalink(path);
         if (null == c)
         {
-            String strPath = path.toString();
-            if (!strPath.startsWith("/"))
-                strPath = "/" + strPath;
-            if (strPath.endsWith("/"))
-                strPath = strPath.substring(0, strPath.length() - 1);
-            c = ContainerManager.resolveContainerPathAlias(strPath);
+            c = ContainerManager.resolveContainerPathAlias(path);
             if (c != null)
             {
                 url.setContainer(c);
@@ -501,29 +479,38 @@ public class ViewServlet extends HttpServlet
             _actionURL = actionURL;
         }
 
+        // A form-encoded body's parameters join the URL's, as a servlet container merges them
         @Override
         public @NotNull Map<String, String[]> getParameterMap()
         {
-            return _actionURL.getParameterMap();
+            String contentType = getContentType();
+            byte[] content = getContentAsByteArray();
+            if (null == contentType || !contentType.startsWith("application/x-www-form-urlencoded") || null == content || content.length == 0)
+                return _actionURL.getParameterMap();
+
+            return _actionURL.clone()
+                .addParameters(PageFlowUtil.fromQueryString(new String(content, StringUtilsLabKey.DEFAULT_CHARSET)))
+                .getParameterMap();
         }
 
         @Override
         public String getParameter(@NotNull String name)
         {
-            return _actionURL.getParameter(name);
+            String[] values = getParameterMap().get(name);
+            return null == values || values.length == 0 ? null : values[0];
         }
 
         @Override
         public @NotNull String @NotNull [] getParameterValues(@NotNull String name)
         {
-            List<String> parameters = _actionURL.getParameterValues(name);
-            return parameters.toArray(new String[0]);
+            String[] values = getParameterMap().get(name);
+            return null == values ? new String[0] : values;
         }
 
         @Override
         public  @NotNull Enumeration<String> getParameterNames()
         {
-            return _actionURL.getParameterNames();
+            return Collections.enumeration(getParameterMap().keySet());
         }
 
         @Override

@@ -415,7 +415,7 @@ pic	image/pict
 png	image/png
 x-png	image/png
 svg	image/svg+xml
-svgz	image/svg+xml
+svgz	application/x-gzip
 tif	image/tiff
 tiff	image/tiff
 dwg	image/vnd.dwg

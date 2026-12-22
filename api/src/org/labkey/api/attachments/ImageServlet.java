@@ -125,7 +125,7 @@ public class ImageServlet extends HttpServlet
                 if (attachment != null)
                 {
                     writer = new CacheableWriter();
-                    AttachmentService.get().writeDocument(writer, configuration, attachment.getName(), false);
+                    AttachmentService.get().writeDocument(writer, configuration, attachment.getName());
                 }
                 AttachmentCache.cacheAuthLogo(cacheKey, writer);
             }

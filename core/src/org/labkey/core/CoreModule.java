@@ -284,6 +284,7 @@ import org.labkey.core.project.FolderNavigationForm;
 import org.labkey.core.qc.CoreQCStateHandler;
 import org.labkey.core.qc.DataStateImporter;
 import org.labkey.core.qc.DataStateWriter;
+import org.labkey.core.query.ApiKeysTableInfo;
 import org.labkey.core.query.AttachmentAuditProvider;
 import org.labkey.core.query.CoreQuerySchema;
 import org.labkey.core.query.PostgresTableSizesTable;
@@ -1500,6 +1501,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         // Must be mutable since we add the dialect tests below
         Set<Class<?>> testClasses = Sets.newHashSet
         (
+            ApiKeysTableInfo.TestCase.class,
             AdminController.CspReportTestCase.class,
             AdminController.SchemaVersionTestCase.class,
             AdminController.SerializationTest.class,
@@ -1524,6 +1526,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             LoggerController.TestCase.class,
             LoggingTestCase.class,
             LoginAttemptDisableLoginProvider.TestCase.class,
+            LoginController.ChangePasswordTestCase.class,
             LoginController.TestCase.class,
             MarkdownTestCase.class,
             ModuleInfoTestCase.class,

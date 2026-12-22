@@ -27,7 +27,6 @@ import org.labkey.api.query.FilteredTable;
 import org.labkey.api.security.User;
 import org.labkey.list.model.ListDef;
 import org.labkey.list.model.ListManager;
-import org.labkey.list.model.ListQuerySchema;
 
 import java.util.Collection;
 import java.util.List;
@@ -41,8 +40,8 @@ public class PicklistMaterialListener implements ExperimentListener
         Collection<ListDef> picklists = ListManager.get().getPicklists(container);
         List<Long> materialIds = materials.stream().map(ExpMaterial::getRowId).collect(Collectors.toList());
         picklists.forEach(picklist -> {
-            ListQuerySchema listQuerySchema = new ListQuerySchema(user, container);
-            TableInfo table = listQuerySchema.getTable(picklist.getName());
+            // Deleted samples must leave every picklist, including private ones the deleting user can't see
+            TableInfo table = ListManager.getMaintenanceTable(container, picklist.getName(), user);
 
             if (table != null)
             {

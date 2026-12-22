@@ -17,6 +17,7 @@
 package org.labkey.core.attachment;
 
 import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.collections4.ListUtils;
@@ -115,6 +116,7 @@ import org.labkey.api.view.HttpView;
 import org.labkey.api.view.JspView;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.ViewContext;
+import org.labkey.api.view.ViewServlet;
 import org.labkey.api.view.WebPartView;
 import org.labkey.api.webdav.AbstractDocumentResource;
 import org.labkey.api.webdav.AbstractWebdavResourceCollection;
@@ -172,8 +174,12 @@ public class AttachmentServiceImpl implements AttachmentService
     // back to clearing the whole cache. See invalidateCache().
     private static final int MAX_DEFERRED_CACHE_INVALIDATIONS = 1000;
 
+    static final String SEC_FETCH_DEST_HEADER = "Sec-Fetch-Dest";
+    // Browsers display these loads (e.g. an <img> in a wiki page or notebook) despite Content-Disposition: attachment, so they aren't downloads
+    private static final Set<String> EMBEDDED_DESTINATIONS = Set.of("image", "video", "audio");
+
     @Override
-    public void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias, boolean inlineIfPossible) throws ServletException, IOException
+    public void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias, boolean allowInline) throws ServletException, IOException
     {
         if (StringUtils.isBlank(filename))
         {
@@ -182,40 +188,30 @@ public class AttachmentServiceImpl implements AttachmentService
 
         String displayName = StringUtils.isBlank(alias) ? filename : alias;
 
-        // Stored names may be extension-less content hashes, so the alias (the user-facing name) decides inlining
-        boolean canInline = MimeMap.DEFAULT.canInlineFor(displayName);
-
-        // Default to rendering inline when possible, but let caller force download as an attachment
-        boolean asAttachment = !canInline || !inlineIfPossible;
-
-        // Stored types are browser-declared, so inline types come from the name
-        String inlineContentType = asAttachment ? null : MimeMap.DEFAULT.getContentTypeFor(displayName);
-
         ResponseHelper.resetContent(response);
-        writeDocument(new ResponseWriter(response), parent, filename, displayName, asAttachment, inlineContentType);
+        writeDocument(new ResponseWriter(response), parent, filename, displayName, allowInline);
 
         User user = null;
+        HttpServletRequest request = null;
         try
         {
             ViewContext context = HttpView.currentContext();
             if (context != null)
+            {
                 user = context.getUser();
+                request = context.getRequest();
+            }
         }
         catch (RuntimeException ignored)
         {
         }
 
         // Change in behavior added in 11.1:  no longer audit download events for the guest user
-        if (null != user && !user.isGuest() && asAttachment)
+        String destination = null == request ? null : request.getHeader(SEC_FETCH_DEST_HEADER);
+        if (null != user && !user.isGuest() && (null == destination || !EMBEDDED_DESTINATIONS.contains(destination)))
         {
             addAuditEvent(user, parent, filename, "The attachment " + filename + " was downloaded");
         }
-    }
-
-    @Override
-    public void download(HttpServletResponse response, AttachmentParent parent, String filename, boolean inlineIfPossible) throws ServletException, IOException
-    {
-        download(response, parent, filename, null, inlineIfPossible);
     }
 
 
@@ -1305,7 +1301,8 @@ public class AttachmentServiceImpl implements AttachmentService
         }
     }
 
-    private void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, @Nullable String alias, boolean asAttachment, @Nullable String inlineContentType) throws ServletException, IOException
+    // GH Issue 1972: attachments skip the upload script check, so they should never open in the browser without a sandbox
+    private void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, @Nullable String alias, boolean allowInline) throws ServletException, IOException
     {
         Connection conn = null;
         PreparedStatement stmt = null;
@@ -1314,6 +1311,9 @@ public class AttachmentServiceImpl implements AttachmentService
 
         if (alias == null)
             alias = name;
+
+        // Stored names may be extension-less content hashes, so the alias (the user-facing name) decides inlining
+        boolean inline = allowInline && MimeMap.DEFAULT.allowInlineForFilenameDefault(alias);
 
         try (Parameter.ParameterList jdbcParameters = new Parameter.ParameterList())
         {
@@ -1335,9 +1335,8 @@ public class AttachmentServiceImpl implements AttachmentService
                 if (!file.exists())
                     throw new NotFoundException("Could not find file " + alias);
 
-                writer.setContentType(PageFlowUtil.getContentTypeFor(name));
-                if (asAttachment)
-                    writer.setContentDisposition(ContentDisposition.attachment().filename(alias, StandardCharsets.UTF_8).build());
+                writer.setContentType(PageFlowUtil.getContentTypeFor(inline ? alias : name));
+                writer.setContentDisposition((inline ? ContentDisposition.inline() : ContentDisposition.attachment()).filename(alias, StandardCharsets.UTF_8).build());
                 s = new FileInputStream(file);
             }
             else
@@ -1347,11 +1346,9 @@ public class AttachmentServiceImpl implements AttachmentService
                     throw new NotFoundException();
                 }
 
-                writer.setContentType(null != inlineContentType ? inlineContentType : rs.getString("DocumentType"));
-                if (asAttachment)
-                    writer.setContentDisposition(ContentDisposition.builder("attachment").filename(alias, StandardCharsets.UTF_8).build());
-                else
-                    writer.setContentDisposition(ContentDisposition.builder("inline").filename(alias, StandardCharsets.UTF_8).build());
+                // GH Issue 1972: DocumentType is whatever the uploading client claimed, so inline uses the type the name implies
+                writer.setContentType(inline ? PageFlowUtil.getContentTypeFor(alias) : rs.getString("DocumentType"));
+                writer.setContentDisposition((inline ? ContentDisposition.inline() : ContentDisposition.attachment()).filename(alias, StandardCharsets.UTF_8).build());
 
                 int size = rs.getInt("DocumentSize");
                 if (size > 0)
@@ -1390,9 +1387,9 @@ public class AttachmentServiceImpl implements AttachmentService
 
     // CONSIDER: Return success/failure notification so caller can take action (render a default document) in all the failure scenarios.
     @Override
-    public void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, boolean asAttachment) throws ServletException, IOException
+    public void writeDocument(DocumentWriter writer, AttachmentParent parent, String name) throws ServletException, IOException
     {
-        writeDocument(writer, parent, name, null, asAttachment, null);
+        writeDocument(writer, parent, name, null, false);
     }
 
     @Override
@@ -1770,12 +1767,11 @@ public class AttachmentServiceImpl implements AttachmentService
             initSearchProperties(name, displayTitle, cat);
         }
 
+        // GH Issue 1972: attachments skip the upload script check
         @Override
         public boolean allowInline()
         {
-            if (isFile() && "text/html".equals(getContentType()))
-                return false;
-            return super.allowInline();
+            return isFile() && MimeMap.DEFAULT.allowInlineForFilenameDefault(getName());
         }
 
         private void initSearchProperties(String name, @Nullable String displayTitle, @Nullable SearchService.SearchCategory cat)
@@ -2187,7 +2183,7 @@ public class AttachmentServiceImpl implements AttachmentService
             String pdfType = MimeMap.MimeType.PDF.getContentType();
             svc.addAttachments(attachParent, List.of(new ByteArrayAttachmentFile("doc.pdf", "%PDF-1.4".getBytes(), pdfType)), user);
             MockHttpServletResponse response = new MockHttpServletResponse();
-            svc.download(response, attachParent, "doc.pdf", true);
+            svc.download(response, attachParent, "doc.pdf");
             assertEquals(pdfType, response.getContentType());
             assertFalse(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
             svc.deleteAttachment(attachParent, "doc.pdf", user);
@@ -2395,8 +2391,9 @@ public class AttachmentServiceImpl implements AttachmentService
             byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>document.title='XSS'</script></svg>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
             String svgType = MimeMap.MimeType.SVG.getContentType();
             String pdfType = MimeMap.MimeType.PDF.getContentType();
-            // Upload types are browser-declared, so xss.pdf claims SVG to try to get served as SVG without the sandbox
-            Map<String, String> declaredTypes = Map.of("xss.svg", svgType, "doc.pdf", pdfType, "xss.pdf", svgType);
+            // Upload types are browser-declared, so xss.pdf and xss.png claim script-capable types to try to get served as them
+            Map<String, String> declaredTypes = Map.of("xss.svg", svgType, "doc.pdf", pdfType, "xss.pdf", svgType, "xss.png", MimeMap.MimeType.HTML.getContentType());
+            Set<String> inlineNames = Set.of("doc.pdf", "xss.pdf", "xss.png");
             String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
 
             try
@@ -2405,14 +2402,53 @@ public class AttachmentServiceImpl implements AttachmentService
                         .map(e -> (AttachmentFile) new ByteArrayAttachmentFile(e.getKey(), svg, e.getValue()))
                         .toList(), user);
 
-                for (String name : declaredTypes.keySet())
+                for (boolean allowInline : new boolean[]{false, true})
                 {
-                    MockHttpServletResponse response = new MockHttpServletResponse();
-                    svc.download(response, parent, name, true);
-                    String label = name + " served as " + response.getContentType();
-                    assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
-                    boolean servedAsPdf = Strings.CI.startsWith(response.getContentType(), pdfType);
-                    assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                    for (String name : declaredTypes.keySet())
+                    {
+                        MockHttpServletResponse response = new MockHttpServletResponse();
+                        svc.download(response, parent, name, null, allowInline);
+                        boolean inline = allowInline && inlineNames.contains(name);
+                        String label = name + (allowInline ? " with inline allowed" : "") + " served as " + response.getContentType();
+                        assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
+                        assertTrue(label, Strings.CI.startsWith(response.getHeader("Content-Disposition"), inline ? "inline" : "attachment"));
+                        if (inline)
+                            assertTrue(label, Strings.CI.startsWith(response.getContentType(), PageFlowUtil.getContentTypeFor(name)));
+                        boolean servedAsPdf = Strings.CI.startsWith(response.getContentType(), pdfType);
+                        assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                    }
+                }
+            }
+            finally
+            {
+                svc.deleteAttachments(parent);
+            }
+        }
+
+        @Test
+        public void testDownloadAudit() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            Container c = JunitUtil.getTestContainer();
+            AttachmentService svc = AttachmentService.get();
+            AttachmentParent parent = new TestAttachmentParent(c);
+            SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(AttachmentAuditProvider.COLUMN_NAME_ATTACHMENT_PARENT_ENTITY_ID), parent.getEntityId());
+            record Case(@Nullable String destination, boolean audited) {}
+
+            try
+            {
+                svc.addAttachments(parent, List.of(new ByteArrayAttachmentFile("image.png", new byte[]{1}, MimeMap.MimeType.PNG.getContentType())), user);
+                for (Case k : List.of(new Case(null, true), new Case("document", true), new Case("image", false), new Case("video", false)))
+                {
+                    int before = AuditLogService.get().getAuditEvents(c, user, ATTACHMENT_AUDIT_EVENT, filter, null).size();
+                    try (var resetter = ViewContext.pushMockViewContext(user, c, new ActionURL()))
+                    {
+                        Map<String, Object> headers = null == k.destination() ? null : Map.of(SEC_FETCH_DEST_HEADER, k.destination());
+                        resetter.getContext().setRequest(ViewServlet.mockRequest("GET", new ActionURL(), user, headers, null));
+                        svc.download(new MockHttpServletResponse(), parent, "image.png");
+                    }
+                    int after = AuditLogService.get().getAuditEvents(c, user, ATTACHMENT_AUDIT_EVENT, filter, null).size();
+                    assertEquals(String.valueOf(k.destination()), k.audited() ? 1 : 0, after - before);
                 }
             }
             finally

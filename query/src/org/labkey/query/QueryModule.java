@@ -258,6 +258,14 @@ public class QueryModule extends DefaultModule
             false,
             OptionalFeatureService.FeatureType.Deprecated
         ));
+        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(
+            QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK,
+            "Disable limit on tables used in a query",
+            "By default LabKey rejects a query that uses more than " + Query.MAX_TABLES_IN_QUERY + " tables, including the tables used by the queries nested in it. Enabling this feature removes that limit. This option will be removed in a future release of LabKey Server.",
+            false,
+            false,
+            OptionalFeatureService.FeatureType.Deprecated
+        ));
     }
 
 
@@ -407,6 +415,7 @@ public class QueryModule extends DefaultModule
             QueryController.UpdateRowFormTestCase.class,
             QueryServiceImpl.TestCase.class,
             ReportServiceImpl.ScriptAuthorshipTestCase.class,
+            ReportsController.AttachmentReportDownloadTestCase.class,
             ReportsController.ScriptReportAuthorsTestCase.class,
             RolapReader.RolapTest.class,
             RolapTestCase.class,
