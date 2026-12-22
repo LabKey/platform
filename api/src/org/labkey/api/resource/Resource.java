@@ -87,8 +87,8 @@ public interface Resource
     InputStream getInputStream() throws IOException;
 
     /**
-     *  Return false to force contentDisposition=attachment.
-     * This does not mean the browser knows how to inline the document.  see MimeType.canInline().
+     * Return false to force contentDisposition=attachment.
+     * This does not mean the browser knows how to inline the document.  see MimeMap.canInline().
      */
     default boolean allowInline()
     {
