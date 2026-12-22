@@ -35,7 +35,6 @@ import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
-import org.labkey.api.defaults.DefaultValueService;
 import org.labkey.api.di.DataIntegrationService;
 import org.labkey.api.exp.DomainNotFoundException;
 import org.labkey.api.exp.Lsid;
@@ -436,7 +435,6 @@ public abstract class ListDomainKind extends AbstractDomainKind<ListDomainKindPr
             Set<String> reservedNames = getReservedPropertyNames(d, user);
             Set<String> lowerReservedNames = reservedNames.stream().map(String::toLowerCase).collect(Collectors.toSet());
 
-            Map<DomainProperty, Object> defaultValues = new HashMap<>();
             Set<String> propertyUris = new CaseInsensitiveHashSet();
             for (GWTPropertyDescriptor pd : properties)
             {
@@ -448,7 +446,7 @@ public abstract class ListDomainKind extends AbstractDomainKind<ListDomainKindPr
                     pd.setName("_" + pd.getName());
                 }
 
-                DomainUtil.addProperty(d, pd, defaultValues, propertyUris, null);
+                DomainUtil.addProperty(d, pd, new HashMap<>(), propertyUris, null);
             }
 
             d.setPropertyIndices(indices, lowerReservedNames);
@@ -460,8 +458,6 @@ public abstract class ListDomainKind extends AbstractDomainKind<ListDomainKindPr
             updateListProperties(container, user, list.getListId(), listProperties);
 
             QueryService.get().saveCalculatedFieldsMetadata(ListQuerySchema.NAME, name, null, domain.getCalculatedFields(), false, user, container);
-
-            DefaultValueService.get().setDefaultValues(container, defaultValues);
 
             tx.commit();
         }

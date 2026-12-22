@@ -17,10 +17,17 @@ package org.labkey.api.specimen.model;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.AfterClass;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.cache.Cache;
+import org.labkey.api.cache.CacheLoader;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.PropertyStorageSpec;
 import org.labkey.api.data.RuntimeSQLException;
 import org.labkey.api.data.TableInfo;
@@ -32,6 +39,8 @@ import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.security.User;
 import org.labkey.api.study.SpecimenTablesTemplate;
+import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.TestContext;
 
 import java.util.Arrays;
 import java.util.List;
@@ -58,7 +67,7 @@ public class SpecimenTablesProvider
     public static final String LOCATION_SPECIMEN_LIST_TABLE_NAME = "LocationSpecimenList";
     public static final String SPECIMEN_WRAP_TABLE_NAME = "SpecimenWrap";
 
-    private static final Cache<String, Domain> DOMAIN_CREATION_CACHE = CacheManager.getBlockingCache(String.class, 1000, CacheManager.HOUR, "Specimen domain creation", null);
+    private static final Cache<String, Integer> DOMAIN_CREATION_CACHE = CacheManager.getBlockingCache(String.class, 1000, CacheManager.HOUR, "Specimen domain creation", null);
 
     private final Container _container;
     private final User _user;
@@ -99,43 +108,57 @@ public class SpecimenTablesProvider
             // Multiple threads attempting to create the domain and provisioned table may result in a constraint
             // violation or a deadlock. We can't retry on PostgreSQL (SQLException kills the transaction), so use a
             // blocking cache to designate one thread as the creator and force all others to wait.
-            ret = DOMAIN_CREATION_CACHE.get(domainURI, null, (key, argument) -> {
-                try (var ignore = SpringActionController.ignoreSqlUpdates())
-                {
-                    Domain domain = PropertyService.get().createDomain(_container, domainURI, domainKind.getKindName());
+            CacheLoader<String, Integer> creator = (_, _) -> getOrCreateDomainId(domainURI, domainKind);
 
-                    // Add properties for all required fields
-                    for (PropertyStorageSpec propSpec : domainKind.getBaseProperties(domain))
-                    {
-                        DomainProperty prop = domain.addProperty(propSpec);
-                        prop.setRequired(true);
-                    }
-
-                    // Add optional fields to table
-                    for (PropertyStorageSpec propSpec : domainKind.getPropertySpecsFromTemplate(_template))
-                    {
-                        domain.addProperty(propSpec);
-                    }
-
-                    domain.setPropertyForeignKeys(domainKind.getPropertyForeignKeys(_container, SpecimenTablesProvider.this));
-                    domain.save(_user);
-
-                    // Refresh the domain. save() doesn't populate provisioned schema and table names, e.g.
-                    return PropertyService.get().getDomain(_container, domainURI, forUpdate);
-                }
-                catch (ChangePropertyDescriptorException e)
-                {
-                    throw new RuntimeException(e);
-                }
-                catch (RuntimeSQLException e)
-                {
-                    throw new RuntimeException("Cannot create domain for table. Another process may be creating it or may have deleted it. Please try your action again.", e);
-                }
-            });
-
+            // Fetch fresh: save() doesn't populate provisioned schema and table names, and the cache holds only the id
+            ret = PropertyService.get().getDomain(DOMAIN_CREATION_CACHE.get(domainURI, null, creator), forUpdate);
+            if (null == ret)
+            {
+                // The cached id outlives a domain deleted within the hour, so evict it and create again
+                DOMAIN_CREATION_CACHE.remove(domainURI);
+                ret = PropertyService.get().getDomain(DOMAIN_CREATION_CACHE.get(domainURI, null, creator), forUpdate);
+            }
             assert null != ret; // We just created this domain!
         }
         return ret;
+    }
+
+    private int getOrCreateDomainId(String domainURI, AbstractSpecimenDomainKind domainKind)
+    {
+        // Two threads that find the same stale id each evict it, so the second can run after the first has created the domain
+        Domain existing = PropertyService.get().getDomain(_container, domainURI);
+        if (null != existing)
+            return existing.getTypeId();
+
+        try (var ignore = SpringActionController.ignoreSqlUpdates())
+        {
+            Domain domain = PropertyService.get().createDomain(_container, domainURI, domainKind.getKindName());
+
+            // Add properties for all required fields
+            for (PropertyStorageSpec propSpec : domainKind.getBaseProperties(domain))
+            {
+                DomainProperty prop = domain.addProperty(propSpec);
+                prop.setRequired(true);
+            }
+
+            // Add optional fields to table
+            for (PropertyStorageSpec propSpec : domainKind.getPropertySpecsFromTemplate(_template))
+            {
+                domain.addProperty(propSpec);
+            }
+
+            domain.setPropertyForeignKeys(domainKind.getPropertyForeignKeys(_container, this));
+            domain.save(_user);
+            return domain.getTypeId();
+        }
+        catch (ChangePropertyDescriptorException e)
+        {
+            throw new RuntimeException(e);
+        }
+        catch (RuntimeSQLException e)
+        {
+            throw new RuntimeException("Cannot create domain for table. Another process may be creating it or may have deleted it. Please try your action again.", e);
+        }
     }
 
     @NotNull
@@ -208,6 +231,64 @@ public class SpecimenTablesProvider
     private TableInfo createTableInfo(@NotNull Domain domain)
     {
         return StorageProvisioner.createTableInfo(domain);
+    }
+
+    public static class TestCase extends Assert
+    {
+        private static final String FOLDER_NAME = "specimenTablesProviderTest";
+
+        private static Container _folder;
+        private static SpecimenTablesProvider _provider;
+
+        @BeforeClass
+        public static void setUpClass()
+        {
+            tearDownClass();
+            _folder = ContainerManager.ensureContainer(JunitUtil.getTestContainer().getPath() + "/" + FOLDER_NAME, TestContext.get().getUser());
+            _provider = new SpecimenTablesProvider(_folder, TestContext.get().getUser(), null);
+        }
+
+        @AfterClass
+        public static void tearDownClass()
+        {
+            Container folder = ContainerManager.getForPath(JunitUtil.getTestContainer().getPath() + "/" + FOLDER_NAME);
+            if (null != folder)
+            {
+                new SpecimenTablesProvider(folder, TestContext.get().getUser(), null).deleteTables();
+                ContainerManager.deleteAll(folder, TestContext.get().getUser());
+            }
+            _folder = null;
+            _provider = null;
+        }
+
+        @Before
+        public void setUp()
+        {
+            _provider.deleteTables();
+        }
+
+        @Test
+        public void staleCachedIdRecreatesDomain() throws DomainNotFoundException
+        {
+            Domain created = _provider.getDomain(LOCATION_TABLE_NAME, true, false);
+            assertNotNull(created);
+            assertEquals(Integer.valueOf(created.getTypeId()), DOMAIN_CREATION_CACHE.get(created.getTypeURI(), null, (_, _) -> { throw new AssertionError("Creation didn't cache the domain id"); }));
+
+            created.delete(TestContext.get().getUser());
+
+            Domain recreated = _provider.getDomain(LOCATION_TABLE_NAME, true, false);
+            assertNotNull(recreated);
+            assertNotEquals(created.getTypeId(), recreated.getTypeId());
+            assertNotNull(recreated.getStorageTableName());
+        }
+
+        @Test
+        public void creatorReturnsDomainCreatedByAnotherThread()
+        {
+            Domain created = _provider.getDomain(LOCATION_TABLE_NAME, true, false);
+            assertNotNull(created);
+            assertEquals(created.getTypeId(), _provider.getOrCreateDomainId(created.getTypeURI(), _provider.getDomainKind(LOCATION_TABLE_NAME)));
+        }
     }
 }
 
