@@ -28,7 +28,6 @@ import org.labkey.api.data.dialect.SqlDialect.ExecutionPlanType;
 import org.labkey.api.util.Compress;
 import org.labkey.api.util.DOM;
 import org.labkey.api.util.ExceptionUtil;
-import org.labkey.api.util.Formats;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
@@ -185,11 +184,6 @@ class QueryTracker
         return _count == 0 ? 0 : Math.round((double)_cumulative / _count);
     }
 
-    public int getStackTraceCount()
-    {
-        return _stackTraces.size();
-    }
-
     public DOM.Renderable renderStackTraces()
     {
         // Descending order by occurrences (the value)
@@ -290,7 +284,7 @@ class QueryTracker
                 renderColumnHeader(set.getCaption(), set == currentSet, out, factory);
 
         out.print("<td class=\"labkey-column-header\">");
-        out.print("Traces");
+        out.print("Hash");
         out.print("</td><td class=\"labkey-column-header\" style=\"padding-left:10;\">");
         out.print("SQL");
         out.print("</td>");
@@ -329,7 +323,7 @@ class QueryTracker
         }
 
         out.print(tab);
-        out.print("SQL\n");
+        out.print("Hash\tSQL\n");
     }
 
     public void renderRow(PrintWriter out, String className, QueryProfiler.ActionURLFactory factory)
@@ -341,7 +335,7 @@ class QueryTracker
                 out.println("<td style=\"text-align:right;vertical-align:top;\">" + ((QueryTrackerComparator) set.comparator()).getFormattedPrimaryStatistic(this) + "</td>");
 
         ActionURL url = factory.getActionURL(getHash());
-        out.println("<td style=\"text-align:right;vertical-align:top;\"><a href=\"" + PageFlowUtil.filter(url.getLocalURIString()) + "\">" + Formats.commaf0.format(getStackTraceCount()) + "</a></td>");
+        out.println("<td style=\"padding-left:10px;vertical-align:top;font-family:monospace;\"><a href=\"" + PageFlowUtil.filter(url.getLocalURIString()) + "\">" + PageFlowUtil.filter(getHash()) + "</a></td>");
         // In the full grid view, limit SQL to 2,000 characters (before encoding). Individual detail view still shows full SQL with and without parameters. See #29642.
         out.println("<td style=\"padding-left:10;\">" + PageFlowUtil.filter(StringUtils.abbreviate(getSql(), 2000), true) + "</td>");
         out.println("</tr>");
@@ -363,6 +357,8 @@ class QueryTracker
         }
 
         out.print(tab);
+        out.print(getHash());
+        out.print('\t');
         out.print(tsvWriter.quoteValue(getSql()));
         out.print('\n');
     }

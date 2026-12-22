@@ -86,6 +86,9 @@ public class QueryProfiler
     /** How many queries longer than our threshold above to keep around at a time */
     private static final int MAX_LONG_SQL_QUERIES = 5;
 
+    /** Short enough to copy and search for, long enough that queries, whose statistics are keyed by hash, won't collide */
+    private static final int SQL_HASH_LENGTH = 12;
+
     private static final long SLOW_SQL_SPAN_TAG_MS = 1000;
     // Same hash as the Admin Console's sqlHash parameter, so a trace leads to the query's stack traces and execution plan
     private static final String SLOW_SQL_HASH_TAG = "labkey.slow_sql.hash";
@@ -267,13 +270,18 @@ public class QueryProfiler
         return query;
     }
 
+    private static String hashSql(String sql)
+    {
+        return HashHelpers.hash(sql).substring(0, SQL_HASH_LENGTH);
+    }
+
     // The driver opens and closes the JDBC span itself, so the enclosing span carries the slowest statement's hash instead
     private static void tagActiveSpan(MutableSpan span, Query query)
     {
         if (span.getTag(SLOW_SQL_MS_TAG) instanceof Number prior && prior.longValue() >= query.getElapsed())
             return;
 
-        span.setTag(SLOW_SQL_HASH_TAG, HashHelpers.hash(query.getSql()));
+        span.setTag(SLOW_SQL_HASH_TAG, hashSql(query.getSql()));
         span.setTag(SLOW_SQL_MS_TAG, query.getElapsed());
     }
 
@@ -617,7 +625,7 @@ public class QueryProfiler
                         }
 
                         String sql = query.getSql();
-                        String hash = HashHelpers.hash(sql);
+                        String hash = hashSql(sql);
                         QueryTracker tracker = _queries.get(hash);
 
                         if (null == tracker)
@@ -755,11 +763,17 @@ public class QueryProfiler
             tagActiveSpan(span, slow);
             tagActiveSpan(span, Query.TestCase.query("SELECT 1", 1500));
             tagActiveSpan(span, Query.TestCase.query("SELECT 2", 2000));
-            assertEquals(Map.of(SLOW_SQL_HASH_TAG, HashHelpers.hash(slow.getSql()), SLOW_SQL_MS_TAG, 2000L), tags);
+            assertEquals(Map.of(SLOW_SQL_HASH_TAG, hashSql(slow.getSql()), SLOW_SQL_MS_TAG, 2000L), tags);
 
             Query slower = Query.TestCase.query("SELECT 3", 2500);
             tagActiveSpan(span, slower);
-            assertEquals(Map.of(SLOW_SQL_HASH_TAG, HashHelpers.hash(slower.getSql()), SLOW_SQL_MS_TAG, 2500L), tags);
+            assertEquals(Map.of(SLOW_SQL_HASH_TAG, hashSql(slower.getSql()), SLOW_SQL_MS_TAG, 2500L), tags);
+        }
+
+        @Test
+        public void testHashSql()
+        {
+            assertEquals("42364a017b73", hashSql("SELECT 1"));
         }
 
         @Test
@@ -770,6 +784,42 @@ public class QueryProfiler
             tagActiveSpan(TagRecordingSpan.create(first), Query.TestCase.query("SELECT * FROM temp.tt_lsids$0123456789abcdef0123456789abcdef", 2000));
             tagActiveSpan(TagRecordingSpan.create(second), Query.TestCase.query("SELECT * FROM temp.tt_lsids$fedcba9876543210fedcba9876543210", 2000));
             assertEquals(first.get(SLOW_SQL_HASH_TAG), second.get(SLOW_SQL_HASH_TAG));
+        }
+    }
+
+    /** Headers and rows are built separately, so verify that they line up. Formatting dates requires a running server. */
+    public static class ColumnTestCase extends Assert
+    {
+        private static final String HASH = "0123456789ab";
+
+        private static QueryTracker createTracker(String sql)
+        {
+            QueryTracker tracker = new QueryTracker(null, sql, HASH, 5, MiniProfiler.NO_STACK_TRACE_AVAILABLE, null, false);
+            tracker.addInvocation(5, MiniProfiler.NO_STACK_TRACE_AVAILABLE);
+            return tracker;
+        }
+
+        @Test
+        public void testExportColumns() throws IOException
+        {
+            String sql = "SELECT 1";
+            StringBuilder tsv = new StringBuilder();
+
+            try (QueryStatTsvWriter writer = new QueryStatTsvWriter())
+            {
+                writer.prepare(tsv);
+                QueryTracker.exportRowHeader(writer.getPrintWriter());
+                createTracker(sql).exportRow(writer);
+            }
+
+            String[] lines = tsv.toString().split("\n");
+            assertEquals(2, lines.length);
+            List<String> header = List.of(lines[0].split("\t"));
+            List<String> row = List.of(lines[1].split("\t"));
+
+            assertEquals(header.size(), row.size());
+            assertEquals(HASH, row.get(header.indexOf("Hash")));
+            assertEquals(sql, row.get(header.indexOf("SQL")));
         }
     }
 
