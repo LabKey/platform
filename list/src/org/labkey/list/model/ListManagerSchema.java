@@ -59,6 +59,8 @@ public class ListManagerSchema extends UserSchema
 {
     private static final Set<String> TABLE_NAMES;
     public static final String LIST_MANAGER = "ListManager";
+    /** Site-admin-only: every picklist, including other users' private ones, which are hidden everywhere else. */
+    public static final String ALL_PICKLISTS = "AllPicklists";
     public static final String SCHEMA_NAME = "ListManager";
 
     static
@@ -101,6 +103,12 @@ public class ListManagerSchema extends UserSchema
             TableInfo dbTable = getDbSchema().getTable("list");
             ListManagerTable table = new ListManagerTable(this, dbTable, cf);
             table.setName("Available Lists");
+            return table;
+        }
+        else if (ALL_PICKLISTS.equalsIgnoreCase(name) && getUser().hasSiteAdminPermission())
+        {
+            ListManagerTable table = ListManagerTable.allPicklists(this, getDbSchema().getTable("list"), cf);
+            table.setName("All Picklists");
             return table;
         }
         else
@@ -253,11 +261,51 @@ public class ListManagerSchema extends UserSchema
             return qv;
         }
 
+        if (ALL_PICKLISTS.equalsIgnoreCase(settings.getQueryName()))
+        {
+            QueryView qv = new QueryView(this, settings, errors)
+            {
+                @Override
+                protected void populateButtonBar(DataView view, ButtonBar bar)
+                {
+                    bar.add(super.createViewButton(getViewItemFilter()));
+                    bar.add(createDeleteButton());
+                    bar.add(super.createExportButton(view.getDataRegion().getRecordSelectorValueColumns()));
+                }
+
+                @Override
+                public ActionButton createDeleteButton()
+                {
+                    ActionURL urlDelete = new ActionURL(ListController.DeleteListDefinitionAction.class, getContainer());
+                    urlDelete.addReturnUrl(getReturnUrl());
+                    ActionButton btnDelete = new ActionButton(urlDelete, "Delete");
+                    btnDelete.setIconCls("trash");
+                    btnDelete.setActionType(ActionButton.Action.GET);
+                    btnDelete.setRequiresSelection(true);
+                    return btnDelete;
+                }
+            };
+
+            qv.setAllowableContainerFilterTypes(
+                ContainerFilter.Type.Current,
+                ContainerFilter.Type.CurrentAndSubfolders,
+                ContainerFilter.Type.CurrentPlusProjectAndShared,
+                ContainerFilter.Type.AllFolders
+            );
+
+            return qv;
+        }
+
         return super.createView(context, settings, errors);
     }
     @Override
     public Set<String> getTableNames()
     {
-        return TABLE_NAMES;
+        if (!getUser().hasSiteAdminPermission())
+            return TABLE_NAMES;
+
+        Set<String> names = new TreeSet<>(TABLE_NAMES);
+        names.add(ALL_PICKLISTS);
+        return Collections.unmodifiableSet(names);
     }
 }
