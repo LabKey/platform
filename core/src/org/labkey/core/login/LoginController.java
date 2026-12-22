@@ -3181,16 +3181,54 @@ public class LoginController extends SpringActionController
             }
         }
 
-        // Signs in with a password too weak for the rule, leaving a pending forced change in the returned session
+        @Test
+        public void testForcedChangeIgnoredForOtherSignedInUser() throws Exception
+        {
+            ActionURL changeUrl = new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot());
+            User signedInUser = createUser();
+            String signedInPassword = newStrongPassword();
+            LoginManager.setPassword(signedInUser, signedInPassword);
+            MockHttpSession session = signInWithWeakPassword(signedInUser);
+
+            String newPassword = newStrongPassword();
+            MockHttpServletResponse noOldPassword = postForm(changeUrl, signedInUser, session, newPasswordForm(newPassword, Map.of()));
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, noOldPassword);
+
+            JSONObject change = json(postForm(changeUrl, signedInUser, session, newPasswordForm(newPassword, Map.of("oldPassword", signedInPassword))));
+            assertTrue(change.toString(), change.getBoolean("success"));
+            assertTrue("Signed-in user's password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(signedInUser)));
+            assertTrue("Other user's password should be unchanged", LoginManager.matchPassword(WEAK_PASSWORD, LoginManager.getPasswordHash(_user)));
+        }
+
+        @Test
+        public void testForcedChangeAppliesToSameSignedInUser() throws Exception
+        {
+            MockHttpSession session = signInWithWeakPassword(_user);
+
+            String newPassword = newStrongPassword();
+            JSONObject change = json(postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), _user, session, newPasswordForm(newPassword, Map.of())));
+            assertTrue(change.toString(), change.getBoolean("success"));
+            assertTrue("Password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(_user)));
+        }
+
         private MockHttpSession signInWithWeakPassword() throws Exception
+        {
+            return signInWithWeakPassword(User.guest);
+        }
+
+        // Signs in as _user with a password too weak for the rule, in a session that already belongs to sessionUser, leaving a pending forced change in the returned session
+        private MockHttpSession signInWithWeakPassword(User sessionUser) throws Exception
         {
             LoginManager.setPassword(_user, WEAK_PASSWORD);
             MockHttpSession session = new MockHttpSession();
+            if (!sessionUser.isGuest())
+                session.setAttribute(SecurityManager.USER_ID_KEY, sessionUser.getUserId());
 
-            JSONObject login = json(postForm(new ActionURL(LoginApiAction.class, ContainerManager.getRoot()), session, Map.of("email", _user.getEmail(), "password", WEAK_PASSWORD)));
+            JSONObject login = json(postForm(new ActionURL(LoginApiAction.class, ContainerManager.getRoot()), sessionUser, session, Map.of("email", _user.getEmail(), "password", WEAK_PASSWORD)));
             assertFalse(login.toString(), login.getBoolean("success"));
             assertEquals(login.toString(), PageFlowUtil.urlProvider(LoginUrls.class).getChangePasswordURL(ContainerManager.getRoot(), null).getURIString(), login.getString(ActionURL.Param.returnUrl.name()));
-            assertEquals(new PrimaryAuthenticationResult(AuthenticationStatus.Complexity).getStatusErrorMessage(DisplayLocation.WebUI), login.getString("message"));
+            String expectedMessage = sessionUser.isGuest() || sessionUser.equals(_user) ? new PrimaryAuthenticationResult(AuthenticationStatus.Complexity).getStatusErrorMessage(DisplayLocation.WebUI) : null;
+            assertEquals(expectedMessage, login.optString("message", null));
             return session;
         }
 

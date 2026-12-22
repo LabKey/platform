@@ -272,7 +272,13 @@ public abstract class AbstractContainerScopingTest extends Assert
     /** Like {@link #postForm(ActionURL, User, Map)}, but as guest in {@code session}, for login flows that span requests */
     protected MockHttpServletResponse postForm(ActionURL url, MockHttpSession session, Map<String, String> parameters) throws Exception
     {
-        MockHttpServletRequest request = (MockHttpServletRequest)ViewServlet.mockRequest("POST", url, User.guest, FORM_HEADERS, PageFlowUtil.toQueryString(parameters.entrySet()));
+        return postForm(url, User.guest, session, parameters);
+    }
+
+    /** Like {@link #postForm(ActionURL, User, Map)}, but in {@code session}, for login flows that span requests */
+    protected MockHttpServletResponse postForm(ActionURL url, User user, MockHttpSession session, Map<String, String> parameters) throws Exception
+    {
+        MockHttpServletRequest request = (MockHttpServletRequest)ViewServlet.mockRequest("POST", url, user, FORM_HEADERS, PageFlowUtil.toQueryString(parameters.entrySet()));
         request.setSession(session);
         return ViewServlet.mockDispatch(request, null);
     }

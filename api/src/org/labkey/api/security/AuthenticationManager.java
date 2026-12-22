@@ -1753,6 +1753,11 @@ public class AuthenticationManager
             return null;
         }
 
+        // A signed-in user's own password change must not be applied to another account whose login was started in this session
+        User sessionUser = SecurityManager.getSessionUser(session);
+        if (null != sessionUser && sessionUser.getUserId() != pending.user().getUserId())
+            return null;
+
         return pending;
     }
 
