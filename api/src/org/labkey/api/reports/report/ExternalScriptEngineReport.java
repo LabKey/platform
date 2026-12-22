@@ -27,6 +27,7 @@ import org.labkey.api.query.QueryService.NamedParameterNotProvided;
 import org.labkey.api.query.QueryView;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.reports.ExternalScriptEngine;
+import org.labkey.api.reports.RemoteWorkingDirScriptEngine;
 import org.labkey.api.reports.Report;
 import org.labkey.api.reports.report.r.ParamReplacement;
 import org.labkey.api.reports.report.r.ParamReplacementSvc;
@@ -374,6 +375,8 @@ public class ExternalScriptEngineReport extends ScriptEngineReport implements At
 
             Map<String, String> paramMap = new HashMap<>();
             DataTransformService.get().addStandardParameters(null, context.getContainer(), null, session.getApiKey(), paramMap);
+            if (engine instanceof RemoteWorkingDirScriptEngine)
+                paramMap.put(DataTransformService.BASE_SERVER_URL_REPLACEMENT, RemoteWorkingDirScriptEngine.serverUrlForRunner(paramMap.get(DataTransformService.BASE_SERVER_URL_REPLACEMENT)));
             bindings.put(ExternalScriptEngine.PARAM_REPLACEMENT_MAP, paramMap);
 
             if (engine instanceof RserveScriptEngine)

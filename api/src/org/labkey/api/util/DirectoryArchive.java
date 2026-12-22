@@ -1,6 +1,17 @@
 /*
- * Copyright (c) 2026 LabKey Corporation. All rights reserved. No portion of this work may be reproduced
- * in any form or by any electronic or mechanical means without written permission from LabKey Corporation.
+ * Copyright (c) 2018-2026 LabKey Corporation
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 package org.labkey.api.util;
 
@@ -9,8 +20,13 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.io.IOUtils;
 import org.jetbrains.annotations.Nullable;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileFilter;
 import java.io.FileInputStream;
@@ -18,6 +34,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +56,8 @@ public class DirectoryArchive
         {
             // Long working-directory paths are routine, and the default format silently truncates past 100 chars.
             tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
+            // The default mode throws for files of 8 GB and up.
+            tar.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX);
             addDirectory(tar, directory, filter, "");
             tar.finish();
         }
@@ -74,6 +93,8 @@ public class DirectoryArchive
                 continue;
 
             TarArchiveEntry entry = new TarArchiveEntry(child, entryName);
+            // The File constructor records the server account's ids, which mean nothing to the runner.
+            entry.setIds(0, 0);
             tar.putArchiveEntry(entry);
             try (InputStream in = new FileInputStream(child))
             {
@@ -167,274 +188,190 @@ public class DirectoryArchive
         return written;
     }
 
-    public static class TestCase extends org.junit.Assert
+    public static class TestCase extends Assert
     {
-        @org.junit.Test
-        public void roundTripPreservesContentAndBinary() throws IOException
+        private File _src;
+        private File _dest;
+        private File _tar;
+
+        @Before
+        public void setUp() throws IOException
         {
-            File src = FileUtil.createTempDirectory("arch-src").toFile();
-            File dest = FileUtil.createTempDirectory("arch-dest").toFile();
-            try
-            {
-                Files.writeString(new File(src, "script.R").toPath(), "cat(\"hi\")");
-                File nested = new File(src, "sub");
-                FileUtil.mkdirs(nested);
-                byte[] binary = new byte[]{0, 1, 2, (byte) 0xFF, 0x7F};
-                Files.write(new File(nested, "plot.png").toPath(), binary);
-
-                File tar = File.createTempFile("arch", ".tar");
-                create(src, null, tar);
-                try (InputStream in = new FileInputStream(tar))
-                {
-                    extract(in, dest);
-                }
-
-                assertEquals("cat(\"hi\")", Files.readString(new File(dest, "script.R").toPath()));
-                assertArrayEquals(binary, Files.readAllBytes(new File(dest, "sub/plot.png").toPath()));
-            }
-            finally
-            {
-                FileUtil.deleteDir(src);
-                FileUtil.deleteDir(dest);
-            }
+            _src = FileUtil.createTempDirectoryFileLike("arch-src").toNioPathForWrite().toFile();
+            _dest = FileUtil.createTempDirectoryFileLike("arch-dest").toNioPathForWrite().toFile();
+            _tar = FileUtil.createTempFile("arch", ".tar");
         }
 
-        @org.junit.Test
+        @After
+        public void tearDown() throws IOException
+        {
+            FileUtil.deleteDir(_src);
+            FileUtil.deleteDir(_dest);
+            Files.deleteIfExists(_tar.toPath());
+        }
+
+        @Test
+        public void roundTripPreservesContentAndBinary() throws IOException
+        {
+            writeSource("script.R", "cat(\"hi\")");
+            File nested = FileUtil.appendName(_src, "sub");
+            FileUtil.mkdirs(nested);
+            byte[] binary = new byte[]{0, 1, 2, (byte) 0xFF, 0x7F};
+            Files.write(FileUtil.appendName(nested, "plot.png").toPath(), binary);
+
+            create(_src, null, _tar);
+            extractTar();
+
+            assertEquals("cat(\"hi\")", readExtracted("script.R"));
+            assertArrayEquals(binary, Files.readAllBytes(FileUtil.appendName(FileUtil.appendName(_dest, "sub"), "plot.png").toPath()));
+        }
+
+        @Test
         public void filterExcludesUnwantedFiles() throws IOException
         {
-            File src = FileUtil.createTempDirectory("arch-filter").toFile();
-            File dest = FileUtil.createTempDirectory("arch-filter-out").toFile();
-            try
-            {
-                Files.writeString(new File(src, "keep.R").toPath(), "keep");
-                Files.writeString(new File(src, "drop.tmp").toPath(), "drop");
+            writeSource("keep.R", "keep");
+            writeSource("drop.tmp", "drop");
 
-                File tar = File.createTempFile("arch", ".tar");
-                create(src, f -> f.getName().endsWith(".R"), tar);
-                try (InputStream in = new FileInputStream(tar))
-                {
-                    extract(in, dest);
-                }
+            create(_src, f -> f.getName().endsWith(".R"), _tar);
+            extractTar();
 
-                assertTrue(new File(dest, "keep.R").exists());
-                assertFalse(new File(dest, "drop.tmp").exists());
-            }
-            finally
+            assertTrue(FileUtil.appendName(_dest, "keep.R").exists());
+            assertFalse(FileUtil.appendName(_dest, "drop.tmp").exists());
+        }
+
+        /** Ids above 2097151, routine for directory-mapped and OpenShift accounts, don't fit the tar header. */
+        @Test
+        public void omitsServerAccountIds() throws IOException
+        {
+            writeSource("script.R", "content");
+            create(_src, null, _tar);
+
+            try (TarArchiveInputStream in = new TarArchiveInputStream(new FileInputStream(_tar)))
             {
-                FileUtil.deleteDir(src);
-                FileUtil.deleteDir(dest);
+                TarArchiveEntry entry = in.getNextEntry();
+                assertEquals(0, entry.getLongUserId());
+                assertEquals(0, entry.getLongGroupId());
             }
         }
 
         /** The runner returns a flat tar. Skipping those entries loses every result without reporting anything. */
-        @org.junit.Test
+        @Test
         public void extractsFlatEntriesFromAForeignTar() throws IOException
         {
-            File dest = FileUtil.createTempDirectory("arch-flat").toFile();
-            File tar = File.createTempFile("flat", ".tar");
-            try
-            {
-                writeSingleEntryTar(tar, "script.r.Rout", "console output");
-
-                try (InputStream in = new FileInputStream(tar))
-                {
-                    extract(in, dest);
-                }
-
-                assertEquals("console output", Files.readString(new File(dest, "script.r.Rout").toPath()));
-            }
-            finally
-            {
-                FileUtil.deleteDir(dest);
-            }
+            writeTar(new TarArchiveEntry("script.r.Rout"), "console output");
+            extractTar();
+            assertEquals("console output", readExtracted("script.r.Rout"));
         }
 
         /** An absolute entry would otherwise escape the destination entirely. */
-        @org.junit.Test
+        @Test
         public void rejectsAbsoluteEntry() throws IOException
         {
-            File dest = FileUtil.createTempDirectory("arch-absolute").toFile();
-            File tar = File.createTempFile("absolute", ".tar");
-            try
-            {
-                writeSingleEntryTar(tar, "/etc/passwd", "pwned");
-
-                try (InputStream in = new FileInputStream(tar))
-                {
-                    extract(in, dest);
-                    fail("Expected absolute entry to be rejected");
-                }
-                catch (IOException expected)
-                {
-                    assertTrue(expected.getMessage().contains("outside the destination"));
-                }
-            }
-            finally
-            {
-                FileUtil.deleteDir(dest);
-            }
-        }
-
-        private static void writeSingleEntryTar(File tar, String entryName, String content) throws IOException
-        {
-            try (OutputStream fos = new FileOutputStream(tar);
-                 TarArchiveOutputStream out = new TarArchiveOutputStream(fos))
-            {
-                out.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
-                // preserveAbsolutePath, or the constructor strips the leading slash and the absolute case cannot be
-                // written at all. Python's tarfile preserves it, so the runner can produce one.
-                TarArchiveEntry entry = new TarArchiveEntry(entryName, true);
-                byte[] payload = content.getBytes();
-                entry.setSize(payload.length);
-                out.putArchiveEntry(entry);
-                out.write(payload);
-                out.closeArchiveEntry();
-                out.finish();
-            }
+            // preserveAbsolutePath, or the constructor strips the leading slash and the absolute case cannot be
+            // written at all. Python's tarfile preserves it, so the runner can produce one.
+            assertRejected(new TarArchiveEntry("/etc/passwd", true), "pwned", "outside the destination");
         }
 
         /** The result tar comes back from a container that ran customer script code. */
-        @org.junit.Test
+        @Test
         public void rejectsPathTraversal() throws IOException
         {
-            File dest = FileUtil.createTempDirectory("arch-traversal").toFile();
-            File tar = File.createTempFile("evil", ".tar");
-            try
-            {
-                try (OutputStream fos = new FileOutputStream(tar);
-                     TarArchiveOutputStream out = new TarArchiveOutputStream(fos))
-                {
-                    TarArchiveEntry entry = new TarArchiveEntry("work/../../escaped.txt");
-                    byte[] payload = "pwned".getBytes();
-                    entry.setSize(payload.length);
-                    out.putArchiveEntry(entry);
-                    out.write(payload);
-                    out.closeArchiveEntry();
-                    out.finish();
-                }
-
-                try (InputStream in = new FileInputStream(tar))
-                {
-                    extract(in, dest);
-                    fail("Expected traversal entry to be rejected");
-                }
-                catch (IOException expected)
-                {
-                    assertTrue(expected.getMessage().contains("outside the destination"));
-                }
-            }
-            finally
-            {
-                FileUtil.deleteDir(dest);
-            }
+            assertRejected(new TarArchiveEntry("work/../../escaped.txt"), "pwned", "outside the destination");
         }
 
         /** A link entry would let a later entry write through it to anywhere the appserver can reach. */
-        @org.junit.Test
+        @Test
         public void rejectsLinkEntry() throws IOException
         {
-            File dest = FileUtil.createTempDirectory("arch-link").toFile();
-            File tar = File.createTempFile("link", ".tar");
-            try
-            {
-                try (OutputStream fos = new FileOutputStream(tar);
-                     TarArchiveOutputStream out = new TarArchiveOutputStream(fos))
-                {
-                    TarArchiveEntry entry = new TarArchiveEntry("escape", TarArchiveEntry.LF_SYMLINK);
-                    entry.setLinkName("/etc");
-                    out.putArchiveEntry(entry);
-                    out.closeArchiveEntry();
-                    out.finish();
-                }
-
-                try (InputStream in = new FileInputStream(tar))
-                {
-                    extract(in, dest);
-                    fail("Expected a symlink entry to be rejected");
-                }
-                catch (IOException expected)
-                {
-                    assertTrue(expected.getMessage().contains("link entry"));
-                }
-            }
-            finally
-            {
-                FileUtil.deleteDir(dest);
-            }
+            TarArchiveEntry entry = new TarArchiveEntry("escape", TarArchiveEntry.LF_SYMLINK);
+            entry.setLinkName("/etc");
+            assertRejected(entry, "", "link entry");
         }
 
         /**
          * The script author decides how much the run writes, so an unbounded extract lets one report fill the disk
          * and take down every application on the host.
          */
-        @org.junit.Test
-        public void rejectsContentOverTheByteCap() throws IOException
+        @Test
+        public void rejectsContentOverTheByteCap()
         {
             // MAX_EXTRACTED_BYTES is read into a static at class load, so the budget is exercised directly rather
             // than by building a gigabyte of tar.
-            try (InputStream in = new java.io.ByteArrayInputStream("x".repeat(4096).getBytes());
-                 OutputStream sink = OutputStream.nullOutputStream())
-            {
-                copyBounded(in, sink, 100);
-                fail("Expected the byte cap to be enforced");
-            }
-            catch (IOException expected)
-            {
-                assertTrue(expected.getMessage().contains("Refusing to extract more than"));
-            }
+            InputStream in = new ByteArrayInputStream("x".repeat(4096).getBytes(StandardCharsets.UTF_8));
+            IOException e = assertThrows(IOException.class, () -> copyBounded(in, OutputStream.nullOutputStream(), 100));
+            assertTrue(e.getMessage().contains("Refusing to extract more than"));
         }
 
         /**
          * File.isDirectory() follows a link, so without the guard the cyclic link below recurses until the stack or
          * the disk gives out. A link to a file still round-trips as that file's content.
          */
-        @org.junit.Test
+        @Test
         public void doesNotFollowSymlinksOutOfTheTree() throws IOException
         {
-            File src = FileUtil.createTempDirectory("arch-symlink-src").toFile();
-            File dest = FileUtil.createTempDirectory("arch-symlink-dest").toFile();
-            File tar = File.createTempFile("symlink", ".tar");
             try
             {
-                Files.writeString(new File(src, "real.txt").toPath(), "content");
-                Files.createSymbolicLink(new File(src, "link.txt").toPath(), new File(src, "real.txt").toPath());
-                Files.createSymbolicLink(new File(src, "loop").toPath(), src.toPath());
-                Files.createSymbolicLink(new File(src, "broken").toPath(), new File(src, "gone").toPath());
+                writeSource("real.txt", "content");
+                Files.createSymbolicLink(FileUtil.appendName(_src, "link.txt").toPath(), FileUtil.appendName(_src, "real.txt").toPath());
+                Files.createSymbolicLink(FileUtil.appendName(_src, "loop").toPath(), _src.toPath());
+                Files.createSymbolicLink(FileUtil.appendName(_src, "broken").toPath(), FileUtil.appendName(_src, "gone").toPath());
 
-                create(src, null, tar);
+                create(_src, null, _tar);
+                extractTar();
 
-                try (InputStream in = new FileInputStream(tar))
-                {
-                    extract(in, dest);
-                }
-
-                assertEquals("content", Files.readString(new File(dest, "real.txt").toPath()));
-                assertEquals("a link to a file should arrive as that file's content",
-                        "content", Files.readString(new File(dest, "link.txt").toPath()));
-                assertFalse("a link to a directory must not be followed", new File(dest, "loop").exists());
-                assertFalse("a broken link must not fail the archive", new File(dest, "broken").exists());
+                assertEquals("content", readExtracted("real.txt"));
+                assertEquals("a link to a file should arrive as that file's content", "content", readExtracted("link.txt"));
+                assertFalse("a link to a directory must not be followed", FileUtil.appendName(_dest, "loop").exists());
+                assertFalse("a broken link must not fail the archive", FileUtil.appendName(_dest, "broken").exists());
             }
             catch (UnsupportedOperationException | FileSystemException e)
             {
                 // Creating symlinks needs a privilege this filesystem does not grant; nothing to assert.
             }
-            finally
+        }
+
+        @Test
+        public void copiesUpToTheBudget() throws IOException
+        {
+            byte[] payload = "hello".getBytes(StandardCharsets.UTF_8);
+            assertEquals(payload.length, copyBounded(new ByteArrayInputStream(payload), OutputStream.nullOutputStream(), payload.length));
+        }
+
+        private void writeSource(String name, String content) throws IOException
+        {
+            Files.writeString(FileUtil.appendName(_src, name).toPath(), content);
+        }
+
+        private String readExtracted(String name) throws IOException
+        {
+            return Files.readString(FileUtil.appendName(_dest, name).toPath());
+        }
+
+        private void extractTar() throws IOException
+        {
+            try (InputStream in = new FileInputStream(_tar))
             {
-                FileUtil.deleteDir(src);
-                FileUtil.deleteDir(dest);
-                tar.delete();
+                extract(in, _dest);
             }
         }
 
-        @org.junit.Test
-        public void copiesUpToTheBudget() throws IOException
+        private void writeTar(TarArchiveEntry entry, String content) throws IOException
         {
-            byte[] payload = "hello".getBytes();
-            try (InputStream in = new java.io.ByteArrayInputStream(payload);
-                 OutputStream sink = OutputStream.nullOutputStream())
+            try (TarArchiveOutputStream out = new TarArchiveOutputStream(new FileOutputStream(_tar)))
             {
-                assertEquals(payload.length, copyBounded(in, sink, payload.length));
+                byte[] payload = content.getBytes(StandardCharsets.UTF_8);
+                entry.setSize(payload.length);
+                out.putArchiveEntry(entry);
+                out.write(payload);
+                out.closeArchiveEntry();
             }
+        }
+
+        private void assertRejected(TarArchiveEntry entry, String content, String message) throws IOException
+        {
+            writeTar(entry, content);
+            IOException e = assertThrows(IOException.class, this::extractTar);
+            assertTrue(e.getMessage(), e.getMessage().contains(message));
         }
     }
 }
