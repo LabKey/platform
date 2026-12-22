@@ -683,7 +683,7 @@ public class Query
     // is handled as well.
     static private final ThreadLocal<AtomicInteger> resolveDepth = ThreadLocal.withInitial(() -> new AtomicInteger(0));
 
-    public static final int MAX_TABLES_IN_QUERY = 200;
+    public static final int MAX_TABLES_IN_QUERY = 300;
     static final int MAX_RESOLVE_DEPTH = 40;
 
     private static final String TOO_MANY_TABLES = "Too many tables used in this query. The limit is " + MAX_TABLES_IN_QUERY + ", including the tables used by nested queries.";
