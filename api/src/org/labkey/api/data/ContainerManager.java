@@ -163,6 +163,7 @@ public class ContainerManager
 
     public static final String HOME_PROJECT_PATH = "/home";
     public static final String DEFAULT_SUPPORT_PROJECT_PATH = HOME_PROJECT_PATH + "/support";
+    public static final String PERMALINK_ROWID_PREFIX = "__r";
 
     private static final Cache<Path, Container> CACHE_PATH = CacheManager.getCache(Path.class, Constants.getMaxContainers(), CacheManager.DAY, "Containers by Path");
     private static final Cache<GUID, Container> CACHE_ENTITY_ID = CacheManager.getCache(GUID.class, Constants.getMaxContainers(), CacheManager.DAY, "Containers by EntityId");
@@ -2631,6 +2632,44 @@ public class ContainerManager
         return Collections.unmodifiableList(new SqlSelector(CORE.getSchema(),
                 SQLFragment.unsafe("SELECT Path FROM ").append(CORE.getTableInfoContainerAliases()).unsafeAppend(" WHERE ContainerRowId = ? ORDER BY Path",
                         c.getRowId())).getArrayList(String.class));
+    }
+
+    /** Resolves a URL's container segment: a folder path, a permalink, or a folder alias, in that order */
+    public static @Nullable Container resolveContainer(@NotNull Path path)
+    {
+        Container c = getForPath(path);
+        if (null == c)
+            c = getForPermalink(path);
+        if (null == c)
+            c = resolveContainerPathAlias(path);
+        return c;
+    }
+
+    /** Resolves a single-segment permalink: an entityId or "__r" followed by a rowId */
+    public static @Nullable Container getForPermalink(@NotNull Path path)
+    {
+        if (path.size() != 1)
+            return null;
+
+        String name = path.getName();
+        Container c = getForId(name);
+        if (null == c && name.startsWith(PERMALINK_ROWID_PREFIX))
+        {
+            try
+            {
+                c = getForRowId(Integer.parseInt(name.substring(PERMALINK_ROWID_PREFIX.length())));
+            }
+            catch (NumberFormatException e)
+            {
+                // Not a permalink
+            }
+        }
+        return c;
+    }
+
+    public static @Nullable Container resolveContainerPathAlias(@NotNull Path path)
+    {
+        return resolveContainerPathAlias(path.toString("/", ""));
     }
 
     @Nullable
