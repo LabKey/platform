@@ -83,6 +83,8 @@ import org.labkey.api.query.column.BuiltInColumnTypes;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserManager;
 import org.labkey.api.security.UserPrincipal;
+import org.labkey.api.security.permissions.AdminPermission;
+import org.labkey.api.security.permissions.DeletePermission;
 import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
@@ -95,6 +97,7 @@ import org.labkey.api.util.StringExpressionFactory;
 import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.Tuple3;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.writer.HtmlWriter;
 import org.labkey.issue.IssuesController;
 import org.labkey.issue.model.IssueListDef;
@@ -447,6 +450,9 @@ public class IssuesTable extends FilteredTable<IssuesQuerySchema> implements Upd
     {
         if (getUpdateService() != null)
         {
+            // GH Issue 2029: DeletePermission only gates truncate, which IssueManager.truncateIssueList limits to folder admins
+            if (perm == DeletePermission.class)
+                return _userSchema.getContainer().hasPermission(user, AdminPermission.class);
             return isAllowedPermission(perm) && _userSchema.getContainer().hasPermission(user, perm);
         }
         return false;
@@ -546,6 +552,12 @@ public class IssuesTable extends FilteredTable<IssuesQuerySchema> implements Upd
         protected int truncateRows(User user, Container container)
         {
             return IssueManager.truncateIssueList(_issueDef, container, user);
+        }
+
+        @Override
+        public List<Map<String, Object>> deleteRows(User user, Container container, List<Map<String, Object>> keys, @Nullable Map<Enum, Object> configParameters, @Nullable Map<String, Object> extraScriptContext)
+        {
+            throw new UnauthorizedException("Deleting issues is not supported.");
         }
 
         @Override
