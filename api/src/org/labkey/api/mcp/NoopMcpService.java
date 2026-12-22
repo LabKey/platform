@@ -144,6 +144,11 @@ class NoopMcpService implements McpService
     }
 
     @Override
+    public void deleteUnusedVectorStores()
+    {
+    }
+
+    @Override
     public void registerPromptResource(String contextKey, String resource)
     {
 

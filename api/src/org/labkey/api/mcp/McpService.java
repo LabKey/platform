@@ -359,6 +359,9 @@ public interface McpService extends ToolCallbackProvider, AIFeaturesStatus
     /** Drop and recreate the vector store table. Use when the embedding model has changed and dimensions no longer match. */
     void resetVectorStore();
 
+    /** Delete the tables left behind by other embedding models. Does nothing unless the current vector store is populated. */
+    void deleteUnusedVectorStores();
+
     void registerPromptResource(String contextKey, String resource);
 
     boolean hasPromptResource(String contextKey);
