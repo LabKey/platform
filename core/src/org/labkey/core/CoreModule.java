@@ -567,7 +567,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             false, false, FeatureType.Deprecated));
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(DavController.FEATURE_FLAG_DISABLE_FILE_SANDBOX,
             "Serve files without a sandbox",
-            "Omits the 'Content-Security-Policy: sandbox' header from files served from @files, @pipeline, and other WebDAV folders. Scripts in uploaded files can then run as the user who opens them, unless the site's Content Security Policy blocks them.",
+            "Omits the 'Content-Security-Policy: sandbox' header from files opened through '_webdav' URLs. Files opened through '/files/' URLs, such as links in search results, are still sandboxed. Scripts in files opened through '_webdav' can then run as the user who opens them, unless the site's Content Security Policy blocks them.",
             false, false, FeatureType.Deprecated));
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(SecurityManager.FEATURE_FLAG_ALLOW_APIKEY_PARAMETER,
             FEATURE_FLAG_ALLOW_APIKEY_PARAMETER_DESCRIPTION,
