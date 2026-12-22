@@ -512,8 +512,13 @@ public class DavController extends SpringActionController
                     {
                         try
                         {
+                            // The file's sandbox would block the error page's scripts. A 416 is sent before any file headers and needs its Content-Range.
+                            if (!isCommitted() && status != WebdavStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE)
+                            {
+                                ResponseHelper.resetContent(getResponse());
+                                setCharacterEncoding("UTF-8"); // cleared by the reset
+                            }
                             ExceptionUtil.renderErrorView(getViewContext(), new PageConfig(getRequest()), ErrorRenderer.ErrorType.notFound, status.code, message, null, false, false );
-                            return WebdavStatus.fromCode(status.code);
                         }
                         catch (Exception e)
                         {
@@ -4957,14 +4962,12 @@ public class DavController extends SpringActionController
 
         // Find content type
         String contentType = resource.getContentType();
+        if (contentType != null)
+            getResponse().setContentType(contentType);
 
+        // Must precede checkIfHeaders(): browsers may replace a cached file's CSP with the one on a 304
         if (!isStatic)
-        {
-            // Must precede checkIfHeaders(): browsers may replace a cached file's CSP with the one on a 304
-            if (contentType != null)
-                getResponse().setContentType(contentType);
             ResponseHelper.setFileSecurityHeaders(getResponse(), !OptionalFeatureService.get().isFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX));
-        }
 
         // Check if the conditions specified in the optional If headers are satisfied.
         if (!ResponseHelper.checkIfHeaders(getRequest(), getResponse(), eTag, modified))
@@ -4996,12 +4999,6 @@ public class DavController extends SpringActionController
 
         if (fullContent)
         {
-            // Set the appropriate output headers
-            if (contentType != null)
-            {
-                getResponse().setContentType(contentType);
-            }
-
             WebdavResource gz = null;
 
             // if static content look for gzip version
@@ -5106,9 +5103,6 @@ public class DavController extends SpringActionController
                 getResponse().addContentRange(range);
                 long length = range.end - range.start + 1;
                 getResponse().setContentLength(length);
-
-                if (contentType != null)
-                    getResponse().setContentType(contentType);
 
                 // UNDONE: allow resource subclass to handle ranges.  See org.jclouds.blobstore.options.GetOptions
                 if (content)
@@ -6896,6 +6890,16 @@ public class DavController extends SpringActionController
             }
 
             assertSandboxed("listing", HttpServletResponse.SC_OK, false, doRequest("GET", _folder, filesPath(_folder), getAdmin(), Map.of()));
+
+            Path page = filesPath(_folder).append("page.html");
+            MockHttpServletResponse stale = doRequest("GET", _folder, page, getAdmin(), Map.of("If-Match", "stale", "Accept", "text/html"));
+            assertSandboxed("Error page", HttpServletResponse.SC_PRECONDITION_FAILED, false, stale);
+            assertNull("Error page must not have the file's ETag", stale.getHeader("ETag"));
+            assertEquals("UTF-8", stale.getCharacterEncoding());
+
+            MockHttpServletResponse badRange = doRequest("GET", _folder, page, getAdmin(), Map.of("Range", "bytes=100-200", "Accept", "text/html"));
+            assertSandboxed("Bad range", HttpServletResponse.SC_REQUESTED_RANGE_NOT_SATISFIABLE, false, badRange);
+            assertEquals("bytes */6", badRange.getHeader("Content-Range"));
         }
 
         @Test

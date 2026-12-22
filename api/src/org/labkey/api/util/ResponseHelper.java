@@ -237,8 +237,8 @@ public class ResponseHelper
         response.setHeader("Content-Disposition", type.toHeaderValue(filename));
     }
 
-    // Without allow-scripts nothing runs; allow-same-origin keeps the session cookie on relative resources
-    public static final String FILE_SANDBOX_POLICY = "sandbox allow-same-origin";
+    // Without allow-scripts nothing runs; allow-same-origin keeps the session cookie on relative resources; allow-downloads lets links to other files download
+    public static final String FILE_SANDBOX_POLICY = "sandbox allow-same-origin allow-downloads";
 
     /**
      * GH Issue 1972: keep script in a user-supplied file (SVG, HTML, XML) from running in this origin when the browser
