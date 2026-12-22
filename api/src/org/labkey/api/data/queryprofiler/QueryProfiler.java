@@ -47,7 +47,6 @@ import org.labkey.api.util.HashHelpers;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.LinkBuilder;
 import org.labkey.api.util.LogPrintWriter;
-import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.ShutdownListener;
 import org.labkey.api.util.TagRecordingSpan;
 import org.labkey.api.util.logging.LogHelper;
@@ -186,7 +185,7 @@ public class QueryProfiler
             @Override
             String getFormattedPrimaryStatistic(QueryTracker qt)
             {
-                return PageFlowUtil.filter(DateUtil.formatDateTime(ContainerManager.getRoot(), new Date(getPrimaryStatisticValue(qt))));
+                return DateUtil.formatDateTime(ContainerManager.getRoot(), new Date(getPrimaryStatisticValue(qt)));
             }
         }));
 
@@ -321,14 +320,14 @@ public class QueryProfiler
     private class ReportView extends HttpView<Object>
     {
         private final String _statName;
-        private final String _buttonHTML;
+        private final HtmlString _buttons;
         private final ActionURLFactory _captionURLFactory;
         private final ActionURLFactory _stackTraceURLFactory;
 
-        private ReportView(String statName, String buttonHTML, ActionURLFactory captionURLFactory, ActionURLFactory stackTraceURLFactory)
+        private ReportView(String statName, HtmlString buttons, ActionURLFactory captionURLFactory, ActionURLFactory stackTraceURLFactory)
         {
             _statName = statName;
-            _buttonHTML = buttonHTML;
+            _buttons = buttons;
             _captionURLFactory = captionURLFactory;
             _stackTraceURLFactory = stackTraceURLFactory;
         }
@@ -340,80 +339,117 @@ public class QueryProfiler
             {
                 if (set.getCaption().equals(_statName))
                 {
-                    out.println("\n<table>");
-
-                    // Don't update anything while we're rendering the report or vice versa
+                    // Don't update anything while we're rendering the report or vice versa. DOM elements render lazily,
+                    // so they must be written while holding the lock.
                     synchronized (_lock)
                     {
-                        int requests = ViewServlet.getRequestCount() - _requestCountAtLastReset;
-
-                        out.println("  <tr><td colspan=5>" + _buttonHTML + "</td></tr>");
-
-                        out.println("  <tr><td style=\"border-top:1px solid;text-align:center\" colspan=5>Queries Executed Within HTTP Requests</td></tr>");
-                        out.println("  <tr><td>Query Count:</td><td style=\"text-align:right\">" + Formats.commaf0.format(_requestQueryCount) + "</td>");
-                        out.println("<td style=\"width:10px\">&nbsp;</td>");
-                        out.println("<td>Query Time:</td><td style=\"text-align:right\">" + Formats.commaf0.format(_requestQueryTime) + "</td>");
-                        out.println("</tr>\n  <tr>");
-                        out.println("<td>Queries per Request:</td><td style=\"text-align:right\">" + Formats.f1.format((double) _requestQueryCount / requests) + "</td>");
-                        out.println("<td style=\"width:10px\">&nbsp;</td>");
-                        out.println("<td>Query Time per Request:</td><td style=\"text-align:right\">" + Formats.f1.format((double) _requestQueryTime / requests) + "</td>");
-                        out.println("</tr>\n  <tr>");
-                        out.println("<td>" + (_hasBeenReset ? "Request Count Since Last Reset" : "Request Count") + ":</td><td style=\"text-align:right\">" + Formats.commaf0.format(requests) + "</td><td colspan=3></td></tr>");
-                        out.println("  <tr><td style=\"border-top:1px solid\" colspan=5>&nbsp;</td></tr>");
-
-                        out.println("  <tr><td style=\"border-top:1px solid;text-align:center\" colspan=5>Queries Executed Within Background Threads</td></tr>");
-                        out.println("  <tr><td>Query Count:</td><td style=\"text-align:right\">" + Formats.commaf0.format(_backgroundQueryCount) + "</td>");
-                        out.println("<td style=\"width:10px\">&nbsp;</td>");
-                        out.println("<td>Query Time:</td><td style=\"text-align:right\">" + Formats.commaf0.format(_backgroundQueryTime) + "</td>");
-                        out.println("</tr>");
-                        out.println("  <tr><td style=\"border-top:1px solid\" colspan=5>&nbsp;</td></tr>");
-                        out.println("  <tr><td colspan=5>&nbsp;</td></tr>");
-
-                        out.print("  <tr><td>Total Unique Queries");
-
-                        if (_uniqueQueryCountEstimate > QueryTrackerSet.STANDARD_LIMIT)
-                            out.print(" (Estimate)");
-
-                        out.println(":</td><td style=\"text-align:right\">" + Formats.commaf0.format(_uniqueQueryCountEstimate) + "</td>");
-                        out.println("<td style=\"width:10px\">&nbsp;</td>");
-
-                        RuntimeMXBean runtimeBean = ManagementFactory.getRuntimeMXBean();
-                        if (runtimeBean != null)
-                        {
-                            long upTime = runtimeBean.getUptime() - _upTimeAtLastReset;
-                            upTime = upTime - (upTime % 1000);
-                            out.println("<td>" + (_hasBeenReset ? "Elapsed Time Since Last Reset" : "Server Uptime") + ":</td><td style=\"text-align:right\">" + DateUtil.formatDuration(upTime) + "</td>");
-                        }
-                        out.println("</tr>");
-                        out.println("<tr><td>Dropped Due to Throttling:</td><td style=\"text-align:right\">" + Formats.commaf0.format(_droppedQueries) + "</td></tr>");
-                        out.println("</table><br><br>");
-
-                        out.println("<table>");
-                        out.println("  <tr><td>Unique queries with the " + set.getDescription() + " (top " + Formats.commaf0.format(set.size()) + "):</td></tr>");
-                        out.println("</table><br>");
-
-                        out.println("<table class=\"labkey-data-region-legacy labkey-show-borders labkey-data-region-header-lock\">");
-                        QueryTracker.renderRowHeader(out, set, _captionURLFactory);
-
-                        int row = 0;
-
-                        for (QueryTracker tracker : set.descendingSet())
-                            tracker.renderRow(out, (0 == (++row) % 2) ? "labkey-alternate-row" : "labkey-row", _stackTraceURLFactory);
-
-                        out.println("</table>");
+                        DOM.createHtmlFragment(out,
+                            renderSummary(),
+                            DOM.BR(), DOM.BR(),
+                            DOM.TABLE(DOM.TR(DOM.TD("Unique queries with the " + set.getDescription() + " (top " + Formats.commaf0.format(set.size()) + "):"))),
+                            DOM.BR(),
+                            renderGrid(set)
+                        );
                     }
 
                     return;
                 }
             }
 
-            out.println("<font class=\"labkey-error\">Error: Query statistic \"" + PageFlowUtil.filter(_statName) + "\" does not exist</font>");
+            DOM.createHtmlFragment(out, DOM.DIV(DOM.cl("labkey-error"), "Error: Query statistic \"" + _statName + "\" does not exist"));
+        }
+
+        private DOM.Renderable renderSummary()
+        {
+            int requests = ViewServlet.getRequestCount() - _requestCountAtLastReset;
+            RuntimeMXBean runtimeBean = ManagementFactory.getRuntimeMXBean();
+            List<DOM.Renderable> elapsedTime = List.of();
+
+            if (runtimeBean != null)
+            {
+                long upTime = runtimeBean.getUptime() - _upTimeAtLastReset;
+                upTime = upTime - (upTime % 1000);
+                elapsedTime = statistic(_hasBeenReset ? "Elapsed Time Since Last Reset" : "Server Uptime", DateUtil.formatDuration(upTime));
+            }
+
+            return DOM.TABLE(
+                DOM.TR(DOM.TD(DOM.at().colspan(5), _buttons)),
+
+                sectionHeader("Queries Executed Within HTTP Requests"),
+                DOM.TR(
+                    statistic("Query Count", Formats.commaf0.format(_requestQueryCount)),
+                    spacer(),
+                    statistic("Query Time", Formats.commaf0.format(_requestQueryTime))
+                ),
+                DOM.TR(
+                    statistic("Queries per Request", Formats.f1.format((double) _requestQueryCount / requests)),
+                    spacer(),
+                    statistic("Query Time per Request", Formats.f1.format((double) _requestQueryTime / requests))
+                ),
+                DOM.TR(
+                    statistic(_hasBeenReset ? "Request Count Since Last Reset" : "Request Count", Formats.commaf0.format(requests)),
+                    DOM.TD(DOM.at().colspan(3))
+                ),
+                sectionFooter(),
+
+                sectionHeader("Queries Executed Within Background Threads"),
+                DOM.TR(
+                    statistic("Query Count", Formats.commaf0.format(_backgroundQueryCount)),
+                    spacer(),
+                    statistic("Query Time", Formats.commaf0.format(_backgroundQueryTime))
+                ),
+                sectionFooter(),
+                DOM.TR(DOM.TD(DOM.at().colspan(5), HtmlString.NBSP)),
+
+                DOM.TR(
+                    statistic("Total Unique Queries" + (_uniqueQueryCountEstimate > QueryTrackerSet.STANDARD_LIMIT ? " (Estimate)" : ""), Formats.commaf0.format(_uniqueQueryCountEstimate)),
+                    spacer(),
+                    elapsedTime
+                ),
+                DOM.TR(statistic("Dropped Due to Throttling", Formats.commaf0.format(_droppedQueries)))
+            );
+        }
+
+        private DOM.Renderable sectionHeader(String title)
+        {
+            return DOM.TR(DOM.TD(DOM.at(DOM.Attribute.style, "border-top:1px solid;text-align:center").colspan(5), title));
+        }
+
+        private DOM.Renderable sectionFooter()
+        {
+            return DOM.TR(DOM.TD(DOM.at(DOM.Attribute.style, "border-top:1px solid").colspan(5), HtmlString.NBSP));
+        }
+
+        private DOM.Renderable spacer()
+        {
+            return DOM.TD(DOM.at(DOM.Attribute.style, "width:10px"), HtmlString.NBSP);
+        }
+
+        private List<DOM.Renderable> statistic(String label, String value)
+        {
+            return List.of(
+                DOM.TD(label + ":"),
+                DOM.TD(DOM.at(DOM.Attribute.style, "text-align:right"), value)
+            );
+        }
+
+        private DOM.Renderable renderGrid(QueryTrackerSet set)
+        {
+            List<DOM.Renderable> rows = new ArrayList<>();
+
+            for (QueryTracker tracker : set.descendingSet())
+                rows.add(tracker.renderRow(rows.size() % 2 == 0 ? "labkey-row" : "labkey-alternate-row", _stackTraceURLFactory));
+
+            return DOM.TABLE(DOM.cl("labkey-data-region-legacy", "labkey-show-borders", "labkey-data-region-header-lock"),
+                QueryTracker.renderRowHeader(set, _captionURLFactory),
+                rows
+            );
         }
     }
 
-    public HttpView<?> getReportView(String statName, String buttonHTML, ActionURLFactory captionURLFactory, ActionURLFactory stackTraceURLFactory)
+    public HttpView<?> getReportView(String statName, HtmlString buttons, ActionURLFactory captionURLFactory, ActionURLFactory stackTraceURLFactory)
     {
-        return new ReportView(statName, buttonHTML, captionURLFactory, stackTraceURLFactory);
+        return new ReportView(statName, buttons, captionURLFactory, stackTraceURLFactory);
     }
 
     public HttpView<?> getStackTraceView(final String sqlHash, final ActionURLFactory executeFactory)
@@ -777,6 +813,42 @@ public class QueryProfiler
         }
 
         @Test
+        public void testAbbreviateSql()
+        {
+            String atLimit = "x".repeat(QueryTracker.GRID_SQL_LIMIT);
+            assertEquals(atLimit, QueryTracker.abbreviateSql(atLimit, false).toString());
+
+            String start = "a".repeat(QueryTracker.GRID_SQL_EXCERPT_LENGTH);
+            String end = "z".repeat(QueryTracker.GRID_SQL_EXCERPT_LENGTH);
+            String distantBreakStart = "a".repeat(600) + "\n" + "a".repeat(149);
+            String distantBreakEnd = "z".repeat(149) + "\n" + "z".repeat(600);
+            String htmlStart = "<b>" + start.substring(3);
+            String htmlEnd = end.substring(3) + "<b>";
+            String startMarker = "<div class=\"text-muted\"><em>[ ";
+            String endMarker = " ]</em></div>";
+
+            record Case(String sql, boolean truncated, String expected) {}
+
+            for (Case c : List.of(
+                new Case(start + "m".repeat(8_500) + end, false,
+                    start + startMarker + "8,500 of 10,000 characters omitted (85%)" + endMarker + end),
+                // Excerpts shrink to the nearest line break
+                new Case(start.substring(10) + "\n" + "m".repeat(8_500) + "\n" + end.substring(10), false,
+                    start.substring(10) + startMarker + "8,502 of 9,982 characters omitted (85%), about 2 lines" + endMarker + end.substring(10)),
+                // Line breaks too far from the cut are ignored
+                new Case(distantBreakStart + "m".repeat(8_500) + distantBreakEnd, false,
+                    HtmlString.of(distantBreakStart, true) + startMarker + "8,500 of 10,000 characters omitted (85%)" + endMarker + HtmlString.of(distantBreakEnd, true)),
+                new Case(htmlStart + "m".repeat(8_500) + htmlEnd, false,
+                    HtmlString.of(htmlStart) + startMarker + "8,500 of 10,000 characters omitted (85%)" + endMarker + HtmlString.of(htmlEnd)),
+                new Case(start + "m".repeat(8_500) + end, true,
+                    start + startMarker + "8,500 of 10,000 characters omitted (85%)" + endMarker + end +
+                        startMarker + "SQL truncated at 10,000 characters; the end was not kept" + endMarker)))
+            {
+                assertEquals(c.expected(), QueryTracker.abbreviateSql(c.sql(), c.truncated()).toString());
+            }
+        }
+
+        @Test
         public void testHashIgnoresGeneratedNames()
         {
             Map<String, Object> first = new HashMap<>();
@@ -820,6 +892,29 @@ public class QueryProfiler
             assertEquals(header.size(), row.size());
             assertEquals(HASH, row.get(header.indexOf("Hash")));
             assertEquals(sql, row.get(header.indexOf("SQL")));
+        }
+
+        private static List<String> getCells(DOM.Renderable row)
+        {
+            return Arrays.stream(DOM.createHtml(row).toString().split("<td")).skip(1).toList();
+        }
+
+        @Test
+        public void testGridColumns()
+        {
+            String sql = "SELECT '<script>'";
+            ActionURLFactory factory = name -> new ActionURL("test", "link", ContainerManager.getRoot()).addParameter("name", name);
+            List<String> header = getCells(QueryTracker.renderRowHeader(null, factory));
+            List<String> row = getCells(createTracker(sql).renderRow("labkey-row", factory));
+
+            assertEquals(header.size(), row.size());
+            // The last two columns
+            assertTrue(header.get(header.size() - 2).contains(">Hash<"));
+            assertTrue(header.getLast().contains(">SQL<"));
+
+            String hashCell = row.get(row.size() - 2);
+            assertTrue(hashCell, hashCell.contains("name=" + HASH + "\">" + HASH + "</a>"));
+            assertTrue(row.getLast(), row.getLast().contains(">" + HtmlString.of(sql) + "<"));
         }
     }
 
