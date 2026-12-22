@@ -240,9 +240,9 @@ public class User extends UserPrincipal implements Serializable, Cloneable, JSON
         _groups = null;
     }
 
-    public boolean isFirstLogin()
+    public boolean hasLoggedIn()
     {
-        return (null == getLastLogin());
+        return null != getLastLogin();
     }
 
     public String getEmail()
