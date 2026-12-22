@@ -26,6 +26,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
 import java.util.zip.GZIPInputStream;
@@ -140,7 +141,7 @@ public class Compress
     /** Compress a byte array using the DEFLATE algorithm (see above). */
     public static byte[] deflate(byte[] bytes)
     {
-        byte[] buffer = new byte[bytes.length];
+        byte[] buffer = new byte[Math.max(bytes.length, 16)]; // An empty buffer would never finish
         Deflater deflater = new Deflater(Deflater.BEST_COMPRESSION);
 
         try (ByteArrayOutputStream bos = new ByteArrayOutputStream(bytes.length))
@@ -180,6 +181,11 @@ public class Compress
             while (!decompressor.finished())
             {
                 int count = decompressor.inflate(buffer);
+
+                // Without this check, incomplete data would loop forever
+                if (0 == count && !decompressor.finished())
+                    throw new DataFormatException("Compressed data is incomplete");
+
                 bos.write(buffer, 0, count);
             }
 
@@ -347,6 +353,24 @@ public class Compress
             test(stringWithLongSequences, 0.0357, 0.0227, 0.0173, 0.0108);
             test(dnaSequence, 0.129, 0.118, 0.159, 0.122);
             test(specialCharacters, 0.825, 0.675, 1.1, -1);   // -1 indicates that AsciiRle compress should throw because of the special characters
+        }
+
+        @Test(timeout = 10_000)
+        public void testDeflateEmptyString() throws DataFormatException
+        {
+            assertEquals("", inflate(deflate("")));
+        }
+
+        @Test(timeout = 10_000)
+        public void testInflateIncompleteData()
+        {
+            byte[] deflated = deflate("this is a test");
+
+            for (int length = 0; length < deflated.length; length++)
+            {
+                byte[] incomplete = Arrays.copyOf(deflated, length);
+                assertThrows("Length " + length, DataFormatException.class, () -> inflate(incomplete));
+            }
         }
 
         private void test(String s, double gzipRatio, double deflateRatio, double rleSimpleRatio, double rleAsciiRatio) throws DataFormatException
