@@ -115,7 +115,7 @@ public class DbLoginAuthenticationProvider implements LoginFormAuthenticationPro
         // Check for API key first
         if (API_KEY.equals(id))
         {
-            ApiKeyAuthentication auth = ApiKeyManager.get().lookUpApiKey(password);
+            ApiKeyAuthentication auth = ApiKeyManager.get().lookUpApiKeyIncludingExpired(password);
 
             if (auth != null && auth.isExpired())
             {

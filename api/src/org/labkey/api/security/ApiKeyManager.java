@@ -16,6 +16,7 @@
 package org.labkey.api.security;
 
 import jakarta.servlet.http.HttpSession;
+import jakarta.servlet.http.HttpSessionEvent;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.time.DateUtils;
 import org.apache.logging.log4j.Logger;
@@ -64,16 +65,18 @@ import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.UnauthorizedException;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpSession;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -187,45 +190,49 @@ public class ApiKeyManager
     // Delete all API keys that match the filter and clear all active sessions that were established using them
     public void deleteKeys(Filter filter)
     {
+        Set<Integer> deleted = new HashSet<>();
+
         try (Transaction t = CoreSchema.getInstance().getScope().beginTransaction(TRANSACTION_KIND))
         {
-            new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), filter, null)
-                .forEach(ApiKeyAuthentication.class, auth -> {
-                    Table.delete(CoreSchema.getInstance().getTableAPIKeys(), auth.rowId());
-                    invalidateSessions(auth.getUser(), auth.rowId());
+            new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), Collections.singleton("RowId"), filter, null)
+                .forEach(Integer.class, rowId -> {
+                    Table.delete(CoreSchema.getInstance().getTableAPIKeys(), rowId);
+                    deleted.add(rowId);
                 });
             t.commit();
         }
+
+        // Matched by key, not owner: a key's user is null when its restriction role no longer exists
+        if (!deleted.isEmpty())
+            UserManager.handleAllSessions(sessionInvalidator(deleted));
     }
 
     // Expired keys stay listed for EXPIRED_KEY_RETENTION_DAYS so their owners can see what expired, but their sessions end at the first run after expiry
     private void purgeExpiredKeys()
     {
         Date now = new Date();
-        // Two days, not one, so a skipped nightly run doesn't leave sessions alive until purge
-        SimpleFilter recentlyExpired = new SimpleFilter(FieldKey.fromParts("Expiration"), now, CompareType.LTE);
-        recentlyExpired.addCondition(FieldKey.fromParts("Expiration"), DateUtils.addDays(now, -2), CompareType.GT);
-        new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), recentlyExpired, null)
-            .forEach(ApiKeyAuthentication.class, auth -> invalidateSessions(auth.getUser(), auth.rowId()));
+        Set<Integer> expired = new HashSet<>();
+        new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), Collections.singleton("RowId"),
+            new SimpleFilter(FieldKey.fromParts("Expiration"), now, CompareType.LTE), null).forEach(Integer.class, expired::add);
+        if (!expired.isEmpty())
+            UserManager.handleAllSessions(sessionInvalidator(expired));
         Date cutoff = DateUtils.addDays(now, -EXPIRED_KEY_RETENTION_DAYS);
         deleteKeys(new SimpleFilter(FieldKey.fromParts("Expiration"), cutoff, CompareType.LTE));
     }
 
-    // Clear all active sessions that were established using an API key
-    private void invalidateSessions(User user, int rowId)
+    // Invalidates each session established using one of the given API keys
+    private static SessionHandler sessionInvalidator(Set<Integer> rowIds)
     {
-        UserManager.handleSessionsForUser(user, new SessionHandler()
+        return new SessionHandler()
         {
             @Override
             public boolean handleSession(HttpSession session)
             {
-                LOG.debug("Checking if session {} used API key {}", session.getId(), rowId);
-                Map<String, Object> map = AuthenticationManager.getAuthenticationProperties(session);
-                Integer apiKeyRowId = asInteger(map.get(API_KEY_ROW_ID));
+                Integer apiKeyRowId = asInteger(AuthenticationManager.getAuthenticationProperties(session).get(API_KEY_ROW_ID));
 
-                if (Objects.equals(rowId, apiKeyRowId))
+                if (null != apiKeyRowId && rowIds.contains(apiKeyRowId))
                 {
-                    LOG.debug("Attempting to invalidate session {} which used API key {}", session.getId(), rowId);
+                    LOG.debug("Attempting to invalidate session {} which used API key {}", session.getId(), apiKeyRowId);
                     session.invalidate();
                     return true;
                 }
@@ -236,9 +243,9 @@ public class ApiKeyManager
             @Override
             public void complete(int count)
             {
-                LOG.debug("Invalidated {} for {}.", StringUtilsLabKey.pluralize(count, "API key session"), user.getEmail());
+                LOG.debug("Invalidated {} for API keys {}.", StringUtilsLabKey.pluralize(count, "API key session"), rowIds);
             }
-        });
+        };
     }
 
     public void updateLastUsed(int rowId)
@@ -292,15 +299,15 @@ public class ApiKeyManager
      */
     public @Nullable ApiKeyAuthentication authenticateFromApiKey(@NotNull String apiKey)
     {
-        ApiKeyAuthentication ret = lookUpApiKey(apiKey);
+        ApiKeyAuthentication ret = lookUpApiKeyIncludingExpired(apiKey);
         return null == ret || ret.isExpired() ? null : ret;
     }
 
     /**
-     * Looks up a key whether or not it has expired. Callers must check {@link ApiKeyAuthentication#isExpired()}; checking
-     * it here, after the lookup, keeps expired and unknown keys equally slow to reject.
+     * Callers must check {@link ApiKeyAuthentication#isExpired()}; checking it here, after the lookup, keeps expired and
+     * unknown keys equally slow to reject.
      */
-    public @Nullable ApiKeyAuthentication lookUpApiKey(@NotNull String apiKey)
+    public @Nullable ApiKeyAuthentication lookUpApiKeyIncludingExpired(@NotNull String apiKey)
     {
         SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("Crypt"), crypt(apiKey));
 
@@ -402,7 +409,7 @@ public class ApiKeyManager
             assertNotNull("Another user's key must not be deleted", ApiKeyManager.get().authenticateFromApiKey(created.apiKey()));
 
             ApiKeyManager.get().deleteKey(user, created.rowId());
-            assertNull(ApiKeyManager.get().lookUpApiKey(created.apiKey()));
+            assertNull(ApiKeyManager.get().lookUpApiKeyIncludingExpired(created.apiKey()));
         }
 
         @Test
@@ -424,6 +431,48 @@ public class ApiKeyManager
             {
                 ApiKeyManager.get().deleteKeys(new SimpleFilter(FieldKey.fromParts("RowId"), List.of(expired, longExpired), CompareType.IN));
             }
+        }
+
+        @Test
+        public void testPurgeEndsSessionsOfEveryExpiredKey()
+        {
+            User user = TestContext.get().getUser();
+            int expired = ApiKeyManager.get().createKeyWithRowId(user, 10, "Created by ApiKeyManager.TestCase", null).rowId();
+            int active = ApiKeyManager.get().createKeyWithRowId(user, 10, "Created by ApiKeyManager.TestCase", null).rowId();
+            // Expired well before the nightly run, as when earlier runs were skipped
+            Table.update(user, CoreSchema.getInstance().getTableAPIKeys(), Map.of("Expiration", DateUtils.addDays(new Date(), -3)), expired);
+            MockHttpSession expiredSession = trackApiKeySession(user, expired);
+            MockHttpSession activeSession = trackApiKeySession(user, active);
+
+            try
+            {
+                ApiKeyManager.get().purgeExpiredKeys();
+                assertTrue(expiredSession.isInvalid());
+                assertFalse(activeSession.isInvalid());
+            }
+            finally
+            {
+                if (!activeSession.isInvalid())
+                    activeSession.invalidate();
+                ApiKeyManager.get().deleteKeys(new SimpleFilter(FieldKey.fromParts("RowId"), List.of(expired, active), CompareType.IN));
+            }
+        }
+
+        private static MockHttpSession trackApiKeySession(User user, int rowId)
+        {
+            MockHttpSession session = new MockHttpSession()
+            {
+                // As in Tomcat, listeners hear of the invalidation, so the session stops being tracked
+                @Override
+                public void invalidate()
+                {
+                    new UserManager.SessionListener().sessionDestroyed(new HttpSessionEvent(this));
+                    super.invalidate();
+                }
+            };
+            session.setAttribute(SecurityManager.AUTHENTICATION_PROPERTIES, Map.of(API_KEY_ROW_ID, rowId));
+            UserManager.ensureSessionTracked(user, session);
+            return session;
         }
 
         @Test
@@ -461,7 +510,7 @@ public class ApiKeyManager
 
             try
             {
-                ApiKeyAuthentication auth = ApiKeyManager.get().lookUpApiKey(apiKey);
+                ApiKeyAuthentication auth = ApiKeyManager.get().lookUpApiKeyIncludingExpired(apiKey);
                 assertNotNull(auth);
                 assertTrue(auth.isExpired());
                 assertNull(ApiKeyManager.get().authenticateFromApiKey(apiKey));
