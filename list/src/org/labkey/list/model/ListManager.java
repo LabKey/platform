@@ -885,7 +885,8 @@ public class ListManager implements SearchService.DocumentProvider
                     String title = titleTemplate.eval(map);
 
                     documentNames.forEach(documentName -> {
-                        ActionURL downloadUrl = ListController.getDownloadURL(list, rowEntityId, documentName);
+                        // GH Issue 1972: search hits ignore the field's "Download" format; indexing an action that looks up the current format and redirects would match the grid without reindexing
+                        ActionURL downloadUrl = ListController.getDownloadURL(list, rowEntityId, documentName).addParameter("inline", true);
 
                         //Generate searchable resource
                         String displayTitle = title + " attachment file \"" + documentName + "\"";

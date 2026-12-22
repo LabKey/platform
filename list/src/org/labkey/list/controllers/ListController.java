@@ -19,9 +19,11 @@ package org.labkey.list.controllers;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONObject;
+import org.junit.Test;
 import org.labkey.api.action.ApiResponse;
 import org.labkey.api.action.ApiSimpleResponse;
 import org.labkey.api.action.ConfirmAction;
@@ -39,12 +41,15 @@ import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.FolderArchiveDataTypes;
 import org.labkey.api.admin.FolderExportContext;
 import org.labkey.api.admin.StaticLoggerGetter;
+import org.labkey.api.attachments.AttachmentDownloadTestUtil.InlineParam;
+import org.labkey.api.attachments.AttachmentDownloadTestUtil.UploadedFile;
 import org.labkey.api.attachments.AttachmentForm;
 import org.labkey.api.attachments.AttachmentParent;
 import org.labkey.api.attachments.BaseDownloadAction;
 import org.labkey.api.audit.AuditLogService;
 import org.labkey.api.audit.TransactionAuditProvider;
 import org.labkey.api.audit.view.AuditChangesView;
+import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.data.ActionButton;
 import org.labkey.api.data.ButtonBar;
 import org.labkey.api.data.Container;
@@ -55,15 +60,19 @@ import org.labkey.api.data.DbScope;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.data.TableSelector;
 import org.labkey.api.defaults.ClearDefaultValuesAction;
 import org.labkey.api.defaults.DomainIdForm;
 import org.labkey.api.defaults.SetDefaultValuesAction;
+import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.list.ListDefinition;
 import org.labkey.api.exp.list.ListItem;
 import org.labkey.api.exp.list.ListService;
 import org.labkey.api.exp.list.ListUrls;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainAuditProvider;
+import org.labkey.api.exp.property.DomainProperty;
+import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.gwt.client.AuditBehaviorType;
 import org.labkey.api.lists.permissions.DesignListPermission;
 import org.labkey.api.lists.permissions.ManagePicklistsPermission;
@@ -84,11 +93,13 @@ import org.labkey.api.reader.DataLoader;
 import org.labkey.api.security.RequiresAnyOf;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.User;
+import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.PlatformDeveloperPermission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.permissions.UpdatePermission;
+import org.labkey.api.study.assay.FileLinkDisplayColumn;
 import org.labkey.api.util.FileStream;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
@@ -113,6 +124,7 @@ import org.labkey.api.writer.ZipFile;
 import org.labkey.list.model.ListAuditProvider;
 import org.labkey.list.model.ListDef;
 import org.labkey.list.model.ListDefinitionImpl;
+import org.labkey.list.model.ListDomainKind;
 import org.labkey.list.model.ListDomainKindProperties;
 import org.labkey.list.model.ListManager;
 import org.labkey.list.model.ListManagerSchema;
@@ -141,6 +153,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
+
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.FILES;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.assertDownload;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.expectInline;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.isInlineType;
 
 public class ListController extends SpringActionController
 {
@@ -1076,6 +1095,12 @@ public class ListController extends SpringActionController
 
             return new Pair<>(parent, form.getName());
         }
+
+        @Override
+        protected boolean allowInline()
+        {
+            return true;
+        }
     }
 
 
@@ -1271,5 +1296,93 @@ public class ListController extends SpringActionController
         }
 
         return pairs;
+    }
+
+    // GH Issue 1972: "Show Attachment in Browser" links ask for inline=true and target a new tab only for files that open inline
+    public static class AttachmentDownloadTestCase extends AbstractContainerScopingTest
+    {
+        private static final Pattern DOWNLOAD_LINK = Pattern.compile("<a\\s[^>]*href=\"[^\"]*list-download[^>]*>");
+
+        /** A null format is what the designer saves until a user picks an option */
+        private record Field(String name, @Nullable String format)
+        {
+            boolean showInBrowser()
+            {
+                return !FileLinkDisplayColumn.AS_ATTACHMENT_FORMAT.equals(format);
+            }
+        }
+
+        private static final List<Field> FIELDS = List.of(new Field("shown", null), new Field("inlined", FileLinkDisplayColumn.AS_INLINE_FORMAT),
+                new Field("downloaded", FileLinkDisplayColumn.AS_ATTACHMENT_FORMAT));
+
+        @Test
+        public void testAttachmentLinksAndDownloads() throws Exception
+        {
+            Container c = createContainer("A");
+            ListDefinition list = createList(c);
+            Map<String, String> entityIds = insertRows(c, list);
+
+            String html = get(new ActionURL(GridAction.class, c).addParameter("listId", list.getListId()), getAdmin()).getContentAsString();
+            List<String> links = DOWNLOAD_LINK.matcher(html).results().map(MatchResult::group).toList();
+            for (UploadedFile file : FILES)
+            {
+                for (Field field : FIELDS)
+                {
+                    String name = field.name() + "-" + file.name();
+                    List<String> matches = links.stream().filter(a -> Pattern.compile("name=" + Pattern.quote(name) + "[&\"]").matcher(a).find()).toList();
+                    assertEquals(name + " " + links, 1, matches.size());
+                    String link = matches.getFirst();
+                    assertEquals(link, field.showInBrowser(), link.contains("inline=true"));
+                    assertEquals(link, field.showInBrowser() && isInlineType(name), link.contains("target=\"_blank\""));
+                }
+
+                String name = FIELDS.getFirst().name() + "-" + file.name();
+                for (InlineParam param : InlineParam.values())
+                {
+                    ActionURL url = param.apply(getDownloadURL(list, entityIds.get(file.name()), name));
+                    assertDownload(url.getLocalURIString(), get(url, getAdmin()), name, expectInline(name, param, true));
+                }
+            }
+        }
+
+        private ListDefinition createList(Container c) throws Exception
+        {
+            ListDefinition list = ListService.get().createList(c, "attachments-" + GUID.makeGUID(), ListDefinition.KeyType.AutoIncrementInteger);
+            list.setKeyName("Key");
+            for (Field field : FIELDS)
+            {
+                DomainProperty dp = Objects.requireNonNull(list.getDomain()).addProperty();
+                dp.setName(field.name());
+                dp.setType(PropertyService.get().getType(c, PropertyType.ATTACHMENT.getXmlName()));
+                dp.setPropertyURI(ListDomainKind.createPropertyURI(list.getName(), field.name(), c, list.getKeyType()).toString());
+                dp.setFormat(field.format());
+            }
+            list.save(getAdmin());
+            return list;
+        }
+
+        /** One row per file, holding it in every field; returns each file's row entityId */
+        private Map<String, String> insertRows(Container c, ListDefinition list) throws Exception
+        {
+            TableInfo table = Objects.requireNonNull(list.getTable(getAdmin(), c));
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (UploadedFile file : FILES)
+            {
+                Map<String, Object> row = new CaseInsensitiveHashMap<>();
+                for (Field field : FIELDS)
+                    row.put(field.name(), file.toAttachmentFile(field.name() + "-"));
+                rows.add(row);
+            }
+            BatchValidationException errors = new BatchValidationException();
+            Objects.requireNonNull(table.getUpdateService()).insertRows(getAdmin(), c, rows, errors, null, null);
+            if (errors.hasErrors())
+                throw errors;
+
+            String field = FIELDS.getFirst().name();
+            Map<String, String> entityIds = new HashMap<>();
+            new TableSelector(table, PageFlowUtil.set("EntityId", field)).forEachMap(m ->
+                    entityIds.put(Strings.CS.removeStart((String) m.get(field), field + "-"), (String) m.get("EntityId")));
+            return entityIds;
+        }
     }
 }
