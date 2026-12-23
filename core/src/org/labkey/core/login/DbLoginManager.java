@@ -15,6 +15,7 @@
  */
 package org.labkey.core.login;
 
+import jakarta.mail.Message;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import org.apache.commons.lang3.StringUtils;
@@ -45,7 +46,10 @@ import org.labkey.api.settings.LookAndFeelProperties;
 import org.labkey.api.settings.StartupProperty;
 import org.labkey.api.usageMetrics.UsageMetricsProvider;
 import org.labkey.api.util.StringUtilsLabKey;
+import org.labkey.api.util.MailHelper;
 import org.labkey.api.util.URLHelper;
+import org.labkey.api.util.emailTemplate.EmailTemplateService;
+import org.labkey.api.util.emailTemplate.UserOriginatedEmailTemplate;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.core.login.LoginController.SaveDbLoginPropertiesForm;
 import org.labkey.core.security.PasswordExpiration;
@@ -172,6 +176,10 @@ public class DbLoginManager implements DbLoginService
             return null;
         }
 
+        // New accounts get a placeholder password, so "never signed in" is what marks first-time setup
+        if (affectedUser.hasLoggedIn())
+            sendPasswordChangedEmail(c, affectedUser);
+
         // The affected user's sessions were all terminated above. If the request's session doesn't exist or is a guest
         // session then log the user in using the just-entered credentials. An admin resetting a password or changing a
         // password while impersonating won't be affected.
@@ -188,6 +196,39 @@ public class DbLoginManager implements DbLoginService
         }
 
         return new AuthenticationResult(returnUrlHelper);
+    }
+
+    private static void sendPasswordChangedEmail(Container c, User user)
+    {
+        try
+        {
+            PasswordChangedEmailTemplate et = EmailTemplateService.get().getEmailTemplate(PasswordChangedEmailTemplate.class);
+            et.setOriginatingUser(user);
+            MailHelper.MultipartMessage m = MailHelper.createMultipartMessage();
+            et.renderAllToMessage(m, c);
+            m.addRecipients(Message.RecipientType.TO, MailHelper.createAddressArray(user.getEmail()));
+            MailHelper.send(m, user, c);
+        }
+        catch (Exception e)
+        {
+            // The password is already changed, so a mail failure must not fail the request
+            LOG.error("Failed to send password changed notification to {}", user.getEmail(), e);
+        }
+    }
+
+    public static class PasswordChangedEmailTemplate extends UserOriginatedEmailTemplate
+    {
+        private static final String DEFAULT_SUBJECT = "Your ^organizationName^ ^siteShortName^ password was changed";
+        private static final String DEFAULT_BODY = """
+            The password for your account on the ^organizationName^ ^siteShortName^ Web Site (^homePageURL^) was changed on ^currentDateTime^.
+
+            If you did not make this change, contact the server administrator immediately. Otherwise, no further action is required.""";
+
+        @SuppressWarnings("unused") // Constructor called via reflection
+        public PasswordChangedEmailTemplate()
+        {
+            super("Password changed", "Sent to a user when their database password changes.", DEFAULT_SUBJECT, DEFAULT_BODY, ContentType.Plain, Scope.Site);
+        }
     }
 
     public enum Key implements StartupProperty

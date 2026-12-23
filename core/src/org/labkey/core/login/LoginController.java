@@ -16,17 +16,21 @@
 
 package org.labkey.core.login;
 
+import jakarta.mail.Address;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
+import jakarta.mail.internet.InternetAddress;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.Logger;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.action.ApiResponse;
@@ -43,6 +47,8 @@ import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.collections.NamedObjectList;
 import org.labkey.api.audit.AuditLogService;
+import org.labkey.api.cache.Cache;
+import org.labkey.api.cache.CacheManager;
 import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
@@ -50,6 +56,7 @@ import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.Project;
 import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.TableSelector;
 import org.labkey.api.module.AllowedBeforeInitialUserIsSet;
 import org.labkey.api.module.AllowedDuringUpgrade;
 import org.labkey.api.module.IgnoresForbiddenProjectCheck;
@@ -69,6 +76,7 @@ import org.labkey.api.security.AuthenticationManager.AuthenticationResult;
 import org.labkey.api.security.AuthenticationManager.AuthenticationStatus;
 import org.labkey.api.security.AuthenticationManager.DisplayLocation;
 import org.labkey.api.security.AuthenticationManager.LoginReturnProperties;
+import org.labkey.api.security.AuthenticationManager.PendingPasswordChange;
 import org.labkey.api.security.AuthenticationManager.PrimaryAuthenticationResult;
 import org.labkey.api.security.AuthenticationProvider;
 import org.labkey.api.security.AuthenticationProvider.SSOAuthenticationProvider;
@@ -106,6 +114,7 @@ import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
+import org.labkey.api.util.EmailTransportProvider;
 import org.labkey.api.util.MailHelper;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
@@ -123,6 +132,7 @@ import org.labkey.api.view.LabKeyKaptchaServlet;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.RedirectException;
+import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.UnsafeExternalRedirectException;
 import org.labkey.api.view.VBox;
 import org.labkey.api.view.ViewContext;
@@ -133,7 +143,9 @@ import org.labkey.api.wiki.WikiRenderingService;
 import org.labkey.core.admin.AdminController;
 import org.labkey.core.query.UserAuditProvider;
 import org.labkey.core.security.PasswordExpiration;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 import org.springframework.web.servlet.ModelAndView;
@@ -147,6 +159,10 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
@@ -207,15 +223,12 @@ public class LoginController extends SpringActionController
         }
 
         @Override
-        public ActionURL getChangePasswordURL(Container c, User user, URLHelper returnUrl, @Nullable String message)
+        public ActionURL getChangePasswordURL(Container c, @Nullable URLHelper returnUrl)
         {
             ActionURL url = new ActionURL(ChangePasswordAction.class, LookAndFeelProperties.getSettingsContainer(c));
-            url.addParameter("userId", user.getUserId());
 
-            if (null != message)
-                url.addParameter("message", message);
-
-            url.addReturnUrl(returnUrl);
+            if (null != returnUrl)
+                url.addReturnUrl(returnUrl);
 
             return url;
         }
@@ -382,9 +395,10 @@ public class LoginController extends SpringActionController
                     // Explicit test for valid email
                     ValidEmail email = SecurityManager.API_KEY.equals(formEmail) ? null : new ValidEmail(formEmail);
 
-                    if (status.handleRedirect())
+                    if (status.isPasswordChangeRequired())
                     {
-                        AuthenticationManager.setLoginReturnProperties(request, new LoginReturnProperties(result.getRedirectURL(), form.getUrlhash(), form.getSkipProfile()));
+                        // handleAuthentication() runs secondary authentication, then sends the user to change the password
+                        AuthenticationManager.setPrimaryAuthenticationResult(request, result);
                     }
                     else
                     {
@@ -652,7 +666,10 @@ public class LoginController extends SpringActionController
             // Clear authentication state. If, for example, user hits back button in the midst of two-factor auth workflow
             // then start all over with the authentication process. Preserve other session attributes (e.g., login return
             // properties, terms of use acceptance, etc.)
-            AuthenticationManager.clearAuthenticationProcessAttributes(request);
+            // GH Issue 1829: an image or fetch redirected here (e.g., a page's unreadable images) isn't the user starting over
+            String fetchMode = request.getHeader("Sec-Fetch-Mode");
+            if (null == fetchMode || "navigate".equals(fetchMode))
+                AuthenticationManager.clearAuthenticationProcessAttributes(request);
 
             return showLogin(form, errors, request, getPageConfig());
         }
@@ -765,7 +782,7 @@ public class LoginController extends SpringActionController
             }
             else if (!errors.hasErrors())
             {
-                // If no errors and failure includes a redirect URL then send it to the client -- for example, password is expired or fails complexity test
+                // No errors means the password is correct but expired or too weak: send the client to secondary authentication or the change password page
                 AuthenticationResult authResult = AuthenticationManager.handleAuthentication(getViewContext().getRequest(), getContainer());
                 if (null != authResult.getRedirectURL() && !authResult.getRedirectURL().getPath().isEmpty())
                 {
@@ -777,7 +794,9 @@ public class LoginController extends SpringActionController
                     response = new ApiSimpleResponse();
                     response.put("success", false);
                     response.put(ActionURL.Param.returnUrl.name(), redirectString);
-                    AuthenticationManager.setLoginReturnProperties(getViewContext().getRequestOrThrow(), null);
+                    PendingPasswordChange pending = AuthenticationManager.getPendingPasswordChange(request);
+                    if (null != pending)
+                        response.put("message", pending.message());
                 }
             }
 
@@ -816,11 +835,13 @@ public class LoginController extends SpringActionController
     public class ChangePasswordApiAction extends MutatingApiAction<SetPasswordForm>
     {
         protected User _user = null;
+        private PendingPasswordChange _pending = null;
 
         @Override
         public void validateForm(SetPasswordForm form, Errors errors)
         {
-            User user = form.getUser();
+            _pending = AuthenticationManager.getPendingPasswordChange(getViewContext().getRequestOrThrow());
+            User user = getChangePasswordUser(_pending);
             if (!validateChangePassword(user, errors))
                 _user = user;
         }
@@ -832,7 +853,7 @@ public class LoginController extends SpringActionController
             HttpServletRequest request = getViewContext().getRequest();
             String oldPassword = request.getParameter("oldPassword");
 
-            if (isOldPasswordMatch(_user, oldPassword, errors))
+            if (null != _pending || isOldPasswordMatch(_user, oldPassword, errors))
             {
                 AuthenticationResult result = attemptSetPassword(_user, form.getReturnUrlHelper(), "Changed password.", false, errors);
                 if (result != null)
@@ -917,12 +938,26 @@ public class LoginController extends SpringActionController
 
         // Every case below this point should result in the same, generic message being displayed to the user to avoid revealing any details about accounts, #33907
 
+        String address = String.valueOf(getViewContext().getRequestOrThrow().getRemoteAddr());
+        if (isOverResetLimit(RESET_REQUESTS_BY_ADDRESS, address, MAX_RESET_REQUESTS_PER_ADDRESS))
+        {
+            _log.warn("Password reset for {} from {} not sent: too many reset requests from the address", email, address);
+            return resetPasswordResponse(null, null, null);
+        }
+
         final User user = UserManager.getUser(email);
 
         if (null == user)
         {
             _log.warn("Password reset attempted for an email that doesn't match an existing account: {}", email);
             return resetPasswordResponse(user, null, null);
+        }
+
+        // Counted only for requests that email the account; each new link replaces the last, so the holder's newest email still works
+        if (isOverResetLimit(RESET_REQUESTS_BY_ACCOUNT, email.getEmailAddress(), MAX_RESET_REQUESTS_PER_ACCOUNT))
+        {
+            _log.warn("Password reset for {} from {} not sent: too many reset requests for the account", email, address);
+            return resetPasswordResponse(null, null, null);
         }
 
         if (!LoginManager.loginExists(user))
@@ -972,6 +1007,18 @@ public class LoginController extends SpringActionController
         }
 
         return resetPasswordResponse(user, null, null);
+    }
+
+    // A counter expires a full window after its first request, so each key gets at most the max per window
+    private static final long RESET_REQUEST_WINDOW = TimeUnit.HOURS.toMillis(1);
+    private static final int MAX_RESET_REQUESTS_PER_ACCOUNT = 3;
+    private static final int MAX_RESET_REQUESTS_PER_ADDRESS = 20;
+    private static final Cache<String, AtomicInteger> RESET_REQUESTS_BY_ACCOUNT = CacheManager.getCache(String.class, 10_000, RESET_REQUEST_WINDOW, "Password reset requests by account");
+    private static final Cache<String, AtomicInteger> RESET_REQUESTS_BY_ADDRESS = CacheManager.getCache(String.class, 10_000, RESET_REQUEST_WINDOW, "Password reset requests by address");
+
+    private static boolean isOverResetLimit(Cache<String, AtomicInteger> requests, String key, int max)
+    {
+        return requests.get(key, null, (_, _) -> new AtomicInteger()).incrementAndGet() > max;
     }
 
     // Generic message that we display to users for most success and failure situations, to avoid revealing whether an account exists or not, #33907
@@ -1708,8 +1755,13 @@ public class LoginController extends SpringActionController
         @Override
         public void validateCommand(SetPasswordForm form, Errors errors)
         {
-            _user = form.getUser();
+            _user = getTargetUser(form);
             verify(form, errors);
+        }
+
+        protected @Nullable User getTargetUser(SetPasswordForm form)
+        {
+            return form.getUser();
         }
 
         protected void verifyBeforeView(SetPasswordForm form, boolean reshow, BindException errors) throws RedirectException
@@ -2095,6 +2147,15 @@ public class LoginController extends SpringActionController
     // @CSRF don't need CSRF for actions that require a password
     public class ChangePasswordAction extends AbstractSetPasswordAction
     {
+        private PendingPasswordChange _pending = null;
+
+        @Override
+        protected @Nullable User getTargetUser(SetPasswordForm form)
+        {
+            _pending = AuthenticationManager.getPendingPasswordChange(getViewContext().getRequestOrThrow());
+            return getChangePasswordUser(_pending);
+        }
+
         @Override
         protected void verify(SetPasswordForm form, Errors errors)
         {
@@ -2110,21 +2171,23 @@ public class LoginController extends SpringActionController
         @Override
         protected Supplier<String> getSuccessMessageSupplier(SetPasswordForm form)
         {
-            return form::getMessage;
+            return () -> null != _pending ? _pending.message() : null;
         }
 
         @Override
         protected boolean isCancellable(SetPasswordForm form)
         {
-            // No message => user clicked "change password" button -- allow cancel in this case
-            return null == form.getMessage();
+            // A forced change must complete before login does
+            return null == _pending;
         }
 
         @Override
         protected NamedObjectList getPasswordInputs(SetPasswordForm form)
         {
             NamedObjectList list = new NamedObjectList();
-            list.put(new SimpleNamedObject("Old Password", "oldPassword"));
+            // A forced change already verified the password and any MFA during this login
+            if (null == _pending)
+                list.put(new SimpleNamedObject("Old Password", "oldPassword"));
             list.put(new SimpleNamedObject("New Password", PASSWORD1_TEXT_FIELD_NAME));
             list.put(new SimpleNamedObject("Confirm New Password", PASSWORD2_TEXT_FIELD_NAME));
 
@@ -2143,7 +2206,7 @@ public class LoginController extends SpringActionController
             // Verify the old password on post
             HttpServletRequest request = getViewContext().getRequest();
             String oldPassword = request.getParameter("oldPassword");
-            if (isOldPasswordMatch(form.getUser(), oldPassword, errors))
+            if (null != _pending || isOldPasswordMatch(_user, oldPassword, errors))
                 return super.handlePost(form, errors);
             else
                 return false;
@@ -2180,6 +2243,18 @@ public class LoginController extends SpringActionController
                 yield false;
             }
         };
+    }
+
+    // GH Issue 1829: the request never names the account, so a signed-out caller can't read or change another user's
+    private @NotNull User getChangePasswordUser(@Nullable PendingPasswordChange pending)
+    {
+        if (null != pending)
+            return pending.user();
+
+        if (getUser().isGuest())
+            throw new UnauthorizedException();
+
+        return getUser();
     }
 
     private boolean validateChangePassword(User user, Errors errors)
@@ -2234,21 +2309,8 @@ public class LoginController extends SpringActionController
 
     public static class SetPasswordForm extends AbstractLoginForm
     {
-        private Integer _userId;
         private String _email;
         private String _verification;
-        private String _message;
-
-        public Integer getUserId()
-        {
-            return _userId;
-        }
-
-        @SuppressWarnings({"UnusedDeclaration"})
-        public void setUserId(Integer userId)
-        {
-            _userId = userId;
-        }
 
         public String getEmail()
         {
@@ -2272,21 +2334,9 @@ public class LoginController extends SpringActionController
             _verification = verification;
         }
 
-        public String getMessage()
-        {
-            return _message;
-        }
-
-        @SuppressWarnings({"UnusedDeclaration"})
-        public void setMessage(String message)
-        {
-            _message = message;
-        }
-
         @Nullable User getUser()
         {
-            // If no userId is specified, look up user from verification parameter
-            return null == _userId ? LoginManager.verify(_verification) : UserManager.getUser(_userId);
+            return LoginManager.verify(_verification);
         }
     }
 
@@ -2903,12 +2953,81 @@ public class LoginController extends SpringActionController
         }
     }
 
+    public static class ResetPasswordTestCase extends AbstractContainerScopingTest
+    {
+        private static final String MOCK_REMOTE_ADDRESS = new MockHttpServletRequest().getRemoteAddr();
+
+        private User _user;
+
+        @Before
+        public void setUp() throws Exception
+        {
+            _user = createUser();
+            LoginManager.setPassword(_user, "Lk-" + GUID.makeGUID());
+            clearCounters();
+        }
+
+        @After
+        public void clearCounters()
+        {
+            if (null != _user)
+                RESET_REQUESTS_BY_ACCOUNT.remove(_user.getEmail());
+            RESET_REQUESTS_BY_ADDRESS.remove(MOCK_REMOTE_ADDRESS);
+        }
+
+        @Test
+        public void testAccountLimit() throws Exception
+        {
+            for (int i = 1; i <= MAX_RESET_REQUESTS_PER_ACCOUNT; i++)
+                assertTrue("Request " + i + " should issue a new reset link", issuesNewLink(_user));
+
+            assertFalse("Request past the account limit should not issue a reset link", issuesNewLink(_user));
+        }
+
+        @Test
+        public void testAddressLimit() throws Exception
+        {
+            for (int i = 0; i < MAX_RESET_REQUESTS_PER_ADDRESS; i++)
+                reset(_user.getEmail() + ".missing-" + i);
+
+            for (int i = 0; i < MAX_RESET_REQUESTS_PER_ACCOUNT; i++)
+                assertFalse("Request past the address limit should not issue a reset link", issuesNewLink(_user));
+
+            RESET_REQUESTS_BY_ADDRESS.remove(MOCK_REMOTE_ADDRESS);
+            assertTrue("Requests the address limit refused shouldn't use up the account's allowance", issuesNewLink(_user));
+        }
+
+        // Every response is the generic one, so the stored verification token is the only sign a link went out
+        private boolean issuesNewLink(User user) throws Exception
+        {
+            String before = getVerification(user);
+            JSONObject response = reset(user.getEmail());
+            assertEquals(response.toString(), GENERIC_RESET_PASSWORD_MESSAGE, response.getString("message"));
+            String after = getVerification(user);
+            return null != after && !after.equals(before);
+        }
+
+        private JSONObject reset(String email) throws Exception
+        {
+            ActionURL url = new ActionURL(ResetPasswordApiAction.class, ContainerManager.getRoot());
+            return new JSONObject(postForm(url, User.guest, Map.of("email", email)).getContentAsString());
+        }
+
+        private static @Nullable String getVerification(User user)
+        {
+            return new TableSelector(CoreSchema.getInstance().getTableInfoLogins(), PageFlowUtil.set("PasswordVerification"),
+                new SimpleFilter(FieldKey.fromParts("UserId"), user.getUserId()), null).getObject(String.class);
+        }
+    }
+
     // GH Issue 1821: an anonymous change-password request must not confirm a guessed old password, and wrong guesses
     // go through login's limiters and audit
     public static class ChangePasswordTestCase extends AbstractContainerScopingTest
     {
         private static final String WEAK_PASSWORD = "abc";
 
+        private final List<Message> _sentMail = new CopyOnWriteArrayList<>();
+        private EmailTransportProvider _previousMailProvider;
         private User _user;
         private String _password;
 
@@ -2916,9 +3035,59 @@ public class LoginController extends SpringActionController
         public void setUp() throws Exception
         {
             allowGuestAccess();
+            _previousMailProvider = MailHelper.getActiveProvider();
+            MailHelper.setActiveProvider(new CapturingMailProvider(_sentMail));
             _user = createUser();
             _password = newStrongPassword();
             LoginManager.setPassword(_user, _password);
+        }
+
+        @After
+        public void restoreMailProvider()
+        {
+            MailHelper.setActiveProvider(_previousMailProvider);
+        }
+
+        @Test
+        public void testChangeNotifiesUser() throws Exception
+        {
+            UserManager.updateLogin(_user);
+            UserManager.clearUserList();
+            _user = UserManager.getUser(_user.getUserId());
+
+            JSONObject response = changePassword(_password, newStrongPassword());
+            assertTrue(response.toString(), response.getBoolean("success"));
+            assertEquals(List.of(_user.getEmail()), getRecipients());
+        }
+
+        @Test
+        public void testFirstPasswordSendsNoNotification() throws Exception
+        {
+            User newUser = createUser();
+            String verification = LoginManager.createVerification(newUser, LoginManager.RESET_LINK_TIMEOUT);
+            String password = newStrongPassword();
+            JSONObject json = json(postForm(new ActionURL(SetPasswordApiAction.class, ContainerManager.getRoot()), User.guest, newPasswordForm(password, Map.of("verification", verification))));
+            assertTrue(json.toString(), json.getBoolean("success"));
+            assertEquals(List.of(), getRecipients());
+        }
+
+        private List<String> getRecipients() throws Exception
+        {
+            List<String> recipients = new ArrayList<>();
+            for (Message m : _sentMail)
+                for (Address a : m.getRecipients(Message.RecipientType.TO))
+                    recipients.add(((InternetAddress)a).getAddress());
+            return recipients;
+        }
+
+        private record CapturingMailProvider(List<Message> sent) implements EmailTransportProvider
+        {
+            @Override public String getName() { return "Test capture"; }
+            @Override public String getConfigurationHint() { return ""; }
+            @Override public void loadConfiguration() { }
+            @Override public boolean isConfigured() { return true; }
+            @Override public void send(Message message) { sent.add(message); }
+            @Override public Properties getProperties() { return new Properties(); }
         }
 
         @Test
@@ -2960,15 +3129,127 @@ public class LoginController extends SpringActionController
             assertTrue("Password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(_user)));
         }
 
+        @Test
+        public void testSignedOutRequestCannotNameUser() throws Exception
+        {
+            ActionURL page = new ActionURL(ChangePasswordAction.class, ContainerManager.getRoot()).addParameter("userId", _user.getUserId());
+            MockHttpServletResponse response = get(page, User.guest);
+            assertNotEquals(HttpServletResponse.SC_OK, response.getStatus());
+            assertFalse("Page should not reveal the email address", response.getContentAsString().contains(_user.getEmail()));
+
+            String newPassword = newStrongPassword();
+            response = postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), User.guest,
+                newPasswordForm(newPassword, Map.of("userId", String.valueOf(_user.getUserId()), "oldPassword", _password)));
+            assertStatus(HttpServletResponse.SC_UNAUTHORIZED, response);
+            assertTrue("Password should be unchanged", LoginManager.matchPassword(_password, LoginManager.getPasswordHash(_user)));
+        }
+
+        @Test
+        public void testForcedChangeRunsOffSession() throws Exception
+        {
+            MockHttpSession session = signInWithWeakPassword();
+
+            MockHttpServletResponse rejected = postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, newPasswordForm(WEAK_PASSWORD + "d", Map.of()));
+            JSONObject rejectedJson = json(rejected);
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, rejected);
+            assertFalse(rejectedJson.toString(), rejectedJson.getJSONArray("errors").isEmpty());
+
+            String newPassword = newStrongPassword();
+            JSONObject change = json(postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, newPasswordForm(newPassword, Map.of())));
+            assertTrue(change.toString(), change.getBoolean("success"));
+            assertTrue("Password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(_user)));
+        }
+
+        @Test
+        public void testOnlyNavigatingToLoginRestartsForcedChange() throws Exception
+        {
+            record Case(@Nullable String fetchMode, int expectedStatus) {}
+
+            for (Case c : List.of(
+                new Case(null, HttpServletResponse.SC_UNAUTHORIZED),
+                new Case("navigate", HttpServletResponse.SC_UNAUTHORIZED),
+                new Case("no-cors", HttpServletResponse.SC_OK)))
+            {
+                MockHttpSession session = signInWithWeakPassword();
+                Map<String, Object> headers = new HashMap<>();
+                if (null != c.fetchMode())
+                    headers.put("Sec-Fetch-Mode", c.fetchMode());
+                get(new ActionURL(LoginAction.class, ContainerManager.getRoot()), session, headers);
+
+                MockHttpServletResponse change = postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), session, newPasswordForm(newStrongPassword(), Map.of()));
+                assertEquals("Sec-Fetch-Mode: " + c.fetchMode(), c.expectedStatus(), change.getStatus());
+            }
+        }
+
+        @Test
+        public void testForcedChangeIgnoredForOtherSignedInUser() throws Exception
+        {
+            ActionURL changeUrl = new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot());
+            User signedInUser = createUser();
+            String signedInPassword = newStrongPassword();
+            LoginManager.setPassword(signedInUser, signedInPassword);
+            MockHttpSession session = signInWithWeakPassword(signedInUser);
+
+            String newPassword = newStrongPassword();
+            MockHttpServletResponse noOldPassword = postForm(changeUrl, signedInUser, session, newPasswordForm(newPassword, Map.of()));
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, noOldPassword);
+
+            JSONObject change = json(postForm(changeUrl, signedInUser, session, newPasswordForm(newPassword, Map.of("oldPassword", signedInPassword))));
+            assertTrue(change.toString(), change.getBoolean("success"));
+            assertTrue("Signed-in user's password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(signedInUser)));
+            assertTrue("Other user's password should be unchanged", LoginManager.matchPassword(WEAK_PASSWORD, LoginManager.getPasswordHash(_user)));
+        }
+
+        @Test
+        public void testForcedChangeAppliesToSameSignedInUser() throws Exception
+        {
+            MockHttpSession session = signInWithWeakPassword(_user);
+
+            String newPassword = newStrongPassword();
+            JSONObject change = json(postForm(new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot()), _user, session, newPasswordForm(newPassword, Map.of())));
+            assertTrue(change.toString(), change.getBoolean("success"));
+            assertTrue("Password should be changed", LoginManager.matchPassword(newPassword, LoginManager.getPasswordHash(_user)));
+        }
+
+        private MockHttpSession signInWithWeakPassword() throws Exception
+        {
+            return signInWithWeakPassword(User.guest);
+        }
+
+        // Signs in as _user with a password too weak for the rule, in a session that already belongs to sessionUser, leaving a pending forced change in the returned session
+        private MockHttpSession signInWithWeakPassword(User sessionUser) throws Exception
+        {
+            LoginManager.setPassword(_user, WEAK_PASSWORD);
+            MockHttpSession session = new MockHttpSession();
+            if (!sessionUser.isGuest())
+                session.setAttribute(SecurityManager.USER_ID_KEY, sessionUser.getUserId());
+
+            JSONObject login = json(postForm(new ActionURL(LoginApiAction.class, ContainerManager.getRoot()), sessionUser, session, Map.of("email", _user.getEmail(), "password", WEAK_PASSWORD)));
+            assertFalse(login.toString(), login.getBoolean("success"));
+            assertEquals(login.toString(), PageFlowUtil.urlProvider(LoginUrls.class).getChangePasswordURL(ContainerManager.getRoot(), null).getURIString(), login.getString(ActionURL.Param.returnUrl.name()));
+            String expectedMessage = sessionUser.isGuest() || sessionUser.equals(_user) ? new PrimaryAuthenticationResult(AuthenticationStatus.Complexity).getStatusErrorMessage(DisplayLocation.WebUI) : null;
+            assertEquals(expectedMessage, login.optString("message", null));
+            return session;
+        }
+
+        private static JSONObject json(MockHttpServletResponse response) throws Exception
+        {
+            return new JSONObject(response.getContentAsString());
+        }
+
+        private static Map<String, String> newPasswordForm(String newPassword, Map<String, String> otherFields)
+        {
+            Map<String, String> form = new HashMap<>(otherFields);
+            form.put(PASSWORD1_TEXT_FIELD_NAME, newPassword);
+            form.put(PASSWORD2_TEXT_FIELD_NAME, newPassword);
+            return form;
+        }
+
         private JSONObject changePassword(String oldPassword, String newPassword) throws Exception
         {
             ActionURL url = new ActionURL(ChangePasswordApiAction.class, ContainerManager.getRoot());
-            MockHttpServletResponse response = postForm(url, User.guest, Map.of(
-                "userId", String.valueOf(_user.getUserId()),
-                "oldPassword", oldPassword,
-                PASSWORD1_TEXT_FIELD_NAME, newPassword,
-                PASSWORD2_TEXT_FIELD_NAME, newPassword));
-            JSONObject json = new JSONObject(response.getContentAsString());
+            MockHttpServletResponse response = postForm(url, _user, newPasswordForm(newPassword, Map.of("oldPassword", oldPassword)));
+            JSONObject json = json(response);
             assertEquals(json.toString(), json.getBoolean("success") ? HttpServletResponse.SC_OK : HttpServletResponse.SC_BAD_REQUEST, response.getStatus());
             return json;
         }

@@ -598,7 +598,7 @@ public class DefaultAssayRunCreator<ProviderType extends AbstractAssayProvider> 
             ExperimentService.get().onRunDataCreated(context.getProtocol(), run, container, context.getUser());
 
             if (workflowTaskId != null)
-                workflowService.checkTaskAcceptsAssayRun(workflowTaskId, context.getProtocol().getRowId(), List.of(run.getRowId()), addsTaskRun);
+                workflowService.checkTaskAcceptsAssayRun(container, context.getUser(), workflowTaskId, context.getProtocol().getRowId(), List.of(run.getRowId()), addsTaskRun);
 
             transaction.commit();
             success = true;
