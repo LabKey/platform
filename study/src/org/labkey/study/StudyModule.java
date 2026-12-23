@@ -25,6 +25,7 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.admin.FolderSerializationRegistry;
 import org.labkey.api.admin.notification.NotificationService;
+import org.labkey.api.admin.sitevalidation.SiteValidationService;
 import org.labkey.api.attachments.AttachmentParentType;
 import org.labkey.api.attachments.AttachmentService;
 import org.labkey.api.audit.AuditLogService;
@@ -33,6 +34,7 @@ import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.DbSchemaType;
 import org.labkey.api.data.PropertySchema;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
@@ -83,6 +85,7 @@ import org.labkey.api.specimen.model.SpecimenDomainKind;
 import org.labkey.api.specimen.model.SpecimenEventDomainKind;
 import org.labkey.api.specimen.model.SpecimenTablesProvider;
 import org.labkey.api.specimen.model.VialDomainKind;
+import org.labkey.api.study.Dataset;
 import org.labkey.api.study.ParticipantCategory;
 import org.labkey.api.study.SpecimenService;
 import org.labkey.api.study.Study;
@@ -111,6 +114,7 @@ import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.JspTestCase;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.SystemMaintenance;
+import org.labkey.api.util.TestContext;
 import org.labkey.api.util.UsageReportingLevel;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.BaseWebPartFactory;
@@ -144,6 +148,7 @@ import org.labkey.study.controllers.reports.ReportsController;
 import org.labkey.study.controllers.security.SecurityController;
 import org.labkey.study.dataset.DataStatesTest;
 import org.labkey.study.dataset.DatasetAuditProvider;
+import org.labkey.study.dataset.DatasetDuplicateKeyValidatorFactory;
 import org.labkey.study.dataset.DatasetNotificationInfoProvider;
 import org.labkey.study.dataset.DatasetSnapshotProvider;
 import org.labkey.study.dataset.DatasetViewProvider;
@@ -165,6 +170,7 @@ import org.labkey.study.model.StudyDomainKind;
 import org.labkey.study.model.StudyImpl;
 import org.labkey.study.model.StudyLsidHandler;
 import org.labkey.study.model.StudyManager;
+import org.labkey.study.model.StudyTestHelper;
 import org.labkey.study.model.TestDatasetDomainKind;
 import org.labkey.study.model.VisitDatasetDomainKind;
 import org.labkey.study.model.VisitImpl;
@@ -202,12 +208,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
+import java.util.TreeMap;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 public class StudyModule extends SpringModule implements SearchService.DocumentProvider
 {
     public static final String MODULE_NAME = "Study";
+
+    private static final String TIME_KEY_TYPE = "TimeKey";
+    private static final String UNKNOWN_KEY_TYPE = "Unknown";
 
     public static final BaseWebPartFactory reportsPartFactory = new ReportsWebPartFactory();
     public static final WebPartFactory dataToolsWebPartFactory = new StudyToolsWebPartFactory();
@@ -390,6 +400,10 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
             folderRegistry.addFactories(new StudyWriterFactory(), new StudyImporterFactory());
         }
 
+        SiteValidationService validationService = SiteValidationService.get();
+        if (null != validationService)
+            validationService.registerProviderFactory(getName(), new DatasetDuplicateKeyValidatorFactory());
+
         DatasetDefinition.cleanupOrphanedDatasetDomains();
 
         OptionalFeatureService.get().addExperimentalFeatureFlag(StudyQuerySchema.EXPERIMENTAL_STUDY_SUBSCHEMAS, "Use sub-schemas in Study",
@@ -448,6 +462,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
 
                 metrics.put("managedThirdKeyCount", () -> new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT COUNT(*) FROM study.Dataset WHERE KeyManagementType <> 'None'").getObject(Long.class), "Datasets whose additional key is server-managed (RowId or GUID)");
                 metrics.put("thirdKeyCount", () -> new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT COUNT(*) FROM study.Dataset WHERE (KeyManagementType = 'None' AND KeyPropertyName IS NOT NULL) OR (UseTimeKeyField = " + dialect.getBooleanTRUE() + ")").getObject(Long.class), "Datasets with a user-managed additional key field or using time as the additional key");
+                metrics.put("thirdKeyDatasetsByType", StudyModule::getThirdKeyDatasetsByType, "Datasets counted by thirdKeyCount, by data type of the additional key field; TimeKey is time from the visit date, Unknown is a missing key field");
 
                 metrics.put("datasetsLinkedFromAssays", () -> new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT COUNT(*) FROM study.Dataset WHERE PublishSourceType = 'Assay'").getObject(Long.class), "Datasets linked from assay results; same value as linkedAssayDatasetCount");
                 metrics.put("datasetsLinkedFromSamples", () -> new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT COUNT(*) FROM study.Dataset WHERE PublishSourceType = 'SampleType'").getObject(Long.class), "Datasets linked from sample types; same value as linkedSampleTypeDatasetCount");
@@ -526,6 +541,42 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         }
 
         DataStateImportExportHelper.registerProvider(new StudyQCImportExportHelper());
+    }
+
+    /** Reports every type, including zeros, so a type that drops to none overwrites its previously reported count */
+    private static Map<String, Long> getThirdKeyDatasetsByType()
+    {
+        Map<String, Long> counts = new TreeMap<>();
+        for (PropertyType type : PropertyType.values())
+            counts.put(type.getXarName(), 0L);
+        counts.put(TIME_KEY_TYPE, 0L);
+        counts.put(UNKNOWN_KEY_TYPE, 0L);
+
+        // DomainURI is unique only within a project, so MIN() guarantees one type per dataset
+        SQLFragment sql = SQLFragment.unsafe("""
+            SELECT KeyType, COUNT(*) AS DatasetCount FROM (
+                SELECT CASE WHEN ds.UseTimeKeyField = ? THEN ? ELSE (
+                    SELECT MIN(pd.RangeURI) FROM exp.DomainDescriptor dd
+                        JOIN exp.PropertyDomain pdom ON pdom.DomainId = dd.DomainId
+                        JOIN exp.PropertyDescriptor pd ON pd.PropertyId = pdom.PropertyId
+                    WHERE dd.DomainURI = ds.TypeURI AND LOWER(pd.Name) = LOWER(ds.KeyPropertyName)
+                ) END AS KeyType
+                FROM study.Dataset ds
+                WHERE (ds.KeyManagementType = 'None' AND ds.KeyPropertyName IS NOT NULL) OR ds.UseTimeKeyField = ?
+            ) keys
+            GROUP BY KeyType""", true, TIME_KEY_TYPE, true);
+
+        new SqlSelector(StudySchema.getInstance().getSchema(), sql).forEach(rs -> {
+            String keyType = rs.getString("KeyType");
+            if (!TIME_KEY_TYPE.equals(keyType))
+            {
+                PropertyType type = PropertyType.getFromURI(null, keyType, null);
+                keyType = type == null ? UNKNOWN_KEY_TYPE : type.getXarName();
+            }
+            counts.merge(keyType, rs.getLong("DatasetCount"), Long::sum);
+        });
+
+        return counts;
     }
 
     @Override
@@ -767,6 +818,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 StudyModule.TestCase.class,
                 VisitImpl.TestCase.class,
                 DatasetController.DatasetAuditHistoryScopingTestCase.class,
+                DatasetDuplicateKeyValidatorFactory.TestCase.class,
                 DatasetUpdateService.TestCase.class,
                 DatasetLsidImportHelper.TestCase.class,
                 PublishConfirmContainerScopingTest.class,
@@ -840,11 +892,56 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
             List<String> metricNames = List.of(
                 "studyCount",
                 "datasetCount",
-                "timepointType"
+                "timepointType",
+                "managedThirdKeyCount",
+                "thirdKeyCount",
+                "thirdKeyDatasetsByType"
             );
-            assertTrue("Mothership report missing expected metrics",
-                    UsageReportingLevel.MothershipReportTestHelper.getModuleMetrics(UsageReportingLevel.ON, MODULE_NAME)
-                    .keySet().containsAll(metricNames));
+            Map<String, Object> metrics = UsageReportingLevel.MothershipReportTestHelper.getModuleMetrics(UsageReportingLevel.ON, MODULE_NAME);
+            assertTrue("Mothership report missing expected metrics", metrics.keySet().containsAll(metricNames));
+
+            long total = ((Map<?, ?>) metrics.get("thirdKeyDatasetsByType")).values().stream().mapToLong(n -> ((Number) n).longValue()).sum();
+            assertEquals("Counts by type should add up to thirdKeyCount", ((Number) metrics.get("thirdKeyCount")).longValue(), total);
+        }
+
+        @Test
+        public void testThirdKeyDatasetsByType() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            StudyImpl study = StudyTestHelper.createStudy(user, TimepointType.DATE);
+            try
+            {
+                Map<String, Long> expected = getThirdKeyDatasetsByType();
+                int id = 1000;
+
+                for (PropertyType type : List.of(PropertyType.DATE_TIME, PropertyType.DATE, PropertyType.TIME, PropertyType.DOUBLE,
+                    PropertyType.FLOAT, PropertyType.DECIMAL, PropertyType.INTEGER, PropertyType.BOOLEAN, PropertyType.STRING))
+                {
+                    StudyTestHelper.createDataset(study, user, type, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(StudyTestHelper.KEY_FIELD));
+                    expected.merge(type.getXarName(), 1L, Long::sum);
+                }
+
+                // Key name differs in case from the field
+                StudyTestHelper.createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(StudyTestHelper.KEY_FIELD.toUpperCase()));
+                expected.merge(PropertyType.INTEGER.getXarName(), 1L, Long::sum);
+
+                StudyTestHelper.createDataset(study, user, PropertyType.STRING, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setUseTimeKeyField(true));
+                expected.merge(TIME_KEY_TYPE, 1L, Long::sum);
+
+                StudyTestHelper.createDataset(study, user, null, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(StudyTestHelper.KEY_FIELD));
+                expected.merge(UNKNOWN_KEY_TYPE, 1L, Long::sum);
+
+                // Not counted: managed key, demographic, no additional key
+                StudyTestHelper.createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(StudyTestHelper.KEY_FIELD).setKeyManagementType(Dataset.KeyManagementType.RowId));
+                StudyTestHelper.createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setDemographicData(true));
+                StudyTestHelper.createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id));
+
+                assertEquals(expected, getThirdKeyDatasetsByType());
+            }
+            finally
+            {
+                ContainerManager.delete(study.getContainer(), user);
+            }
         }
     }
 }
