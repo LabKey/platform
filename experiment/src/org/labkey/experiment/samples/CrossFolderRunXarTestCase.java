@@ -1,0 +1,440 @@
+/*
+ * Copyright (c) 2026 LabKey Corporation
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.labkey.experiment.samples;
+
+import org.apache.logging.log4j.Logger;
+import org.jetbrains.annotations.NotNull;
+import org.junit.AfterClass;
+import org.junit.Assert;
+import org.junit.BeforeClass;
+import org.junit.Test;
+import org.labkey.api.admin.FolderImportContext;
+import org.labkey.api.admin.StaticLoggerGetter;
+import org.labkey.api.assay.AbstractTsvAssayProvider;
+import org.labkey.api.collections.CaseInsensitiveHashMap;
+import org.labkey.api.data.Container;
+import org.labkey.api.data.ContainerManager;
+import org.labkey.api.data.DbScope;
+import org.labkey.api.exp.ExperimentException;
+import org.labkey.api.exp.Lsid;
+import org.labkey.api.exp.ObjectProperty;
+import org.labkey.api.exp.api.ExpData;
+import org.labkey.api.exp.api.ExpDataClass;
+import org.labkey.api.exp.api.ExpMaterial;
+import org.labkey.api.exp.api.ExpObject;
+import org.labkey.api.exp.api.ExpProtocol;
+import org.labkey.api.exp.api.ExpRun;
+import org.labkey.api.exp.api.ExpSampleType;
+import org.labkey.api.exp.api.ExperimentService;
+import org.labkey.api.exp.api.SampleTypeService;
+import org.labkey.api.exp.api.SampleTypeTestHelper;
+import org.labkey.api.exp.property.Domain;
+import org.labkey.api.exp.property.PropertyService;
+import org.labkey.api.exp.xar.LSIDRelativizer;
+import org.labkey.api.pipeline.PipeRoot;
+import org.labkey.api.pipeline.PipelineService;
+import org.labkey.api.query.QueryUpdateServiceTestUtil;
+import org.labkey.api.security.User;
+import org.labkey.api.test.TestTimeout;
+import org.labkey.api.util.TestContext;
+import org.labkey.api.util.logging.LogHelper;
+import org.labkey.api.view.ViewBackgroundInfo;
+import org.labkey.api.writer.MemoryVirtualFile;
+import org.labkey.experiment.CompressedInputStreamXarSource;
+import org.labkey.experiment.XarExporter;
+import org.labkey.experiment.XarReader;
+import org.labkey.experiment.api.ExpProvisionedTableTestHelper;
+import org.labkey.experiment.api.ExperimentServiceImpl;
+import org.labkey.experiment.xar.FolderXarImporterFactory;
+import org.labkey.experiment.xar.XarExportSelection;
+import org.labkey.folder.xml.FolderDocument;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static java.util.Collections.emptyList;
+
+/**
+ * GH Issue 1754: round trips runs whose outputs are in a sub-project and whose parents and types are in the project.
+ * The target folders already hold the types and rows, without lineage, as they would once every folder's data is imported.
+ */
+@TestTimeout(TestTimeout.DEFAULT * 5)
+public class CrossFolderRunXarTestCase extends Assert
+{
+    private static final Logger LOG = LogHelper.getLogger(CrossFolderRunXarTestCase.class, "Cross-folder run XAR test");
+
+    // AbstractPlateBasedAssayProvider.PLATE_TEMPLATE_SUFFIX, which this module can't reference
+    private static final String PLATE_TEMPLATE_SUFFIX = "#PlateTemplate";
+
+    private static final String SOURCE_PROJECT = "CrossFolderRunXarTest Source";
+    private static final String TARGET_PROJECT = "CrossFolderRunXarTest Target";
+    private static final String SUB_PROJECT = "Sub";
+
+    private static final String SAMPLE_TYPE = "CrossFolderSamples";
+    private static final String SOURCE_ONLY_SAMPLE_TYPE = "CrossFolderSourceOnlySamples";
+    private static final String DATA_CLASS = "CrossFolderSources";
+
+    private static final String PARENT_SAMPLE = "ParentSample";
+    private static final String PARENT_SOURCE = "ParentSource";
+    private static final String UNKNOWN_TYPE_PARENT = "UnknownTypeParent";
+    private static final String CHILD_OF_SAMPLE = "ChildOfSample";
+    private static final String CHILD_OF_SOURCE = "ChildOfSource";
+    private static final String CHILD_OF_UNKNOWN_TYPE = "ChildOfUnknownType";
+    private static final String ALIQUOT = "Aliquot";
+
+    private static User _user;
+    private static Container _sourceSub;
+    private static Container _targetProject;
+    private static Container _targetSub;
+    private static ExpSampleType _sourceSampleType;
+    private static ExpSampleType _targetSampleType;
+    private static ExpDataClass _targetDataClass;
+
+    @BeforeClass
+    public static void setup() throws Exception
+    {
+        _user = TestContext.get().getUser();
+
+        deleteTestContainers();
+        Container sourceProject = ContainerManager.ensureContainer(SOURCE_PROJECT, _user);
+        _sourceSub = ContainerManager.ensureContainer(sourceProject, SUB_PROJECT, _user);
+        _targetProject = ContainerManager.ensureContainer(TARGET_PROJECT, _user);
+        _targetSub = ContainerManager.ensureContainer(_targetProject, SUB_PROJECT, _user);
+
+        _sourceSampleType = createTypesAndParents(sourceProject);
+        ExpSampleType sourceOnlyType = SampleTypeTestHelper.create(sourceProject, _user, SOURCE_ONLY_SAMPLE_TYPE);
+        insertSample(sourceProject, sourceOnlyType, UNKNOWN_TYPE_PARENT, Map.of());
+
+        insertSample(_sourceSub, _sourceSampleType, CHILD_OF_SAMPLE, Map.of(ExpMaterial.MATERIAL_INPUTS_PREFIX + SAMPLE_TYPE, PARENT_SAMPLE));
+        insertSample(_sourceSub, _sourceSampleType, CHILD_OF_SOURCE, Map.of(ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, PARENT_SOURCE));
+        insertSample(_sourceSub, _sourceSampleType, CHILD_OF_UNKNOWN_TYPE, Map.of(ExpMaterial.MATERIAL_INPUTS_PREFIX + SOURCE_ONLY_SAMPLE_TYPE, UNKNOWN_TYPE_PARENT));
+        insertSample(_sourceSub, _sourceSampleType, ALIQUOT, Map.of(ExpMaterial.ALIQUOTED_FROM_INPUT, PARENT_SAMPLE));
+
+        _targetSampleType = createTypesAndParents(_targetProject);
+        _targetDataClass = ExperimentService.get().getDataClass(_targetProject, DATA_CLASS);
+        for (String name : List.of(CHILD_OF_SAMPLE, CHILD_OF_SOURCE, CHILD_OF_UNKNOWN_TYPE, ALIQUOT))
+            insertSample(_targetSub, _targetSampleType, name, Map.of());
+    }
+
+    @AfterClass
+    public static void cleanup()
+    {
+        // Statics outlive the test; MemTracker flags anything they still reference
+        _sourceSampleType = null;
+        _targetSampleType = null;
+        _targetDataClass = null;
+        _sourceSub = null;
+        _targetProject = null;
+        _targetSub = null;
+        _user = null;
+
+        deleteTestContainers();
+    }
+
+    private static void deleteTestContainers()
+    {
+        for (String path : List.of(SOURCE_PROJECT, TARGET_PROJECT))
+        {
+            Container project = ContainerManager.getForPath(path);
+            if (null != project)
+                ContainerManager.deleteAll(project, TestContext.get().getUser());
+        }
+    }
+
+    private static ExpSampleType createTypesAndParents(Container project) throws Exception
+    {
+        ExpSampleType sampleType = SampleTypeTestHelper.create(project, _user, SAMPLE_TYPE);
+        insertSample(project, sampleType, PARENT_SAMPLE, Map.of());
+
+        ExperimentServiceImpl.get().createDataClass(project, _user, DATA_CLASS, null, emptyList(), emptyList(), null, null);
+        QueryUpdateServiceTestUtil.insert(
+            QueryUpdateServiceTestUtil.getTable(_user, project, ExpProvisionedTableTestHelper.expDataSchemaKey, DATA_CLASS),
+            _user, project, List.of(CaseInsensitiveHashMap.of("Name", PARENT_SOURCE)));
+
+        return sampleType;
+    }
+
+    private static void insertSample(Container c, ExpSampleType sampleType, String name, Map<String, Object> lineage) throws Exception
+    {
+        Map<String, Object> row = new CaseInsensitiveHashMap<>(lineage);
+        row.put("Name", name);
+        SampleTypeTestHelper.insert(c, _user, sampleType, List.of(row));
+    }
+
+    private static @NotNull ExpMaterial getSample(Container c, ExpSampleType sampleType, String name)
+    {
+        List<? extends ExpMaterial> samples = sampleType.getSamplesByName(c, List.of(name));
+        assertEquals("samples named " + name + " in " + c.getPath(), 1, samples.size());
+        return samples.getFirst();
+    }
+
+    private static ExpProtocol createPlateDesign(Container c, String name, String plateObjectId)
+    {
+        String folder = "Folder-" + c.getRowId();
+        String lsid = new Lsid(AbstractTsvAssayProvider.GPAT_PROTOCOL_LSID_PREFIX, folder, name).toString();
+        ExpProtocol protocol = ExperimentService.get().createExpProtocol(c, ExpProtocol.ApplicationType.ExperimentRun, name, lsid);
+        String propertyURI = lsid + PLATE_TEMPLATE_SUFFIX;
+        String plateLsid = new Lsid("PlateTemplate", folder, plateObjectId).toString();
+        protocol.setObjectProperties(Map.of(propertyURI, new ObjectProperty(lsid, c, propertyURI, plateLsid)));
+        protocol.save(_user);
+        return protocol;
+    }
+
+    private static byte[] exportRuns(String... outputNames) throws Exception
+    {
+        XarExportSelection selection = new XarExportSelection();
+        for (String name : outputNames)
+        {
+            ExpRun run = getSample(_sourceSub, _sourceSampleType, name).getRun();
+            assertNotNull("source " + name + " should have a run", run);
+            assertEquals("container of the source run for " + name, _sourceSub, run.getContainer());
+            selection.addRuns(List.of(run));
+        }
+        return export(selection);
+    }
+
+    private static byte[] export(XarExportSelection selection) throws Exception
+    {
+        XarExporter exporter = new XarExporter(LSIDRelativizer.FOLDER_RELATIVE, selection, _user, AbstractExpFolderWriter.XAR_RUNS_XML_NAME, LOG, _sourceSub);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        exporter.writeAsArchive(out);
+        return out.toByteArray();
+    }
+
+    private static XarReader importRuns(byte[] xar, boolean linkExistingOnly) throws Exception
+    {
+        PipeRoot pipeRoot = PipelineService.get().findPipelineRoot(_targetSub);
+        assertNotNull("expected a pipeline root for " + _targetSub.getPath(), pipeRoot);
+
+        FolderDocument folderDoc = FolderDocument.Factory.newInstance();
+        folderDoc.addNewFolder();
+        FolderImportContext ctx = new FolderImportContext(_user, _targetSub, folderDoc, null, new StaticLoggerGetter(LOG), new MemoryVirtualFile());
+
+        CompressedInputStreamXarSource source = new CompressedInputStreamXarSource(new ByteArrayInputStream(xar),
+                pipeRoot.getRootFileLike().resolveChild(AbstractExpFolderWriter.XAR_RUNS_NAME), null, null, _user, _targetSub, ctx.getXarJobIdContext());
+        source.init();
+        XarReader reader = new FolderXarImporterFactory.FolderExportXarReader(source, null, ctx);
+        reader.setStrictValidateExistingSampleType(false);
+        reader.setResolveTypesFromProject(true);
+        reader.setLinkExistingOnly(linkExistingOnly);
+        reader.parseAndLoad(false, null);
+        return reader;
+    }
+
+    private static Set<String> names(Collection<? extends ExpObject> objects)
+    {
+        return objects.stream().map(ExpObject::getName).collect(Collectors.toSet());
+    }
+
+    private static Set<Long> rowIds(Collection<? extends ExpObject> objects)
+    {
+        return objects.stream().map(ExpObject::getRowId).collect(Collectors.toSet());
+    }
+
+    /** Collected rather than asserted one at a time, so a single run reports every difference */
+    private static void addProblem(List<String> problems, String description, Object expected, Object actual)
+    {
+        if (!expected.equals(actual))
+            problems.add(description + ": expected " + expected + " but was " + actual);
+    }
+
+    private static List<String> findTypeProblems()
+    {
+        List<String> problems = new ArrayList<>();
+        addProblem(problems, "sample types created in the sub-project", Set.of(), names(SampleTypeService.get().getSampleTypes(_targetSub, false)));
+        addProblem(problems, "data classes created in the sub-project", Set.of(), names(ExperimentService.get().getDataClasses(_targetSub, false)));
+        addProblem(problems, "domains created in the sub-project", Set.of(),
+                PropertyService.get().getDomains(_targetSub).stream().map(Domain::getName).collect(Collectors.toSet()));
+        return problems;
+    }
+
+    private static List<String> findLineageProblems(String outputName, Set<Long> materialParents, Set<Long> dataParents)
+    {
+        ExpRun run = getSample(_targetSub, _targetSampleType, outputName).getRun();
+        if (run == null)
+            return List.of(outputName + " has no run");
+
+        List<String> problems = new ArrayList<>();
+        addProblem(problems, outputName + " run container", _targetSub.getPath(), run.getContainer().getPath());
+        addProblem(problems, outputName + " parent sample RowIds", materialParents, rowIds(run.getMaterialInputs().keySet()));
+        addProblem(problems, outputName + " parent source RowIds", dataParents, rowIds(run.getDataInputs().keySet()));
+        return problems;
+    }
+
+    private static Set<Long> parentSample()
+    {
+        return Set.of(getSample(_targetProject, _targetSampleType, PARENT_SAMPLE).getRowId());
+    }
+
+    private static Set<Long> parentSource()
+    {
+        ExpData source = ExperimentService.get().getExpData(_targetDataClass, PARENT_SOURCE);
+        assertNotNull("expected the target project's source", source);
+        return Set.of(source.getRowId());
+    }
+
+    private static void assertNoProblems(List<String> problems)
+    {
+        assertTrue(String.join("\n", problems), problems.isEmpty());
+    }
+
+    /** Never committed, so each test starts from the rows that setup() created */
+    private static DbScope.Transaction beginRolledBackImport()
+    {
+        return ExperimentService.get().getSchema().getScope().ensureTransaction();
+    }
+
+    /** The reader exactly as folder import calls it for a sub-project */
+    @Test
+    public void archiveTypesResolveToProject() throws Exception
+    {
+        byte[] xar = exportRuns(CHILD_OF_SAMPLE, CHILD_OF_SOURCE, ALIQUOT);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, false);
+
+            List<String> problems = findTypeProblems();
+            problems.addAll(findLineageProblems(CHILD_OF_SAMPLE, parentSample(), Set.of()));
+            problems.addAll(findLineageProblems(CHILD_OF_SOURCE, Set.of(), parentSource()));
+            problems.addAll(findLineageProblems(ALIQUOT, parentSample(), Set.of()));
+            assertNoProblems(problems);
+        }
+    }
+
+    @Test
+    public void sampleParentInProject() throws Exception
+    {
+        byte[] xar = exportRuns(CHILD_OF_SAMPLE);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+
+            List<String> problems = findTypeProblems();
+            problems.addAll(findLineageProblems(CHILD_OF_SAMPLE, parentSample(), Set.of()));
+            assertNoProblems(problems);
+        }
+    }
+
+    @Test
+    public void sourceParentInProject() throws Exception
+    {
+        byte[] xar = exportRuns(CHILD_OF_SOURCE);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+
+            List<String> problems = findTypeProblems();
+            problems.addAll(findLineageProblems(CHILD_OF_SOURCE, Set.of(), parentSource()));
+            assertNoProblems(problems);
+        }
+    }
+
+    @Test
+    public void aliquotParentInProject() throws Exception
+    {
+        byte[] xar = exportRuns(ALIQUOT);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+
+            List<String> problems = findTypeProblems();
+            problems.addAll(findLineageProblems(ALIQUOT, parentSample(), Set.of()));
+
+            ExpMaterial parent = getSample(_targetProject, _targetSampleType, PARENT_SAMPLE);
+            ExpMaterial aliquot = getSample(_targetSub, _targetSampleType, ALIQUOT);
+            addProblem(problems, "aliquot parent LSID", parent.getLSID(), aliquot.getAliquotedFromLSID());
+            addProblem(problems, "aliquot root RowId", parent.getRowId(), aliquot.getRootMaterialRowId());
+            assertNoProblems(problems);
+        }
+    }
+
+    /** The plate's LSID is a property value, so it names the importing folder and not the project */
+    @Test
+    public void plateDesignResolvesToProject() throws Exception
+    {
+        Container sourceProject = _sourceSub.getProject();
+        assertNotNull("expected a project for " + _sourceSub.getPath(), sourceProject);
+        XarExportSelection samePlate = new XarExportSelection();
+        samePlate.addProtocolIds(createPlateDesign(sourceProject, "SamePlate", "plate1").getRowId());
+        XarExportSelection otherPlate = new XarExportSelection();
+        otherPlate.addProtocolIds(createPlateDesign(sourceProject, "OtherPlate", "plate1").getRowId());
+        createPlateDesign(_targetProject, "SamePlate", "plate1");
+        createPlateDesign(_targetProject, "OtherPlate", "plate2");
+
+        importRuns(export(samePlate), false);
+        assertNull("design created in the sub-project", ExperimentServiceImpl.get().getExpProtocol(_targetSub, "SamePlate"));
+
+        byte[] otherPlateXar = export(otherPlate);
+        assertThrows(ExperimentException.class, () -> importRuns(otherPlateXar, false));
+    }
+
+    /** The run can't load when one of its outputs already has parents, so the other output's type is reported as incomplete */
+    @Test
+    public void partialLineageIsIncomplete() throws Exception
+    {
+        String linked = "LinkedOutput";
+        String unlinked = "UnlinkedOutput";
+        Container sourceProject = _sourceSub.getProject();
+        assertNotNull("expected a project for " + _sourceSub.getPath(), sourceProject);
+        insertSample(_sourceSub, _sourceSampleType, linked, Map.of());
+        insertSample(_sourceSub, _sourceSampleType, unlinked, Map.of());
+        ExperimentService.get().deriveSamples(
+            Map.of(getSample(sourceProject, _sourceSampleType, PARENT_SAMPLE), "Sample"),
+            Map.of(getSample(_sourceSub, _sourceSampleType, linked), "Sample", getSample(_sourceSub, _sourceSampleType, unlinked), "Sample"),
+            new ViewBackgroundInfo(_sourceSub, _user, null), LOG);
+        insertSample(_targetSub, _targetSampleType, linked, Map.of(ExpMaterial.MATERIAL_INPUTS_PREFIX + SAMPLE_TYPE, PARENT_SAMPLE));
+        insertSample(_targetSub, _targetSampleType, unlinked, Map.of());
+
+        byte[] xar = exportRuns(linked);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            assertEquals("incomplete types", Set.of(_targetSampleType.getLSID()), importRuns(xar, true).getIncompleteTypeLsids());
+            assertNull("run for " + unlinked, getSample(_targetSub, _targetSampleType, unlinked).getRun());
+        }
+
+        ExperimentService.get().deriveSamples(
+            Map.of(getSample(_targetProject, _targetSampleType, PARENT_SAMPLE), "Sample"),
+            Map.of(getSample(_targetSub, _targetSampleType, unlinked), "Sample"),
+            new ViewBackgroundInfo(_targetSub, _user, null), LOG);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            assertEquals("incomplete types when every output has parents", Set.of(), importRuns(xar, true).getIncompleteTypeLsids());
+        }
+    }
+
+    /** A run whose parent type isn't in the target is skipped, and the other runs still load */
+    @Test
+    public void missingParentTypeSkipsRun() throws Exception
+    {
+        byte[] xar = exportRuns(CHILD_OF_UNKNOWN_TYPE, CHILD_OF_SAMPLE);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+
+            List<String> problems = findTypeProblems();
+            problems.addAll(findLineageProblems(CHILD_OF_SAMPLE, parentSample(), Set.of()));
+            if (getSample(_targetSub, _targetSampleType, CHILD_OF_UNKNOWN_TYPE).getRun() != null)
+                problems.add(CHILD_OF_UNKNOWN_TYPE + " should not have a run");
+            assertNoProblems(problems);
+        }
+    }
+}

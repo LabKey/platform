@@ -1,0 +1,661 @@
+/*
+ * Copyright (c) 2026 LabKey Corporation
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.labkey.experiment.samples;
+
+import org.apache.logging.log4j.Level;
+import org.jetbrains.annotations.NotNull;
+import org.junit.AfterClass;
+import org.junit.Assert;
+import org.junit.BeforeClass;
+import org.junit.Test;
+import org.labkey.api.admin.FolderArchiveDataTypes;
+import org.labkey.api.admin.FolderExportContext;
+import org.labkey.api.admin.FolderImportContext;
+import org.labkey.api.admin.FolderImporter;
+import org.labkey.api.admin.StaticLoggerGetter;
+import org.labkey.api.collections.CaseInsensitiveHashMap;
+import org.labkey.api.data.CompareType;
+import org.labkey.api.data.Container;
+import org.labkey.api.data.ContainerManager;
+import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.TableSelector;
+import org.labkey.api.exp.PropertyType;
+import org.labkey.api.exp.api.ExpData;
+import org.labkey.api.exp.api.ExpDataClass;
+import org.labkey.api.exp.api.ExpMaterial;
+import org.labkey.api.exp.api.ExpObject;
+import org.labkey.api.exp.api.ExpRun;
+import org.labkey.api.exp.api.ExpSampleType;
+import org.labkey.api.exp.api.ExperimentService;
+import org.labkey.api.exp.api.SampleTypeService;
+import org.labkey.api.exp.api.SampleTypeTestHelper;
+import org.labkey.api.exp.property.PropertyService;
+import org.labkey.api.exp.query.ExpSchema;
+import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
+import org.labkey.api.qc.DataState;
+import org.labkey.api.qc.DataStateManager;
+import org.labkey.api.query.BatchValidationException;
+import org.labkey.api.query.FieldKey;
+import org.labkey.api.query.QueryUpdateServiceTestUtil;
+import org.labkey.api.security.User;
+import org.labkey.api.test.CapturingLogger;
+import org.labkey.api.test.TestTimeout;
+import org.labkey.api.util.TestContext;
+import org.labkey.api.view.ViewBackgroundInfo;
+import org.labkey.api.writer.MemoryVirtualFile;
+import org.labkey.api.writer.VirtualFile;
+import org.labkey.experiment.api.ExpProvisionedTableTestHelper;
+import org.labkey.experiment.api.ExperimentServiceImpl;
+import org.labkey.folder.xml.FolderDocument;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import static java.util.Collections.emptyList;
+
+/** GH Issue 1754: round trips a sub-project's samples and sources whose types are defined in the project */
+@TestTimeout(TestTimeout.DEFAULT * 5)
+public class SubProjectSampleDataExportImportTestCase extends Assert
+{
+    private static final String SOURCE_PROJECT = "SubProjectSampleDataTest Source";
+    private static final String TARGET_PROJECT = "SubProjectSampleDataTest Target";
+    private static final String TARGET_WITHOUT_SAMPLE_TYPE = "SubProjectSampleDataTest No Sample Type";
+    private static final String TARGET_WITHOUT_DATA_CLASS = "SubProjectSampleDataTest No Data Class";
+    private static final String TARGET_WITHOUT_TYPES = "SubProjectSampleDataTest No Types";
+    private static final String TARGET_WITH_FOLDER_TYPES = "SubProjectSampleDataTest Folder Types";
+    private static final String TARGET_WITHOUT_FIELD = "SubProjectSampleDataTest No Field";
+    private static final String REQUIRED_PARENT_SOURCE_PROJECT = "SubProjectSampleDataTest Required Parent Source";
+    private static final String REQUIRED_PARENT_TARGET_PROJECT = "SubProjectSampleDataTest Required Parent Target";
+    private static final String LINEAGE_SOURCE_PROJECT = "SubProjectSampleDataTest Lineage Source";
+    private static final String LINEAGE_TARGET_PROJECT = "SubProjectSampleDataTest Lineage Target";
+    private static final String MISSING_PARENT_PROJECT = "SubProjectSampleDataTest Missing Parent";
+    private static final String REQUIRED_LINEAGE_SOURCE_PROJECT = "SubProjectSampleDataTest Required Lineage Source";
+    private static final String REQUIRED_LINEAGE_TARGET_PROJECT = "SubProjectSampleDataTest Required Lineage Target";
+    private static final String SUB_PROJECT = "Sub";
+    private static final String SIBLING_SUB_PROJECT = "Zsibling";
+
+    private static final String SAMPLE_TYPE = "SubProjectDataSamples";
+    private static final String DATA_CLASS = "SubProjectDataSources";
+    private static final String OTHER_DATA_CLASS = "SubProjectDataOtherSources";
+    private static final String NOTES_FIELD = "Notes";
+
+    private static final String PROJECT_SAMPLE = "ProjectSample";
+    private static final String PROJECT_SAMPLE_NOTES = "project sample notes";
+    private static final String PROJECT_SAMPLE_ALIAS = "project-sample-alias";
+    private static final String CHILD_NOTES = "child notes";
+    private static final String SOURCE = "Source";
+    private static final String CHILD_SOURCE = "ChildSource";
+    private static final String SAMPLE = "Sample";
+    private static final String CHILD_SAMPLE = "ChildSample";
+    private static final String ALIQUOT = "Aliquot";
+    private static final String CHILD_OF_PROJECT_SAMPLE = "ChildOfProjectSample";
+
+    private static final String SIBLING_SAMPLE = "SiblingSample";
+    private static final String CHILD_OF_SIBLING_SAMPLE = "ChildOfSiblingSample";
+    private static final String PROJECT_SAMPLE_ALIQUOT = "ProjectSampleAliquot";
+    private static final String ALIQUOT_OF_ALIQUOT = "AliquotOfAliquot";
+    private static final String SAMPLE_WITH_CHILD_SOURCE = "SampleWithChildSource";
+    private static final String LOCKED_STATUS = "SubProjectDataLocked";
+
+    private static final Set<String> SUB_PROJECT_SOURCES = Set.of(SOURCE, CHILD_SOURCE);
+    private static final Set<String> SUB_PROJECT_SAMPLES = Set.of(SAMPLE, CHILD_SAMPLE, ALIQUOT, CHILD_OF_PROJECT_SAMPLE);
+
+    private static User _user;
+    private static MemoryVirtualFile _archive;
+
+    @BeforeClass
+    public static void setup() throws Exception
+    {
+        _user = TestContext.get().getUser();
+
+        deleteTestContainers();
+        Container project = ContainerManager.ensureContainer(SOURCE_PROJECT, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+
+        createDataClass(project);
+        insertSource(sub, SOURCE, Map.of(NOTES_FIELD, "source notes"));
+        insertSource(sub, CHILD_SOURCE, Map.of(ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, SOURCE));
+
+        ExpSampleType sampleType = createSampleType(project);
+        insertSample(project, sampleType, PROJECT_SAMPLE, Map.of(NOTES_FIELD, PROJECT_SAMPLE_NOTES, "Alias", PROJECT_SAMPLE_ALIAS));
+        insertSample(sub, sampleType, SAMPLE, Map.of(NOTES_FIELD, "sample notes", ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, SOURCE));
+        insertSample(sub, sampleType, CHILD_SAMPLE, Map.of(ExpMaterial.MATERIAL_INPUTS_PREFIX + SAMPLE_TYPE, SAMPLE));
+        insertSample(sub, sampleType, ALIQUOT, Map.of(ExpMaterial.ALIQUOTED_FROM_INPUT, SAMPLE));
+        insertSample(sub, sampleType, CHILD_OF_PROJECT_SAMPLE, Map.of(NOTES_FIELD, CHILD_NOTES, ExpMaterial.MATERIAL_INPUTS_PREFIX + SAMPLE_TYPE, PROJECT_SAMPLE));
+
+        _archive = export(sub);
+    }
+
+    @AfterClass
+    public static void cleanup()
+    {
+        // Statics outlive the test; MemTracker flags anything they still reference
+        _archive = null;
+        _user = null;
+
+        deleteTestContainers();
+    }
+
+    private static void deleteTestContainers()
+    {
+        for (String path : List.of(SOURCE_PROJECT, TARGET_PROJECT, TARGET_WITHOUT_SAMPLE_TYPE, TARGET_WITHOUT_DATA_CLASS, TARGET_WITHOUT_TYPES,
+                TARGET_WITH_FOLDER_TYPES, TARGET_WITHOUT_FIELD, REQUIRED_PARENT_SOURCE_PROJECT, REQUIRED_PARENT_TARGET_PROJECT,
+                LINEAGE_SOURCE_PROJECT, LINEAGE_TARGET_PROJECT, MISSING_PARENT_PROJECT, REQUIRED_LINEAGE_SOURCE_PROJECT, REQUIRED_LINEAGE_TARGET_PROJECT))
+        {
+            Container project = ContainerManager.getForPath(path);
+            if (null != project)
+                ContainerManager.deleteAll(project, TestContext.get().getUser());
+        }
+    }
+
+    private static GWTPropertyDescriptor notesProperty()
+    {
+        return new GWTPropertyDescriptor(NOTES_FIELD, PropertyType.STRING.getTypeUri());
+    }
+
+    private static ExpSampleType createSampleType(Container project) throws Exception
+    {
+        return SampleTypeTestHelper.create(project, _user, SAMPLE_TYPE, notesProperty());
+    }
+
+    private static ExpDataClass createDataClass(Container project) throws Exception
+    {
+        return createDataClass(project, DATA_CLASS);
+    }
+
+    private static ExpDataClass createDataClass(Container project, String name) throws Exception
+    {
+        return ExperimentServiceImpl.get().createDataClass(project, _user, name, null, List.of(notesProperty()), emptyList(), null, null);
+    }
+
+    private static void insertSample(Container c, ExpSampleType sampleType, String name, Map<String, Object> values) throws Exception
+    {
+        SampleTypeTestHelper.insert(c, _user, sampleType, List.of(createRow(name, values)));
+    }
+
+    private static void insertSource(Container c, String name, Map<String, Object> values) throws Exception
+    {
+        insertSource(c, DATA_CLASS, name, values);
+    }
+
+    private static void insertSource(Container c, String dataClass, String name, Map<String, Object> values) throws Exception
+    {
+        QueryUpdateServiceTestUtil.insert(
+            QueryUpdateServiceTestUtil.getTable(_user, c, ExpProvisionedTableTestHelper.expDataSchemaKey, dataClass),
+            _user, c, List.of(createRow(name, values)));
+    }
+
+    private static Map<String, Object> createRow(String name, Map<String, Object> values)
+    {
+        Map<String, Object> row = new CaseInsensitiveHashMap<>(values);
+        row.put("Name", name);
+        return row;
+    }
+
+    private static MemoryVirtualFile export(Container c) throws Exception
+    {
+        CapturingLogger log = new CapturingLogger();
+        MemoryVirtualFile root = new MemoryVirtualFile();
+        Set<String> dataTypes = Set.of(FolderArchiveDataTypes.DATA_CLASS_DESIGNS, FolderArchiveDataTypes.DATA_CLASS_DATA,
+                FolderArchiveDataTypes.SAMPLE_TYPE_DESIGNS, FolderArchiveDataTypes.SAMPLE_TYPE_DATA);
+        FolderExportContext ctx = new FolderExportContext(_user, c, dataTypes, "new", new StaticLoggerGetter(log));
+        // ExperimentModule's order: the source TSVs would otherwise cache ${AutoFileLSID} as the sources' LSID in the sample runs
+        for (AbstractExpFolderWriter writer : List.of(new SampleTypeFolderWriter.SampleTypeDataWriter(), new DataClassFolderWriter.DataClassDataWriter()))
+        {
+            writer.initialize(ctx);
+            writer.write(c, ctx, root);
+        }
+        assertEquals("problems logged by the export", List.of(), log.getMessages(Level.WARN));
+        return root;
+    }
+
+    private static CapturingLogger importArchive(Container c) throws Exception
+    {
+        return importArchive(c, _archive);
+    }
+
+    private static CapturingLogger importArchive(Container c, MemoryVirtualFile archive) throws Exception
+    {
+        CapturingLogger log = new CapturingLogger();
+        importArchive(createImportContext(c, archive, log), archive);
+        return log;
+    }
+
+    private static FolderImportContext createImportContext(Container c, MemoryVirtualFile archive, CapturingLogger log)
+    {
+        FolderDocument folderDoc = FolderDocument.Factory.newInstance();
+        folderDoc.addNewFolder();
+        return new FolderImportContext(_user, c, folderDoc, null, new StaticLoggerGetter(log), archive);
+    }
+
+    private static void importArchive(FolderImportContext ctx, MemoryVirtualFile archive) throws Exception
+    {
+        DataClassFolderImporter.get().process(null, ctx, archive);
+        new SampleTypeFolderImporter.Factory().create().process(null, ctx, archive);
+    }
+
+    private record FolderArchive(Container target, MemoryVirtualFile archive) {}
+
+    /** Imports the folders in order, then runs the final step as a folder import job does */
+    private static CapturingLogger importFolders(FolderArchive... folders) throws Exception
+    {
+        CapturingLogger log = new CapturingLogger();
+        FolderImporter statusImporter = new SampleStatusFolderImporter.Factory().create();
+        FolderImportContext rootCtx = null;
+        for (FolderArchive folder : folders)
+        {
+            FolderImportContext ctx = createImportContext(folder.target(), folder.archive(), log);
+            if (rootCtx == null)
+            {
+                rootCtx = ctx;
+                rootCtx.enablePostProcess();
+            }
+            else
+                rootCtx.addSubfolderContext(ctx);
+
+            importArchive(ctx, folder.archive());
+            statusImporter.process(null, ctx, folder.archive());
+        }
+        assertNotNull("no folders to import", rootCtx);
+        assertEquals("job warnings", List.of(), List.copyOf(statusImporter.postProcess(rootCtx, folders[0].archive())));
+        return log;
+    }
+
+    private static DataState createLockedStatus(Container project)
+    {
+        DataState state = new DataState();
+        state.setContainer(project);
+        state.setLabel(LOCKED_STATUS);
+        state.setStateType(ExpSchema.SampleStateType.Locked.name());
+        return DataStateManager.getInstance().insertState(_user, state);
+    }
+
+    private static Set<String> names(Collection<? extends ExpObject> objects)
+    {
+        return objects.stream().map(ExpObject::getName).collect(Collectors.toSet());
+    }
+
+    private static Set<String> getSampleNames(Container c, String sampleLsid)
+    {
+        SimpleFilter filter = SimpleFilter.createContainerFilter(c);
+        filter.addCondition(FieldKey.fromParts("CpasType"), sampleLsid);
+        return Set.copyOf(new TableSelector(ExperimentService.get().getTinfoMaterial().getColumn("Name"), filter, null).getArrayList(String.class));
+    }
+
+    private static Set<String> getSourceNames(Container c, ExpDataClass dataClass)
+    {
+        SimpleFilter filter = SimpleFilter.createContainerFilter(c);
+        filter.addCondition(FieldKey.fromParts("ClassId"), dataClass.getRowId());
+        return Set.copyOf(new TableSelector(ExperimentService.get().getTinfoData().getColumn("Name"), filter, null).getArrayList(String.class));
+    }
+
+    private static @NotNull ExpMaterial getSample(Container c, ExpSampleType sampleType, String name)
+    {
+        ExpMaterial sample = sampleType.getSample(c, name);
+        assertNotNull("expected sample " + name + " in " + c.getPath(), sample);
+        return sample;
+    }
+
+    private static @NotNull ExpData getSource(Container project, String name)
+    {
+        ExpDataClass dataClass = ExperimentService.get().getDataClass(project, DATA_CLASS);
+        assertNotNull("expected data class " + DATA_CLASS + " in " + project.getPath(), dataClass);
+        ExpData source = ExperimentService.get().getExpData(dataClass, name);
+        assertNotNull("expected source " + name, source);
+        return source;
+    }
+
+    private static @NotNull ExpRun getRun(Container c, ExpSampleType sampleType, String name)
+    {
+        ExpRun run = getSample(c, sampleType, name).getRun();
+        assertNotNull("expected " + name + " to have a derivation run", run);
+        assertEquals("container of the run for " + name, c, run.getContainer());
+        return run;
+    }
+
+    private static void assertNoTypes(Container c)
+    {
+        assertEquals("sample types created in " + c.getPath(), Set.of(), names(SampleTypeService.get().getSampleTypes(c, false)));
+        assertEquals("data classes created in " + c.getPath(), Set.of(), names(ExperimentService.get().getDataClasses(c, false)));
+        assertEquals("domains created in " + c.getPath(), 0, PropertyService.get().getDomains(c).size());
+    }
+
+    private static void assertLogged(CapturingLogger log, Level level, String text)
+    {
+        assertTrue("expected " + level + " message with: " + text, log.getMessages(level).stream().anyMatch(message -> message.contains(text)));
+    }
+
+    private static void assertNoSamples(Container c)
+    {
+        assertFalse("samples in " + c.getPath(), new TableSelector(ExperimentService.get().getTinfoMaterial(), SimpleFilter.createContainerFilter(c), null).exists());
+    }
+
+    private static void assertNoSources(Container c)
+    {
+        SimpleFilter filter = SimpleFilter.createContainerFilter(c);
+        filter.addCondition(FieldKey.fromParts("ClassId"), null, CompareType.NONBLANK);
+        assertFalse("sources in " + c.getPath(), new TableSelector(ExperimentService.get().getTinfoData(), filter, null).exists());
+    }
+
+    private static void assertSources(Container c, ExpDataClass dataClass)
+    {
+        assertEquals("sources in the sub-project", SUB_PROJECT_SOURCES, getSourceNames(c, dataClass));
+        assertEquals("sources in the project", Set.of(), getSourceNames(dataClass.getContainer(), dataClass));
+
+        ExpData childSource = ExperimentService.get().getExpData(dataClass, CHILD_SOURCE);
+        assertNotNull("expected source " + CHILD_SOURCE, childSource);
+        ExpRun run = childSource.getRun();
+        assertNotNull("expected " + CHILD_SOURCE + " to have a derivation run", run);
+        assertEquals("parents of " + CHILD_SOURCE, Set.of(SOURCE), names(run.getDataInputs().keySet()));
+        assertEquals(NOTES_FIELD + " of " + SOURCE, "source notes", new TableSelector(
+                QueryUpdateServiceTestUtil.getTable(_user, c, ExpProvisionedTableTestHelper.expDataSchemaKey, DATA_CLASS).getColumn(NOTES_FIELD),
+                new SimpleFilter(FieldKey.fromParts("Name"), SOURCE), null).getObject(String.class));
+    }
+
+    @Test
+    public void archiveFiles()
+    {
+        VirtualFile sampleDir = _archive.getDir(SampleTypeFolderWriter.DEFAULT_DIRECTORY);
+        assertEquals("sample files", Set.of(
+                SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX + SAMPLE_TYPE + ".tsv",
+                SampleTypeFolderWriter.SAMPLE_STATUS_PREFIX + SAMPLE_TYPE + ".tsv",
+                AbstractExpFolderWriter.XAR_RUNS_NAME,
+                AbstractExpFolderWriter.XAR_CROSS_FOLDER_RUNS_NAME), Set.copyOf(sampleDir.list()));
+
+        VirtualFile sourceDir = _archive.getDir(DataClassFolderWriter.DEFAULT_DIRECTORY);
+        assertEquals("source files", Set.of(
+                DataClassFolderWriter.DATA_CLASS_PREFIX + DATA_CLASS + ".tsv",
+                AbstractExpFolderWriter.XAR_RUNS_NAME), Set.copyOf(sourceDir.list()));
+    }
+
+    /** The user exporting a sub-project may not be able to read the folders its parents are in */
+    @Test
+    public void parentDetailsAreNotExported() throws Exception
+    {
+        String xarXml = null;
+        try (ZipInputStream zip = new ZipInputStream(_archive.getDir(SampleTypeFolderWriter.DEFAULT_DIRECTORY).getInputStream(AbstractExpFolderWriter.XAR_CROSS_FOLDER_RUNS_NAME)))
+        {
+            for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry())
+            {
+                if (entry.getName().equals(AbstractExpFolderWriter.XAR_CROSS_FOLDER_RUNS_NAME + ".xml"))
+                    xarXml = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+            }
+        }
+
+        assertNotNull("no XML in " + AbstractExpFolderWriter.XAR_CROSS_FOLDER_RUNS_NAME, xarXml);
+        for (String expected : List.of(PROJECT_SAMPLE, CHILD_NOTES))
+            assertTrue("expected in the archive: " + expected, xarXml.contains(expected));
+        for (String unexpected : List.of(PROJECT_SAMPLE_NOTES, PROJECT_SAMPLE_ALIAS))
+            assertFalse("not expected in the archive: " + unexpected, xarXml.contains(unexpected));
+    }
+
+    @Test
+    public void rowsUseProjectTypes() throws Exception
+    {
+        Container project = ContainerManager.ensureContainer(TARGET_PROJECT, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        ExpDataClass dataClass = createDataClass(project);
+        ExpSampleType sampleType = createSampleType(project);
+        insertSample(project, sampleType, PROJECT_SAMPLE, Map.of());
+
+        CapturingLogger log = importArchive(sub);
+
+        assertEquals("errors logged by the import", List.of(), log.getMessages(Level.ERROR));
+        assertNoTypes(sub);
+        assertSources(sub, dataClass);
+
+        assertEquals("samples in the sub-project", SUB_PROJECT_SAMPLES, getSampleNames(sub, sampleType.getLSID()));
+        assertEquals("samples in the project", Set.of(PROJECT_SAMPLE), getSampleNames(project, sampleType.getLSID()));
+        assertEquals(NOTES_FIELD + " of " + SAMPLE, "sample notes", new TableSelector(SampleTypeTestHelper.getTable(sub, _user, sampleType).getColumn(NOTES_FIELD),
+                new SimpleFilter(FieldKey.fromParts("Name"), SAMPLE), null).getObject(String.class));
+
+        assertEquals("source parents of " + SAMPLE, Set.of(SOURCE), names(getRun(sub, sampleType, SAMPLE).getDataInputs().keySet()));
+        assertEquals("sample parents of " + CHILD_SAMPLE, Set.of(SAMPLE), names(getRun(sub, sampleType, CHILD_SAMPLE).getMaterialInputs().keySet()));
+        assertEquals("sample parents of " + ALIQUOT, Set.of(SAMPLE), names(getRun(sub, sampleType, ALIQUOT).getMaterialInputs().keySet()));
+        assertEquals("aliquoted from LSID of " + ALIQUOT, getSample(sub, sampleType, SAMPLE).getLSID(), getSample(sub, sampleType, ALIQUOT).getAliquotedFromLSID());
+
+        assertNull("lineage with a parent in the project needs the final step", getSample(sub, sampleType, CHILD_OF_PROJECT_SAMPLE).getRun());
+        assertLogged(log, Level.WARN, AbstractExpFolderWriter.XAR_CROSS_FOLDER_RUNS_NAME);
+    }
+
+    @Test
+    public void missingSampleTypeSkipsItsData() throws Exception
+    {
+        Container project = ContainerManager.ensureContainer(TARGET_WITHOUT_SAMPLE_TYPE, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        ExpDataClass dataClass = createDataClass(project);
+
+        CapturingLogger log = importArchive(sub);
+
+        assertLogged(log, Level.ERROR, SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX + SAMPLE_TYPE + ".tsv");
+        assertNoTypes(sub);
+        assertNoSamples(sub);
+        assertSources(sub, dataClass);
+    }
+
+    /** The sample runs archive also declares the data class, so importing it would create the data class */
+    @Test
+    public void missingDataClassSkipsSampleRuns() throws Exception
+    {
+        Container project = ContainerManager.ensureContainer(TARGET_WITHOUT_DATA_CLASS, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        ExpSampleType sampleType = createSampleType(project);
+
+        CapturingLogger log = importArchive(sub);
+
+        assertLogged(log, Level.ERROR, DataClassFolderWriter.DATA_CLASS_PREFIX + DATA_CLASS + ".tsv");
+        assertNoTypes(sub);
+        assertNoSources(sub);
+        assertEquals("samples in the sub-project", SUB_PROJECT_SAMPLES, getSampleNames(sub, sampleType.getLSID()));
+        assertNull("run for " + SAMPLE, getSample(sub, sampleType, SAMPLE).getRun());
+    }
+
+    @Test
+    public void projectWithoutTypesSkipsData() throws Exception
+    {
+        Container project = ContainerManager.ensureContainer(TARGET_WITHOUT_TYPES, _user);
+
+        CapturingLogger log = importArchive(project);
+
+        assertLogged(log, Level.ERROR, SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX + SAMPLE_TYPE + ".tsv");
+        assertLogged(log, Level.ERROR, DataClassFolderWriter.DATA_CLASS_PREFIX + DATA_CLASS + ".tsv");
+        assertNoTypes(project);
+        assertNoSamples(project);
+        assertNoSources(project);
+    }
+
+    @Test
+    public void rowsUseFolderTypes() throws Exception
+    {
+        Container project = ContainerManager.ensureContainer(TARGET_WITH_FOLDER_TYPES, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        ExpDataClass dataClass = createDataClass(sub);
+        ExpSampleType sampleType = createSampleType(sub);
+
+        CapturingLogger log = importArchive(sub);
+
+        assertEquals("errors logged by the import", List.of(), log.getMessages(Level.ERROR));
+        assertNoTypes(project);
+        assertEquals("sources in the sub-project", SUB_PROJECT_SOURCES, getSourceNames(sub, dataClass));
+        assertEquals("samples in the sub-project", SUB_PROJECT_SAMPLES, getSampleNames(sub, sampleType.getLSID()));
+    }
+
+    @Test
+    public void missingFieldIsLogged() throws Exception
+    {
+        Container project = ContainerManager.ensureContainer(TARGET_WITHOUT_FIELD, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        createDataClass(project);
+        SampleTypeTestHelper.create(project, _user, SAMPLE_TYPE);
+
+        CapturingLogger log = importArchive(sub);
+
+        assertLogged(log, Level.WARN, "'" + SAMPLE_TYPE + "' has no field '" + NOTES_FIELD + "'");
+    }
+
+    @Test
+    public void skippedRunsSkipRequiredParentCheck() throws Exception
+    {
+        Container sourceProject = ContainerManager.ensureContainer(REQUIRED_PARENT_SOURCE_PROJECT, _user);
+        Container sourceSub = ContainerManager.ensureContainer(sourceProject, SUB_PROJECT, _user);
+        createDataClass(sourceProject);
+        createDataClass(sourceProject, OTHER_DATA_CLASS);
+        insertSource(sourceSub, OTHER_DATA_CLASS, "OtherSource", Map.of());
+        insertSource(sourceSub, CHILD_SOURCE, Map.of(ExpData.DATA_INPUTS_PREFIX + OTHER_DATA_CLASS, "OtherSource"));
+
+        Container project = ContainerManager.ensureContainer(REQUIRED_PARENT_TARGET_PROJECT, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        ExpDataClass dataClass = createDataClass(project);
+        dataClass.setImportAliasMap(Map.of("Parent", Map.of("inputType", ExpData.DATA_INPUTS_PREFIX + OTHER_DATA_CLASS, "required", true)));
+        dataClass.save(_user);
+
+        CapturingLogger log = importArchive(sub, export(sourceSub));
+
+        assertLogged(log, Level.ERROR, DataClassFolderWriter.DATA_CLASS_PREFIX + OTHER_DATA_CLASS + ".tsv");
+        assertEquals("sources in the sub-project", Set.of(CHILD_SOURCE), getSourceNames(sub, dataClass));
+    }
+
+    @Test
+    public void lineageBetweenFolders() throws Exception
+    {
+        Container sourceProject = ContainerManager.ensureContainer(LINEAGE_SOURCE_PROJECT, _user);
+        Container sourceSub = ContainerManager.ensureContainer(sourceProject, SUB_PROJECT, _user);
+        Container sourceSibling = ContainerManager.ensureContainer(sourceProject, SIBLING_SUB_PROJECT, _user);
+        ExpSampleType sourceType = createSampleType(sourceProject);
+        insertSample(sourceProject, sourceType, PROJECT_SAMPLE, Map.of());
+        insertSample(sourceSub, sourceType, CHILD_OF_PROJECT_SAMPLE, Map.of(ExpMaterial.MATERIAL_INPUTS_PREFIX + SAMPLE_TYPE, PROJECT_SAMPLE));
+        insertSample(sourceSub, sourceType, PROJECT_SAMPLE_ALIQUOT, Map.of(ExpMaterial.ALIQUOTED_FROM_INPUT, PROJECT_SAMPLE));
+        insertSample(sourceSub, sourceType, ALIQUOT_OF_ALIQUOT, Map.of(ExpMaterial.ALIQUOTED_FROM_INPUT, PROJECT_SAMPLE_ALIQUOT));
+        insertSample(sourceSub, sourceType, SIBLING_SAMPLE, Map.of());
+        insertSample(sourceSub, sourceType, CHILD_OF_SIBLING_SAMPLE, Map.of(ExpMaterial.MATERIAL_INPUTS_PREFIX + SAMPLE_TYPE, SIBLING_SAMPLE));
+        // Only a move creates lineage between sibling sub-projects
+        SampleTypeService.get().moveSamples(List.of(getSample(sourceSub, sourceType, SIBLING_SAMPLE)), sourceSub, sourceSibling, _user, null, null);
+        ExpMaterial lockedAliquot = getSample(sourceSub, sourceType, PROJECT_SAMPLE_ALIQUOT);
+        lockedAliquot.setSampleStateId(createLockedStatus(sourceProject).getRowId());
+        lockedAliquot.save(_user);
+        createDataClass(sourceProject);
+        insertSource(sourceProject, SOURCE, Map.of());
+        insertSource(sourceProject, CHILD_SOURCE, Map.of());
+        insertSample(sourceProject, sourceType, SAMPLE_WITH_CHILD_SOURCE, Map.of());
+        ExpData childSource = getSource(sourceProject, CHILD_SOURCE);
+        ExperimentService.get().derive(Map.of(), Map.of(getSource(sourceProject, SOURCE), "Source"),
+                Map.of(getSample(sourceProject, sourceType, SAMPLE_WITH_CHILD_SOURCE), "Sample"), Map.of(childSource, "Source"),
+                new ViewBackgroundInfo(sourceProject, _user, null), new CapturingLogger());
+        // Moves the run too, but not its sample
+        ExperimentServiceImpl.get().moveDataClassObjects(List.of(childSource), sourceProject, sourceSub, _user, new BatchValidationException(), null, null);
+
+        Container project = ContainerManager.ensureContainer(LINEAGE_TARGET_PROJECT, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        Container sibling = ContainerManager.ensureContainer(project, SIBLING_SUB_PROJECT, _user);
+        ExpSampleType sampleType = createSampleType(project);
+        createDataClass(project);
+        createLockedStatus(project);
+
+        CapturingLogger log = importFolders(
+                new FolderArchive(project, export(sourceProject)),
+                new FolderArchive(sub, export(sourceSub)),
+                new FolderArchive(sibling, export(sourceSibling)));
+
+        assertEquals("problems logged by the import", List.of(), log.getMessages(Level.WARN));
+        assertNoTypes(sub);
+        assertNoTypes(sibling);
+        assertEquals("samples in the project", Set.of(PROJECT_SAMPLE, SAMPLE_WITH_CHILD_SOURCE), getSampleNames(project, sampleType.getLSID()));
+        assertEquals("samples in the sibling", Set.of(SIBLING_SAMPLE), getSampleNames(sibling, sampleType.getLSID()));
+        assertEquals("samples in the sub-project", Set.of(CHILD_OF_PROJECT_SAMPLE, PROJECT_SAMPLE_ALIQUOT, ALIQUOT_OF_ALIQUOT, CHILD_OF_SIBLING_SAMPLE),
+                getSampleNames(sub, sampleType.getLSID()));
+
+        Map.of(
+            CHILD_OF_PROJECT_SAMPLE, PROJECT_SAMPLE,
+            PROJECT_SAMPLE_ALIQUOT, PROJECT_SAMPLE,
+            ALIQUOT_OF_ALIQUOT, PROJECT_SAMPLE_ALIQUOT,
+            CHILD_OF_SIBLING_SAMPLE, SIBLING_SAMPLE
+        ).forEach((child, parent) ->
+            assertEquals("sample parents of " + child, Set.of(getSample(project, sampleType, parent).getRowId()),
+                    getRun(sub, sampleType, child).getMaterialInputs().keySet().stream().map(ExpObject::getRowId).collect(Collectors.toSet())));
+
+        ExpData importedChildSource = getSource(project, CHILD_SOURCE);
+        assertEquals("folder of " + CHILD_SOURCE, sub, importedChildSource.getContainer());
+        ExpRun mixedRun = getRun(project, sampleType, SAMPLE_WITH_CHILD_SOURCE);
+        assertEquals("source parents of " + SAMPLE_WITH_CHILD_SOURCE, Set.of(SOURCE), names(mixedRun.getDataInputs().keySet()));
+        assertEquals("run of " + CHILD_SOURCE, mixedRun, importedChildSource.getRun());
+
+        ExpMaterial root = getSample(project, sampleType, PROJECT_SAMPLE);
+        for (String aliquot : List.of(PROJECT_SAMPLE_ALIQUOT, ALIQUOT_OF_ALIQUOT))
+            assertEquals("root of " + aliquot, (Long) root.getRowId(), getSample(sub, sampleType, aliquot).getRootMaterialRowId());
+        Map.of(PROJECT_SAMPLE_ALIQUOT, PROJECT_SAMPLE, ALIQUOT_OF_ALIQUOT, PROJECT_SAMPLE_ALIQUOT).forEach((aliquot, parent) ->
+            assertEquals("aliquoted from LSID of " + aliquot, getSample(project, sampleType, parent).getLSID(), getSample(sub, sampleType, aliquot).getAliquotedFromLSID()));
+        assertEquals("aliquot count of " + PROJECT_SAMPLE, 2, root.getAliquotCount());
+        assertEquals("status of " + PROJECT_SAMPLE_ALIQUOT, LOCKED_STATUS, getSample(sub, sampleType, PROJECT_SAMPLE_ALIQUOT).getStateLabel());
+    }
+
+    @Test
+    public void missingParentSampleIsLogged() throws Exception
+    {
+        Container project = ContainerManager.ensureContainer(MISSING_PARENT_PROJECT, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        createDataClass(project);
+        ExpSampleType sampleType = createSampleType(project);
+
+        CapturingLogger log = importFolders(new FolderArchive(sub, _archive));
+
+        assertEquals("errors logged by the import", List.of(), log.getMessages(Level.ERROR));
+        assertLogged(log, Level.WARN, PROJECT_SAMPLE);
+        assertEquals("samples in the sub-project", SUB_PROJECT_SAMPLES, getSampleNames(sub, sampleType.getLSID()));
+        assertEquals("samples in the project", Set.of(), getSampleNames(project, sampleType.getLSID()));
+        assertNull("run for " + CHILD_OF_PROJECT_SAMPLE, getSample(sub, sampleType, CHILD_OF_PROJECT_SAMPLE).getRun());
+        assertEquals("aliquot count of " + SAMPLE, 1, getSample(sub, sampleType, SAMPLE).getAliquotCount());
+    }
+
+    @Test
+    public void requiredParentsAreCheckedAfterAllFolders() throws Exception
+    {
+        String childSource = "OtherSource";
+        Container sourceProject = ContainerManager.ensureContainer(REQUIRED_LINEAGE_SOURCE_PROJECT, _user);
+        Container sourceSub = ContainerManager.ensureContainer(sourceProject, SUB_PROJECT, _user);
+        Container sourceSibling = ContainerManager.ensureContainer(sourceProject, SIBLING_SUB_PROJECT, _user);
+        createDataClass(sourceProject);
+        createDataClass(sourceProject, OTHER_DATA_CLASS);
+        insertSource(sourceProject, SOURCE, Map.of());
+        insertSource(sourceSub, OTHER_DATA_CLASS, childSource, Map.of(ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, SOURCE));
+        insertSource(sourceSibling, OTHER_DATA_CLASS, "Orphan", Map.of());
+
+        Container project = ContainerManager.ensureContainer(REQUIRED_LINEAGE_TARGET_PROJECT, _user);
+        Container sub = ContainerManager.ensureContainer(project, SUB_PROJECT, _user);
+        Container sibling = ContainerManager.ensureContainer(project, SIBLING_SUB_PROJECT, _user);
+        createDataClass(project);
+        ExpDataClass otherDataClass = createDataClass(project, OTHER_DATA_CLASS);
+        otherDataClass.setImportAliasMap(Map.of("Parent", Map.of("inputType", ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, "required", true)));
+        otherDataClass.save(_user);
+
+        CapturingLogger log = importFolders(new FolderArchive(sibling, export(sourceSibling)));
+        assertEquals("errors logged by the import", 1, log.getMessages(Level.ERROR).size());
+        assertLogged(log, Level.ERROR, "'" + DATA_CLASS + "' cannot be required as a parent type");
+
+        // The sibling's row isn't part of this import
+        log = importFolders(new FolderArchive(project, export(sourceProject)), new FolderArchive(sub, export(sourceSub)));
+        assertEquals("problems logged by the import", List.of(), log.getMessages(Level.WARN));
+        ExpData child = ExperimentService.get().getExpData(otherDataClass, childSource);
+        assertNotNull("expected source " + childSource, child);
+        assertNotNull("expected " + childSource + " to have a derivation run", child.getRun());
+        assertEquals("parents of " + childSource, Set.of(SOURCE), names(child.getRun().getDataInputs().keySet()));
+    }
+}
