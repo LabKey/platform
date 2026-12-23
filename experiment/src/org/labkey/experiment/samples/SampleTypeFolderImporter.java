@@ -20,14 +20,14 @@ import org.labkey.api.admin.FolderImporter;
 import org.labkey.api.admin.FolderImporterFactory;
 import org.labkey.api.admin.ImportException;
 import org.labkey.api.exp.XarContext;
+import org.labkey.api.exp.api.ExpDataClass;
+import org.labkey.api.exp.api.ExpSampleType;
 import org.labkey.api.exp.query.SamplesSchema;
-import org.labkey.api.util.FileUtil;
 import org.labkey.api.writer.VirtualFile;
-import org.labkey.experiment.XarReader;
 
 import java.io.IOException;
 import java.sql.SQLException;
-import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.labkey.experiment.samples.SampleTypeFolderWriter.DEFAULT_DIRECTORY;
@@ -71,24 +71,16 @@ public class SampleTypeFolderImporter extends AbstractExpFolderImporter
     }
 
     @Override
-    protected void importDataFiles(FolderImportContext ctx, VirtualFile xarDir, XarReader typesReader, XarContext xarContext) throws IOException, SQLException
+    protected void importDataFiles(FolderImportContext ctx, VirtualFile xarDir, List<ExpSampleType> sampleTypes, List<ExpDataClass> dataClasses, XarContext xarContext) throws IOException, SQLException
     {
         // the legacy sample type folder export also included data classes, check for any data class tsv exports
-        DataClassFolderImporter.get().importDataFiles(ctx, xarDir, typesReader, xarContext);
+        DataClassFolderImporter.get().importDataFiles(ctx, xarDir, sampleTypes, dataClasses, xarContext);
+        DataClassFolderImporter.get().importDataFiles(ctx, xarDir, sampleTypes, dataClasses, xarContext);
 
-        Map<String, String> sampleTypeDataFiles = new HashMap<>();
-
-        for (String file: xarDir.list())
-        {
-            if (file.toLowerCase().endsWith(".tsv") && file.startsWith(SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX))
-            {
-                sampleTypeDataFiles.put(FileUtil.getBaseName(file.substring(SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX.length()) + ".tsv"), file);
-            }
-        }
-
+        Map<String, String> sampleTypeDataFiles = getDataFiles(xarDir, SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX);
         if (!sampleTypeDataFiles.isEmpty())
         {
-            importTsvData(ctx, xarContext, SamplesSchema.SCHEMA_NAME, typesReader.getSampleTypes(), sampleTypeDataFiles, xarDir, true, false);
+            importTsvData(ctx, xarContext, SamplesSchema.SCHEMA_NAME, sampleTypes, sampleTypeDataFiles, xarDir, true, false);
         }
     }
 

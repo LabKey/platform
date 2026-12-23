@@ -20,17 +20,16 @@ import org.labkey.api.admin.FolderImporter;
 import org.labkey.api.admin.FolderImporterFactory;
 import org.labkey.api.admin.ImportException;
 import org.labkey.api.exp.XarContext;
+import org.labkey.api.exp.api.ExpDataClass;
 import org.labkey.api.exp.api.ExpObject;
+import org.labkey.api.exp.api.ExpSampleType;
 import org.labkey.api.exp.query.ExpSchema;
-import org.labkey.api.util.FileUtil;
 import org.labkey.api.writer.VirtualFile;
-import org.labkey.experiment.XarReader;
 
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -92,21 +91,13 @@ public class DataClassFolderImporter extends AbstractExpFolderImporter
     }
 
     @Override
-    protected void importDataFiles(FolderImportContext ctx, VirtualFile xarDir, XarReader typesReader, XarContext xarContext) throws IOException, SQLException
+    protected void importDataFiles(FolderImportContext ctx, VirtualFile xarDir, List<ExpSampleType> sampleTypes, List<ExpDataClass> dataClasses, XarContext xarContext) throws IOException, SQLException
     {
-        Map<String, String> dataClassDataFiles = new HashMap<>();
-
-        for (String file: xarDir.list())
-        {
-            if (file.toLowerCase().endsWith(".tsv") && file.startsWith(DataClassFolderWriter.DATA_CLASS_PREFIX))
-            {
-                dataClassDataFiles.put(FileUtil.getBaseName(file.substring(DataClassFolderWriter.DATA_CLASS_PREFIX.length()) + ".tsv"), file);
-            }
-        }
+        Map<String, String> dataClassDataFiles = getDataFiles(xarDir, DataClassFolderWriter.DATA_CLASS_PREFIX);
 
         if (!dataClassDataFiles.isEmpty())
         {
-            ArrayList<ExpObject> sortedDataClasses = new ArrayList<>(typesReader.getDataClasses());
+            ArrayList<ExpObject> sortedDataClasses = new ArrayList<>(dataClasses);
             sortedDataClasses.sort(Comparator.comparingInt(dc -> REGISTRY_CLASS_ORDER.indexOf(dc.getName())));
 
             importTsvData(ctx, xarContext, ExpSchema.SCHEMA_EXP_DATA.toString(), sortedDataClasses, dataClassDataFiles, xarDir, true, false);

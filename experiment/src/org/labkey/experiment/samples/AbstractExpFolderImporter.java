@@ -51,13 +51,13 @@ import org.labkey.api.query.UserSchema;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.reader.DataLoader;
 import org.labkey.api.security.User;
+import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.URLHelper;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.writer.VirtualFile;
 import org.labkey.experiment.CompressedInputStreamXarSource;
 import org.labkey.experiment.XarReader;
-import org.labkey.experiment.api.ExperimentServiceImpl;
 import org.labkey.experiment.api.SampleTypeServiceImpl;
 import org.labkey.experiment.xar.FolderXarImporterFactory;
 import org.labkey.experiment.xar.XarImportContext;
@@ -68,12 +68,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.sql.SQLException;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.labkey.api.dataiterator.SimpleTranslator.getContainerFileRootPath;
@@ -81,13 +84,14 @@ import static org.labkey.api.dataiterator.SimpleTranslator.getFileRootSubstitute
 import static org.labkey.api.exp.XarContext.XAR_JOB_ID_NAME;
 import static org.labkey.experiment.api.SampleTypeServiceImpl.SampleChangeType.insert;
 import static org.labkey.experiment.api.SampleTypeServiceImpl.SampleChangeType.update;
+import static org.labkey.experiment.samples.AbstractExpFolderWriter.XAR_CROSS_FOLDER_RUNS_NAME;
 import static org.labkey.experiment.samples.AbstractExpFolderWriter.XAR_RUNS_NAME;
 import static org.labkey.experiment.samples.AbstractExpFolderWriter.XAR_RUNS_XML_NAME;
 
 public abstract class AbstractExpFolderImporter implements FolderImporter
 {
     protected abstract VirtualFile getXarDir(VirtualFile root);
-    protected abstract void importDataFiles(FolderImportContext ctx, VirtualFile xarDir, XarReader typesReader, XarContext xarContext) throws IOException, SQLException;
+    protected abstract void importDataFiles(FolderImportContext ctx, VirtualFile xarDir, List<ExpSampleType> sampleTypes, List<ExpDataClass> dataClasses, XarContext xarContext) throws IOException, SQLException;
     protected abstract boolean isXarTypesFile(String fileName);
     protected abstract boolean excludeTable(String tableName);
 
@@ -108,6 +112,7 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
             FileLike xarDirPath = FileSystemLike.wrapFile(Path.of(xarDir.getLocation()).toAbsolutePath());
             FileLike typesXarFile = null;
             FileLike runsXarFile = null;
+            boolean hasCrossFolderRuns = false;
             Logger log = ctx.getLogger();
 
             if (null != job)
@@ -130,77 +135,179 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
                     else
                         log.error("More than one runs XAR file found in the sample type directory: ", file);
                 }
+                else if (file.equalsIgnoreCase(XAR_CROSS_FOLDER_RUNS_NAME))
+                {
+                    hasCrossFolderRuns = true;
+                }
             }
 
             // push in an additional context so that other XAR Importers can share states
-            XarImportContext xarCtx = new XarImportContext();
+            XarImportContext xarCtx = XarImportContext.getOrAdd(ctx);
             xarCtx.setStrictValidateExistingSampleType(false);
-            ctx.addContext(XarImportContext.class, xarCtx);
 
             try (DbScope.Transaction transaction = ExperimentService.get().getSchema().getScope().ensureTransaction())
             {
+                List<ExpSampleType> sampleTypes = new ArrayList<>();
+                List<ExpDataClass> dataClasses = new ArrayList<>();
+                XarContext xarContext;
                 if (typesXarFile != null)
                 {
-                    FileLike logFile = null;
-                    if (typesXarFile.exists())
-                        logFile = CompressedInputStreamXarSource.getLogFileFor(typesXarFile);
                     XarReader typesReader = getXarReader(job, ctx, root, typesXarFile);
-                    XarContext xarContext = typesReader.getXarSource().getXarContext();
-
+                    xarContext = typesReader.getXarSource().getXarContext();
                     typesReader.setStrictValidateExistingSampleType(xarCtx.isStrictValidateExistingSampleType());
                     typesReader.parseAndLoad(false, ctx.getAuditBehaviorType());
+                    sampleTypes.addAll(typesReader.getSampleTypes());
+                    dataClasses.addAll(typesReader.getDataClasses());
+                }
+                else
+                {
+                    log.info("No types XAR file to process.");
+                    xarContext = getXarContext(job, ctx);
+                }
 
-                    // import any exported tsv data files
-                    importDataFiles(ctx, xarDir, typesReader, xarContext);
+                // GH Issue 1754: a sub-project's archive can have data files for the project's types
+                Map<String, String> sampleTypeFiles = getDataFiles(xarDir, SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX);
+                sampleTypes.addAll(getExistingSampleTypes(ctx, sampleTypeFiles, sampleTypes));
+                Map<String, String> dataClassFiles = getDataFiles(xarDir, DataClassFolderWriter.DATA_CLASS_PREFIX);
+                dataClasses.addAll(getExistingTypes(ctx, dataClassFiles, dataClasses, c -> ExperimentService.get().getDataClasses(c, false)));
+                if (logMissingTypes(ctx, sampleTypeFiles, sampleTypes) | logMissingTypes(ctx, dataClassFiles, dataClasses))
+                    xarCtx.setMissingTypes(true);
 
-                    // handle wiring up any derivation runs
-                    if (runsXarFile != null)
-                    {
-                        XarSource runsXarSource;
-                        if (runsXarFile.getName().toLowerCase().endsWith(".xar.xml"))
-                            runsXarSource = new FileXarSource(runsXarFile, job, ctx.getContainer(), ctx.getXarJobIdContext());
-                        else
-                            runsXarSource = new CompressedInputStreamXarSource(xarDir.getInputStream(runsXarFile.getName()), runsXarFile, logFile, job, ctx.getUser(), ctx.getContainer(), ctx.getXarJobIdContext());
-                        try
-                        {
-                            runsXarSource.init();
-                        }
-                        catch (Exception e)
-                        {
-                            log.error("Failed to initialize runs XAR source", e);
-                            throw(e);
-                        }
-                        log.info("Importing the runs XAR file: {}", runsXarFile.getName());
-                        XarReader runsReader = new FolderXarImporterFactory.FolderExportXarReader(runsXarSource, job, ctx);
-                        runsReader.setStrictValidateExistingSampleType(xarCtx.isStrictValidateExistingSampleType());
-                        runsReader.parseAndLoad(false, ctx.getAuditBehaviorType());
-                    }
+                // import any exported tsv data files
+                importDataFiles(ctx, xarDir, sampleTypes, dataClasses, xarContext);
+
+                // handle wiring up any derivation runs
+                if (runsXarFile != null)
+                {
+                    log.info("Importing the runs XAR file: {}", runsXarFile.getName());
+                    XarReader runsReader = getRunsReader(job, ctx, xarDir, runsXarFile, typesXarFile != null ? typesXarFile : runsXarFile);
+                    // Otherwise it would create the missing types in this folder, including sources that the data class importer didn't find
+                    runsReader.setLinkExistingOnly(xarCtx.isMissingTypes());
+                    runsReader.parseAndLoad(false, ctx.getAuditBehaviorType());
+                    xarCtx.getIncompleteTypeLsids().addAll(runsReader.getIncompleteTypeLsids());
+                }
+
+                if (ctx.getImportedFolders() != null)
+                {
+                    xarCtx.setJob(job);
+                    xarCtx.getSampleTypes().addAll(sampleTypes);
+                    xarCtx.getDataClasses().addAll(dataClasses);
+                    if (hasCrossFolderRuns)
+                        xarCtx.getCrossFolderRunDirs().add(xarDir);
+                }
+                else
+                {
+                    if (hasCrossFolderRuns)
+                        log.warn("Lineage with parents or children in other folders was not imported: {}", XAR_CROSS_FOLDER_RUNS_NAME);
+
                     // handle aliquot rollup calculation for all sample types, this is a noop for the data class importer
-                    for (ExpSampleType sampleType : typesReader.getSampleTypes())
+                    for (ExpSampleType sampleType : sampleTypes)
                     {
                         int count = SampleTypeService.get().recomputeSampleTypeRollup(sampleType, ctx.getContainer());
                         SampleTypeServiceImpl.SampleChangeType reason = count > 0 ? update : insert;
                         SampleTypeServiceImpl.get().refreshSampleTypeMaterializedView(sampleType, reason);
-                        String invalidParentType = ExperimentServiceImpl.get().getInvalidRequiredImportAliasUpdate(sampleType.getLSID(), true, sampleType.getImportAliasMap(), Collections.emptySet(), ctx.getContainer(), ctx.getUser());
-                        if (invalidParentType != null)
-                            throw new IllegalArgumentException("'" + invalidParentType + "' cannot be required as a parent type when there are samples without a parent of this type.");
-
                     }
-                    for (ExpDataClass dataClass : typesReader.getDataClasses())
+
+                    // A required parent can be missing only because its run wasn't imported
+                    if (!hasCrossFolderRuns)
                     {
-                        String invalidParentType = ExperimentServiceImpl.get().getInvalidRequiredImportAliasUpdate(dataClass.getLSID(), false, dataClass.getImportAliasMap(), Collections.emptySet(), ctx.getContainer(), ctx.getUser());
-                        if (invalidParentType != null)
-                            throw new IllegalArgumentException("'" + invalidParentType + "' cannot be required as a parent type when there are data without a parent of this type.");
+                        String error = FolderLineageFinisher.getRequiredParentError(sampleTypes, dataClasses, xarCtx.getIncompleteTypeLsids(), List.of(ctx.getContainer().getId()));
+                        if (error != null)
+                            throw new IllegalArgumentException(error);
                     }
-
                 }
-                else
-                    log.info("No types XAR file to process.");
 
                 transaction.commit();
                 log.info("Finished {}", getDescription());
             }
         }
+    }
+
+    /** Reads runs whose types can belong to the folder's project */
+    static XarReader getRunsReader(@Nullable PipelineJob job, FolderImportContext ctx, VirtualFile xarDir, FileLike runsXarFile, FileLike logXarFile) throws Exception
+    {
+        XarSource runsXarSource;
+        if (runsXarFile.getName().toLowerCase().endsWith(".xar.xml"))
+            runsXarSource = new FileXarSource(runsXarFile, job, ctx.getContainer(), ctx.getXarJobIdContext());
+        else
+        {
+            FileLike logFile = logXarFile.exists() ? CompressedInputStreamXarSource.getLogFileFor(logXarFile) : null;
+            runsXarSource = new CompressedInputStreamXarSource(xarDir.getInputStream(runsXarFile.getName()), runsXarFile, logFile, job, ctx.getUser(), ctx.getContainer(), ctx.getXarJobIdContext());
+        }
+        try
+        {
+            runsXarSource.init();
+        }
+        catch (Exception e)
+        {
+            ctx.getLogger().error("Failed to initialize runs XAR source", e);
+            throw e;
+        }
+        XarReader runsReader = new FolderXarImporterFactory.FolderExportXarReader(runsXarSource, job, ctx);
+        runsReader.setStrictValidateExistingSampleType(XarImportContext.getOrAdd(ctx).isStrictValidateExistingSampleType());
+        runsReader.setResolveTypesFromProject(true);
+        return runsReader;
+    }
+
+    /** Data file name without its prefix, as generated by getDataFileKey(), to the full file name */
+    protected static Map<String, String> getDataFiles(VirtualFile dir, String prefix)
+    {
+        Map<String, String> dataFiles = new HashMap<>();
+        for (String file : dir.list())
+        {
+            if (file.toLowerCase().endsWith(".tsv") && file.startsWith(prefix))
+                dataFiles.put(FileUtil.getBaseName(file.substring(prefix.length()) + ".tsv"), file);
+        }
+        return dataFiles;
+    }
+
+    // tsv file name will have been generated from a sanitized table name
+    private static String getDataFileKey(ExpObject type)
+    {
+        return FileUtil.makeLegalName(type.getName() + ".tsv");
+    }
+
+    /** The project that a sub-project belongs to, or null for a project */
+    private static @Nullable Container getParentProject(Container c)
+    {
+        Container project = c.getProject();
+        return c.equals(project) ? null : project;
+    }
+
+    protected static List<ExpSampleType> getExistingSampleTypes(FolderImportContext ctx, Map<String, String> dataFiles, List<ExpSampleType> loadedTypes)
+    {
+        return getExistingTypes(ctx, dataFiles, loadedTypes, c -> SampleTypeService.get().getSampleTypes(c, false));
+    }
+
+    /** The types for the data files that don't belong to a loaded type, from the folder itself or else its project */
+    private static <T extends ExpObject> List<T> getExistingTypes(FolderImportContext ctx, Map<String, String> dataFiles, List<T> loadedTypes, Function<Container, Collection<? extends T>> typesFn)
+    {
+        Set<String> unmatched = new HashSet<>(dataFiles.keySet());
+        loadedTypes.forEach(type -> unmatched.remove(getDataFileKey(type)));
+        if (unmatched.isEmpty())
+            return List.of();
+
+        List<T> candidates = new ArrayList<>(typesFn.apply(ctx.getContainer()));
+        Container project = getParentProject(ctx.getContainer());
+        if (project != null && project.hasPermission(ctx.getUser(), ReadPermission.class))
+            candidates.addAll(typesFn.apply(project));
+
+        return candidates.stream().filter(type -> unmatched.remove(getDataFileKey(type))).toList();
+    }
+
+    /** @return true if any data file's type is missing */
+    private static boolean logMissingTypes(FolderImportContext ctx, Map<String, String> dataFiles, List<? extends ExpObject> types)
+    {
+        Set<String> missing = new TreeSet<>(dataFiles.keySet());
+        types.forEach(type -> missing.remove(getDataFileKey(type)));
+        for (String key : missing)
+            ctx.getLogger().error("Skipping data file {}. Its type was not found in {} or a parent project.", dataFiles.get(key), ctx.getContainer().getPath());
+        return !missing.isEmpty();
+    }
+
+    protected XarContext getXarContext(@Nullable PipelineJob job, FolderImportContext ctx)
+    {
+        return new XarContext(getDescription(), ctx.getContainer(), ctx.getUser(), job == null ? getDummyPipelineJob(ctx) : job, ctx.getXarJobIdContext());
     }
 
     protected XarReader getXarReader(@Nullable PipelineJob job, FolderImportContext ctx, VirtualFile root, FileLike typesXarFile) throws IOException, ExperimentException
@@ -287,8 +394,7 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
             for (ExpObject expObject : expObjects)
             {
                 String tableName = expObject.getName();
-                // tsv file name will have been generated from a sanitized table name
-                String fileName = FileUtil.makeLegalName(tableName + ".tsv");
+                String fileName = getDataFileKey(expObject);
                 if (dataFileMap.containsKey(fileName))
                 {
                     String dataFileName = dataFileMap.get(fileName);
