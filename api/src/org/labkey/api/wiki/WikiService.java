@@ -119,7 +119,7 @@ public interface WikiService extends TermsOfUseWikiSource
     AttachmentParentType getAttachmentType();
 
     /**
-     * Loads all wikis from the given container into the MCP vector store.
+     * Loads the searchable wikis (Index enabled, excluding the terms of use page) from the given container into the MCP vector store.
      *
      * <p>Each {@link org.labkey.api.mcp.McpService.VectorDocument} is assigned an ID of the form
      * {@code "<containerEntityId>/<wikiEntityId>"}, where both components are GUIDs

@@ -138,7 +138,7 @@ public class SendMessageAction extends MutatingApiAction<SendMessageAction.Messa
                 throw new IllegalArgumentException("The email address '" + email + "' is not associated with a user account, and the current user does not have permission to send to it.");
 
             // filter out disabled users or users who have never logged in : Issue #33255
-            if (!user.isActive() || user.isFirstLogin())
+            if (!user.isActive() || !user.hasLoggedIn())
             {
                 _log.warn("The user: {} is either disabled or has never logged in and has been omitted.", user.getName());
                 return null;

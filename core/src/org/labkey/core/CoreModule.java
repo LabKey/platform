@@ -188,6 +188,7 @@ import org.labkey.api.util.StartupListener;
 import org.labkey.api.util.SystemMaintenance;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.UsageReportingLevel;
+import org.labkey.api.util.emailTemplate.EmailTemplateService;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.vcs.VcsService;
 import org.labkey.api.view.ActionURL;
@@ -506,6 +507,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         CoreScriptEngineProviders.register();
         DocumentConversionService.setInstance(new DocumentConversionServiceImpl());
         DbLoginService.setInstance(new DbLoginManager());
+        EmailTemplateService.get().registerTemplate(DbLoginManager.PasswordChangedEmailTemplate.class);
 
         try
         {
@@ -1527,6 +1529,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             LoggingTestCase.class,
             LoginAttemptDisableLoginProvider.TestCase.class,
             LoginController.ChangePasswordTestCase.class,
+            LoginController.ResetPasswordTestCase.class,
             LoginController.TestCase.class,
             MarkdownTestCase.class,
             ModuleInfoTestCase.class,
