@@ -499,7 +499,7 @@
 
                         Ext4.Msg.show({
                             title: noun + " Conflict:",
-                            msg: "There is already a " + noun.toLowerCase() + " named " + name + ' in that location. Would you like to replace it?',
+                            msg: "There is already a " + noun.toLowerCase() + " named " + Ext4.htmlEncode(name) + ' in that location. Would you like to replace it?',
                             cls: 'data-window',
                             icon: Ext4.Msg.QUESTION,
                             buttons: Ext4.Msg.YESNO,

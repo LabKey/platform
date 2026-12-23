@@ -113,6 +113,7 @@ import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.FileStream;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.MinorConfigurationException;
@@ -1867,7 +1868,7 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
                     {
                         if (1 == mp.getLine())
                         {
-                            message = HtmlString.unsafe("Problem character is <span " + SearchUtils.getHighlightStyle() + ">highlighted</span>");
+                            message = DOM.createHtmlFragment("Problem character is ", SearchUtils.highlight("highlighted"));
                             problemLocation = mp.getColumn();
                         }
                         else
