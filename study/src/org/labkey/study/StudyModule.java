@@ -25,6 +25,7 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.admin.FolderSerializationRegistry;
 import org.labkey.api.admin.notification.NotificationService;
+import org.labkey.api.admin.sitevalidation.SiteValidationService;
 import org.labkey.api.attachments.AttachmentParentType;
 import org.labkey.api.attachments.AttachmentService;
 import org.labkey.api.audit.AuditLogService;
@@ -43,8 +44,6 @@ import org.labkey.api.data.views.DataViewService;
 import org.labkey.api.exp.LsidManager;
 import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.api.ExperimentService;
-import org.labkey.api.exp.property.Domain;
-import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.message.digest.ReportAndDatasetChangeDigestProvider;
 import org.labkey.api.migration.DatabaseMigrationService;
@@ -111,10 +110,8 @@ import org.labkey.api.studydesign.query.StudyProductDomainKind;
 import org.labkey.api.studydesign.query.StudyTreatmentDomainKind;
 import org.labkey.api.studydesign.query.StudyTreatmentProductDomainKind;
 import org.labkey.api.usageMetrics.UsageMetricsService;
-import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.JspTestCase;
-import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.SystemMaintenance;
 import org.labkey.api.util.TestContext;
@@ -151,6 +148,7 @@ import org.labkey.study.controllers.reports.ReportsController;
 import org.labkey.study.controllers.security.SecurityController;
 import org.labkey.study.dataset.DataStatesTest;
 import org.labkey.study.dataset.DatasetAuditProvider;
+import org.labkey.study.dataset.DatasetDuplicateKeyValidatorFactory;
 import org.labkey.study.dataset.DatasetNotificationInfoProvider;
 import org.labkey.study.dataset.DatasetSnapshotProvider;
 import org.labkey.study.dataset.DatasetViewProvider;
@@ -167,12 +165,12 @@ import org.labkey.study.model.ParticipantGroupManager;
 import org.labkey.study.model.ParticipantGroupServiceImpl;
 import org.labkey.study.model.ParticipantIdImportHelper;
 import org.labkey.study.model.ProtocolDocumentType;
-import org.labkey.study.model.SecurityType;
 import org.labkey.study.model.SequenceNumImportHelper;
 import org.labkey.study.model.StudyDomainKind;
 import org.labkey.study.model.StudyImpl;
 import org.labkey.study.model.StudyLsidHandler;
 import org.labkey.study.model.StudyManager;
+import org.labkey.study.model.StudyTestHelper;
 import org.labkey.study.model.TestDatasetDomainKind;
 import org.labkey.study.model.VisitDatasetDomainKind;
 import org.labkey.study.model.VisitImpl;
@@ -401,6 +399,10 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         {
             folderRegistry.addFactories(new StudyWriterFactory(), new StudyImporterFactory());
         }
+
+        SiteValidationService validationService = SiteValidationService.get();
+        if (null != validationService)
+            validationService.registerProviderFactory(getName(), new DatasetDuplicateKeyValidatorFactory());
 
         DatasetDefinition.cleanupOrphanedDatasetDomains();
 
@@ -816,6 +818,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 StudyModule.TestCase.class,
                 VisitImpl.TestCase.class,
                 DatasetController.DatasetAuditHistoryScopingTestCase.class,
+                DatasetDuplicateKeyValidatorFactory.TestCase.class,
                 DatasetUpdateService.TestCase.class,
                 DatasetLsidImportHelper.TestCase.class,
                 PublishConfirmContainerScopingTest.class,
@@ -883,8 +886,6 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
 
     public static class TestCase extends Assert
     {
-        private static final String KEY_FIELD = "KeyField";
-
         @Test
         public void testUsageMetrics()
         {
@@ -907,65 +908,39 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         public void testThirdKeyDatasetsByType() throws Exception
         {
             User user = TestContext.get().getUser();
-            Container c = ContainerManager.createContainer(JunitUtil.getTestContainer(), GUID.makeHash(), user);
+            StudyImpl study = StudyTestHelper.createStudy(user, TimepointType.DATE);
             try
             {
-                StudyImpl study = new StudyImpl(c, "Third Key Metrics");
-                study.setTimepointType(TimepointType.DATE);
-                study.setStartDate(new Date());
-                study.setSecurityType(SecurityType.BASIC_WRITE);
-                study = StudyManager.getInstance().createTestStudy(user, study);
-
                 Map<String, Long> expected = getThirdKeyDatasetsByType();
                 int id = 1000;
 
                 for (PropertyType type : List.of(PropertyType.DATE_TIME, PropertyType.DATE, PropertyType.TIME, PropertyType.DOUBLE,
                     PropertyType.FLOAT, PropertyType.DECIMAL, PropertyType.INTEGER, PropertyType.BOOLEAN, PropertyType.STRING))
                 {
-                    createDataset(study, user, type, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(KEY_FIELD));
+                    StudyTestHelper.createDataset(study, user, type, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(StudyTestHelper.KEY_FIELD));
                     expected.merge(type.getXarName(), 1L, Long::sum);
                 }
 
                 // Key name differs in case from the field
-                createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(KEY_FIELD.toUpperCase()));
+                StudyTestHelper.createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(StudyTestHelper.KEY_FIELD.toUpperCase()));
                 expected.merge(PropertyType.INTEGER.getXarName(), 1L, Long::sum);
 
-                createDataset(study, user, PropertyType.STRING, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setUseTimeKeyField(true));
+                StudyTestHelper.createDataset(study, user, PropertyType.STRING, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setUseTimeKeyField(true));
                 expected.merge(TIME_KEY_TYPE, 1L, Long::sum);
 
-                createDataset(study, user, null, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(KEY_FIELD));
+                StudyTestHelper.createDataset(study, user, null, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(StudyTestHelper.KEY_FIELD));
                 expected.merge(UNKNOWN_KEY_TYPE, 1L, Long::sum);
 
                 // Not counted: managed key, demographic, no additional key
-                createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(KEY_FIELD).setKeyManagementType(Dataset.KeyManagementType.RowId));
-                createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setDemographicData(true));
-                createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id));
+                StudyTestHelper.createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setKeyPropertyName(StudyTestHelper.KEY_FIELD).setKeyManagementType(Dataset.KeyManagementType.RowId));
+                StudyTestHelper.createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id).setDemographicData(true));
+                StudyTestHelper.createDataset(study, user, PropertyType.INTEGER, new DatasetDefinition.Builder("ds" + ++id).setDatasetId(id));
 
                 assertEquals(expected, getThirdKeyDatasetsByType());
             }
             finally
             {
-                ContainerManager.delete(c, user);
-            }
-        }
-
-        /** @param keyType type of the KEY_FIELD to add, or null to leave the dataset without that field */
-        private void createDataset(StudyImpl study, User user, @Nullable PropertyType keyType, DatasetDefinition.Builder builder) throws Exception
-        {
-            DatasetDefinition def = builder.setStudy(study).build();
-            StudyManager.getInstance().createDatasetDefinition(user, def);
-            if (keyType != null)
-            {
-                def = StudyManager.getInstance().getDatasetDefinition(study, def.getDatasetId());
-                assertNotNull(def);
-                def.refreshDomain();
-                Domain domain = def.getDomain(true);
-                assertNotNull(domain);
-                DomainProperty p = domain.addProperty();
-                p.setName(KEY_FIELD);
-                p.setPropertyURI(domain.getTypeURI() + "." + KEY_FIELD);
-                p.setRangeURI(keyType.getTypeUri());
-                domain.save(user);
+                ContainerManager.delete(study.getContainer(), user);
             }
         }
     }
