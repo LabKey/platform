@@ -28,6 +28,7 @@ import org.labkey.api.exp.api.ExpMaterial;
 import org.labkey.api.exp.api.ExpObject;
 import org.labkey.api.exp.api.ExpProtocolApplication;
 import org.labkey.api.exp.api.ExpRun;
+import org.labkey.api.security.User;
 import org.labkey.api.util.SafeToRenderEnum;
 
 import java.util.HashMap;
@@ -64,7 +65,7 @@ public enum LSIDRelativizer implements SafeToRenderEnum
             if (o instanceof ExpData data)
             {
                 // Most DataClass data don't have a dataFileUrl, but some do -- like NucSequence imported from a genbank file
-                if (data.getDataFileUrl() == null || data.getDataClass() != null)
+                if (data.getDataFileUrl() == null || data.getDataClass(User.getSearchUser()) != null)
                 {
                     // If we don't have a URL for this data object, we can't use AutoFileLSID. Instead,
                     // try the next best option

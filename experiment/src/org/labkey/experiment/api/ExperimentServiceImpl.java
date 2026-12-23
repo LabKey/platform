@@ -6119,103 +6119,106 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         return getRunsAndRolesUsingInput(material, getTinfoMaterialInput(), "MaterialId", () -> getRunsUsingMaterials(material.getRowId()));
     }
 
-    @Override
-    public List<Long> getDerivationRunIdsForDataClassExport(long dataClassRowId)
+    private static final String RUN_MATERIALS_SQL = """
+        (
+            SELECT pa.RunId, m.Container, m.CpasType FROM exp.ProtocolApplication pa
+            INNER JOIN exp.MaterialInput mi ON mi.TargetApplicationId = pa.RowId
+            INNER JOIN exp.Material m ON mi.MaterialId = m.RowId
+            UNION ALL
+            SELECT pa.RunId, m.Container, m.CpasType FROM exp.ProtocolApplication pa
+            INNER JOIN exp.Material m ON m.SourceApplicationId = pa.RowId
+        ) materials
+        """;
+
+    private static final String RUN_DATA_SQL = """
+        (
+            SELECT pa.RunId, d.Container, d.ClassId FROM exp.ProtocolApplication pa
+            INNER JOIN exp.DataInput di ON di.TargetApplicationId = pa.RowId
+            INNER JOIN exp.Data d ON di.DataId = d.RowId
+            UNION ALL
+            SELECT pa.RunId, d.Container, d.ClassId FROM exp.ProtocolApplication pa
+            INNER JOIN exp.Data d ON d.SourceApplicationId = pa.RowId
+        ) data
+        """;
+
+    /** GH Issue 1754: a run is exported by the folder of its outputs, which can differ from the folder of its inputs */
+    private SQLFragment getRunsForExportSql(Container c, boolean crossFolder)
     {
         SQLFragment sql = SQLFragment.unsafe("""
-            SELECT DISTINCT er.RowId
+            SELECT er.RowId
             FROM exp.ExperimentRun er
-            WHERE er.ProtocolLSID = ?
-            AND er.RowId IN (
+            WHERE er.RowId IN (
                 SELECT pa.RunId FROM exp.ProtocolApplication pa
-                INNER JOIN exp.DataInput di ON di.TargetApplicationId = pa.RowId
-                INNER JOIN exp.Data d ON di.DataId = d.RowId
-                WHERE d.classId = ?
+                INNER JOIN exp.Material m ON m.SourceApplicationId = pa.RowId
+                WHERE m.Container = ?
                 UNION
                 SELECT pa.RunId FROM exp.ProtocolApplication pa
                 INNER JOIN exp.Data d ON d.SourceApplicationId = pa.RowId
-                WHERE d.classId = ?
+                WHERE d.Container = ?
+            )
+            """);
+        sql.add(c);
+        sql.add(c);
+
+        sql.unsafeAppend(crossFolder ? "AND (" : "AND NOT (");
+        sql.unsafeAppend("EXISTS (SELECT 1 FROM ").unsafeAppend(RUN_MATERIALS_SQL).unsafeAppend("WHERE materials.RunId = er.RowId AND materials.Container <> ?)\n");
+        sql.add(c);
+        sql.unsafeAppend("OR EXISTS (SELECT 1 FROM ").unsafeAppend(RUN_DATA_SQL).unsafeAppend("WHERE data.RunId = er.RowId AND data.Container <> ?))\n");
+        sql.add(c);
+
+        return sql;
+    }
+
+    @Override
+    public List<Long> getDerivationRunIdsForDataClassExport(Collection<Long> dataClassRowIds, Container c, boolean crossFolder)
+    {
+        if (dataClassRowIds.isEmpty())
+            return Collections.emptyList();
+
+        SQLFragment sql = getRunsForExportSql(c, crossFolder);
+        sql.unsafeAppend("AND er.ProtocolLSID = ?\n");
+        sql.add(SAMPLE_DERIVATION_PROTOCOL_LSID);
+        sql.unsafeAppend("AND EXISTS (SELECT 1 FROM ").unsafeAppend(RUN_DATA_SQL).unsafeAppend("WHERE data.RunId = er.RowId AND data.ClassId ");
+        getExpSchema().getSqlDialect().appendInClauseSql(sql, dataClassRowIds);
+        // Two checks because Postgres scans both tables in full for a NOT EXISTS over the UNION ALL in RUN_MATERIALS_SQL
+        sql.unsafeAppend("""
             )
             AND NOT EXISTS (
-                SELECT 1 FROM exp.ProtocolApplication pa2
-                INNER JOIN exp.MaterialInput mi ON mi.TargetApplicationId = pa2.RowId
-                WHERE pa2.RunId = er.RowId
+                SELECT 1 FROM exp.ProtocolApplication pa
+                INNER JOIN exp.MaterialInput mi ON mi.TargetApplicationId = pa.RowId
+                WHERE pa.RunId = er.RowId
             )
             AND NOT EXISTS (
-                SELECT 1 FROM exp.Material m
-                INNER JOIN exp.ProtocolApplication pa3 ON m.SourceApplicationId = pa3.RowId
-                WHERE pa3.RunId = er.RowId
+                SELECT 1 FROM exp.ProtocolApplication pa
+                INNER JOIN exp.Material m ON m.SourceApplicationId = pa.RowId
+                WHERE pa.RunId = er.RowId
             )
-            """,
-            SAMPLE_DERIVATION_PROTOCOL_LSID,
-            dataClassRowId,
-            dataClassRowId
-        );
+            """);
 
         return new SqlSelector(getExpSchema(), sql).getArrayList(Long.class);
     }
 
     @Override
-    public List<Long> getDerivationRunIdsForSampleTypesExport(Collection<String> sampleTypeLsids, Container c, boolean includeRunsWithDataIO)
+    public List<Long> getDerivationRunIdsForSampleTypesExport(Collection<String> sampleTypeLsids, Container c, boolean includeRunsWithDataIO, boolean crossFolder)
     {
         if (sampleTypeLsids.isEmpty())
             return Collections.emptyList();
 
-        SQLFragment inClause = getExpSchema().getSqlDialect().appendInClauseSql(new SQLFragment(), sampleTypeLsids);
+        SQLFragment sql = getRunsForExportSql(c, crossFolder);
+        sql.unsafeAppend("AND er.ProtocolLSID IN (?, ?)\n");
+        sql.add(SAMPLE_DERIVATION_PROTOCOL_LSID);
+        sql.add(SAMPLE_ALIQUOT_PROTOCOL_LSID);
+        sql.unsafeAppend("AND EXISTS (SELECT 1 FROM ").unsafeAppend(RUN_MATERIALS_SQL).unsafeAppend("WHERE materials.RunId = er.RowId AND materials.CpasType ");
+        getExpSchema().getSqlDialect().appendInClauseSql(sql, sampleTypeLsids);
+        // OFFSET 0 keeps Postgres from planning a semi join that reads the types' samples from every folder
+        sql.unsafeAppend(" OFFSET 0)\n");
 
-        // Subquery to find runs that use materials from the given sample types and container
-        SQLFragment materialsSubquery = SQLFragment.unsafe("""
-            SELECT pa.RunId FROM exp.ProtocolApplication pa
-            INNER JOIN exp.MaterialInput mi ON mi.TargetApplicationId = pa.RowId
-            INNER JOIN exp.Material m ON mi.MaterialId = m.RowId
-            WHERE m.cpasType """);
-        materialsSubquery.append(inClause);
-        materialsSubquery.unsafeAppend(" AND m.Container = ?\n");
-        materialsSubquery.add(c);
-        materialsSubquery.unsafeAppend("""
-            UNION
-            SELECT pa.RunId FROM exp.ProtocolApplication pa
-            INNER JOIN exp.Material m ON m.SourceApplicationId = pa.RowId
-            WHERE m.cpasType """);
-        materialsSubquery.append(inClause);
-        materialsSubquery.unsafeAppend(" AND m.Container = ?");
-        materialsSubquery.add(c);
-
-        SQLFragment sql = new SQLFragment();
-        sql.unsafeAppend("SELECT DISTINCT er.RowId\nFROM exp.ExperimentRun er\nWHERE er.RowId IN (\n");
-        sql.append(materialsSubquery);
-        sql.unsafeAppend(")\n");
-
-        if (includeRunsWithDataIO)
-        {
-            // Include all derivation and aliquot runs
-            sql.unsafeAppend("AND er.ProtocolLSID IN (?, ?)\n");
-            sql.add(SAMPLE_DERIVATION_PROTOCOL_LSID);
-            sql.add(SAMPLE_ALIQUOT_PROTOCOL_LSID);
-        }
-        else
+        if (!includeRunsWithDataIO)
         {
             // Aliquot runs are always included; derivation runs only if they have no data inputs/outputs
-            sql.unsafeAppend("AND (\n");
-            sql.unsafeAppend("    er.ProtocolLSID = ?\n");
+            sql.unsafeAppend("AND (er.ProtocolLSID = ? OR NOT EXISTS (SELECT 1 FROM ");
             sql.add(SAMPLE_ALIQUOT_PROTOCOL_LSID);
-            sql.unsafeAppend("    OR (\n");
-            sql.unsafeAppend("        er.ProtocolLSID = ?\n");
-            sql.add(SAMPLE_DERIVATION_PROTOCOL_LSID);
-            sql.unsafeAppend("""
-                            AND NOT EXISTS (
-                                SELECT 1 FROM exp.ProtocolApplication pa2
-                                INNER JOIN exp.DataInput di ON di.TargetApplicationId = pa2.RowId
-                                WHERE pa2.RunId = er.RowId
-                            )
-                            AND NOT EXISTS (
-                                SELECT 1 FROM exp.Data d
-                                INNER JOIN exp.ProtocolApplication pa3 ON d.SourceApplicationId = pa3.RowId
-                                WHERE pa3.RunId = er.RowId
-                            )
-                        )
-                    )
-                    """);
+            sql.unsafeAppend(RUN_DATA_SQL).unsafeAppend("WHERE data.RunId = er.RowId))");
         }
 
         return new SqlSelector(getExpSchema(), sql).getArrayList(Long.class);
@@ -9974,7 +9977,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         return new Pair<>(sampleTypes, dataClasses);
     }
 
-    public boolean hasMissingRequiredParent(String parentCpasType, String childCpasType, boolean isSampleParent, boolean isSampleChild)
+    private boolean hasMissingRequiredParent(String parentCpasType, String childCpasType, boolean isSampleParent, boolean isSampleChild, @Nullable Collection<String> containerIds)
     {
         TableInfo protocolAppTableInfo = getTinfoProtocolApplication();
         TableInfo dataTableInfo = isSampleChild ? getTinfoMaterial() : getTinfoData();
@@ -9991,6 +9994,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             totalSql.unsafeAppend(" AND cur.rowId = cur.rootmaterialrowid"); // exclude aliquots
         }
+        if (containerIds != null)
+            totalSql.unsafeAppend(" AND cur.container ").appendInClause(containerIds, dataTableInfo.getSqlDialect());
 
         Long totalCount = new SqlSelector(dataTableInfo.getSchema(), totalSql).getObject(Long.class);
 
@@ -10017,6 +10022,8 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         {
             sql.unsafeAppend(" AND cur.rowId = cur.rootmaterialrowid"); // exclude aliquots
         }
+        if (containerIds != null)
+            sql.unsafeAppend(" AND cur.container ").appendInClause(containerIds, dataTableInfo.getSqlDialect());
 
         Long withParentCount = new SqlSelector(dataTableInfo.getSchema(), sql).getObject(Long.class);
 
@@ -10024,6 +10031,12 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     }
 
     public String getInvalidRequiredImportAliasUpdate(String dataTypeLsid, boolean isSampleType, Map<String, Map<String, Object>> newAliases, Set<String> existingRequiredInputs, Container c, User ignoredU)
+    {
+        return getInvalidRequiredImportAliasUpdate(dataTypeLsid, isSampleType, newAliases, existingRequiredInputs, c, (Collection<String>) null);
+    }
+
+    /** @param containerIds the folders whose rows are checked, or null for all */
+    public String getInvalidRequiredImportAliasUpdate(String dataTypeLsid, boolean isSampleType, Map<String, Map<String, Object>> newAliases, Set<String> existingRequiredInputs, Container c, @Nullable Collection<String> containerIds)
     {
         for (Map.Entry<String, Map<String, Object>> newEntry : newAliases.entrySet())
         {
@@ -10046,7 +10059,7 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
                     if (dataClassParent != null)
                         parentCpas = dataClassParent.getLSID();
                 }
-                if (hasMissingRequiredParent(parentCpas, dataTypeLsid, isParentSamples, isSampleType))
+                if (hasMissingRequiredParent(parentCpas, dataTypeLsid, isParentSamples, isSampleType, containerIds))
                     return dataTypeName;
             }
         }

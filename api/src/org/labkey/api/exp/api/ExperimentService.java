@@ -895,11 +895,17 @@ public interface ExperimentService extends ExperimentRunTypeSource
 
     List<? extends ExpRun> getRunsUsingDataClasses(Collection<ExpDataClass> dataClasses);
 
-    /** Get derivation run IDs for a data class — runs with SAMPLE_DERIVATION_PROTOCOL that have no material inputs/outputs */
-    List<Long> getDerivationRunIdsForDataClassExport(long dataClassRowId);
+    /**
+     * Get derivation run IDs that have no material inputs/outputs, use any of the data classes, and have an output in the container
+     * @param crossFolder true for the runs that also have an input or output in another container, false for those that don't
+     */
+    List<Long> getDerivationRunIdsForDataClassExport(Collection<Long> dataClassRowIds, Container c, boolean crossFolder);
 
-    /** Get derivation/aliquot run IDs for sample types — filtered by protocol and optionally excluding runs with data inputs/outputs */
-    List<Long> getDerivationRunIdsForSampleTypesExport(Collection<String> sampleTypeLsids, Container c, boolean includeRunsWithDataIO);
+    /**
+     * Get derivation/aliquot run IDs that use any of the sample types and have an output in the container, optionally excluding runs with data inputs/outputs
+     * @param crossFolder true for the runs that also have an input or output in another container, false for those that don't
+     */
+    List<Long> getDerivationRunIdsForSampleTypesExport(Collection<String> sampleTypeLsids, Container c, boolean includeRunsWithDataIO, boolean crossFolder);
 
     /**
      * @return the subset of these runs which are supposed to be deleted when one of their inputs is deleted.

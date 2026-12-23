@@ -24,8 +24,10 @@ import org.labkey.api.admin.FolderWriterFactory;
 import org.labkey.api.attachments.AttachmentArchiveWriter;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.Sort;
+import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.api.ExpDataClass;
@@ -36,15 +38,15 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.writer.VirtualFile;
-import org.labkey.experiment.XarExporter;
 import org.labkey.experiment.api.ExpDataClassAttachmentParent;
 import org.labkey.experiment.xar.XarExportSelection;
 
-import java.io.OutputStream;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public abstract class DataClassFolderWriter extends AbstractExpFolderWriter
 {
@@ -63,11 +65,8 @@ public abstract class DataClassFolderWriter extends AbstractExpFolderWriter
         // during import we want all data to be imported via the query update service and any lineage will be wired up
         // by the runs XAR.
         XarExportSelection typesSelection = new XarExportSelection();
-        XarExportSelection runsSelection = new XarExportSelection();
         Set<ExpDataClass> dataClasses = new HashSet<>();
         _exportPhiLevel = ctx.getPhiLevel();
-        boolean exportTypes = false;
-        boolean exportRuns = false;
         boolean exportDataClassData = ctx.getDataTypes().contains(FolderArchiveDataTypes.DATA_CLASS_DATA);
         VirtualFile xarDir = vf.getDir(DEFAULT_DIRECTORY);
 
@@ -89,50 +88,39 @@ public abstract class DataClassFolderWriter extends AbstractExpFolderWriter
 
             dataClasses.add(dataClass);
             typesSelection.addDataClass(dataClass);
-            exportTypes = true;
-
-            // get the list of derivation runs for this data class — only sample derivation protocol runs
-            // with no material inputs/outputs (those are handled by the sample type writer)
-            // Sample derivation protocols involving data classes can be either to/from another data
-            //   class or also to/from a sample type. If it's the latter, we will let the sample writer handle it
-            //   since on import, data classes run before sample types.
-            if (exportDataClassData)
-            {
-                List<Long> exportedRunIds = ExperimentService.get().getDerivationRunIdsForDataClassExport(dataClass.getRowId());
-
-                if (!exportedRunIds.isEmpty())
-                {
-                    runsSelection.addRunIds(exportedRunIds);
-                    exportRuns = true;
-                }
-            }
         }
 
         // UNDONE: The other exporters use FOLDER_RELATIVE, but it wants to use ${AutoFileLSID} replacements for DataClass LSIDs when exporting the TSV data.. see comment in ExportLsidDataColumn
         _relativizedLSIDs = ctx.getRelativizedLSIDs();
         // create the XAR which contains the sample type and data class definitions
-        if (exportTypes)
-        {
-            XarExporter exporter = new XarExporter(_relativizedLSIDs, typesSelection, ctx.getUser(), XAR_TYPES_XML_NAME, ctx.getLogger(), ctx.getContainer());
-            try (OutputStream fOut = xarDir.getOutputStream(XAR_TYPES_NAME))
-            {
-                exporter.writeAsArchive(fOut);
-            }
-        }
+        if (!dataClasses.isEmpty())
+            writeXar(ctx, typesSelection, xarDir, XAR_TYPES_NAME);
 
-        // create the XAR which contains any derivation protocol runs
-        if (exportRuns)
-        {
-            XarExporter exporter = new XarExporter(_relativizedLSIDs, runsSelection, ctx.getUser(), XAR_RUNS_XML_NAME, ctx.getLogger(), ctx.getContainer());
-            try (OutputStream fOut = xarDir.getOutputStream(XAR_RUNS_NAME))
-            {
-                exporter.writeAsArchive(fOut);
-            }
-        }
-
-        // write the data class data as .tsv files
         if (exportDataClassData)
+        {
+            List<ExpDataClass> projectClasses = getProjectTypes(c, ctx.getUser(), ctx.getLogger(), dataClasses, project -> ExperimentService.get().getDataClasses(project, false))
+                    .stream().filter(dataClass -> !EXCLUDED_TYPES.contains(dataClass.getName())).toList();
+
+            // get the list of derivation runs for these data classes — only sample derivation protocol runs
+            // with no material inputs/outputs (those are handled by the sample type writer)
+            // Sample derivation protocols involving data classes can be either to/from another data
+            //   class or also to/from a sample type. If it's the latter, we will let the sample writer handle it
+            //   since on import, data classes run before sample types.
+            Set<Long> dataClassIds = Stream.concat(dataClasses.stream(), projectClasses.stream()).map(ExpDataClass::getRowId).collect(Collectors.toSet());
+            ExperimentService service = ExperimentService.get();
+            writeRunsXar(ctx, service.getDerivationRunIdsForDataClassExport(dataClassIds, c, false), xarDir, XAR_RUNS_NAME);
+            writeRunsXar(ctx, service.getDerivationRunIdsForDataClassExport(dataClassIds, c, true), xarDir, XAR_CROSS_FOLDER_RUNS_NAME);
+
+            // write the data class data as .tsv files
+            if (!projectClasses.isEmpty())
+            {
+                TableInfo data = service.getTinfoData();
+                Set<Long> classIdsWithRows = new HashSet<>(new SqlSelector(data.getSchema(),
+                        new SQLFragment("SELECT DISTINCT ClassId FROM ").append(data).append(" WHERE Container = ?").add(c)).getArrayList(Long.class));
+                projectClasses.stream().filter(dataClass -> classIdsWithRows.contains(dataClass.getRowId())).forEach(dataClasses::add);
+            }
             writeDataClassDataFiles(dataClasses, ctx, xarDir);
+        }
 
         exportContext.setDataClassXarCreated(true);
     }

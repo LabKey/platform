@@ -15,6 +15,7 @@
  */
 package org.labkey.experiment.samples;
 
+import org.apache.logging.log4j.Logger;
 import org.labkey.api.admin.BaseFolderWriter;
 import org.labkey.api.admin.FolderExportContext;
 import org.labkey.api.admin.LoggerGetter;
@@ -42,6 +43,7 @@ import org.labkey.api.data.WrappedColumnInfo;
 import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.api.ColumnExporter;
+import org.labkey.api.exp.api.ExpObject;
 import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.exp.query.ExpMaterialTable;
 import org.labkey.api.exp.query.SamplesSchema;
@@ -50,18 +52,24 @@ import org.labkey.api.query.AliasedColumn;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.security.User;
+import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.writer.VirtualFile;
+import org.labkey.experiment.XarExporter;
 import org.labkey.experiment.api.AliasInsertHelper;
+import org.labkey.experiment.xar.XarExportSelection;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.labkey.experiment.samples.SampleTypeFolderWriter.getAliquotedFromNameColumn;
@@ -70,6 +78,7 @@ public abstract class AbstractExpFolderWriter extends BaseFolderWriter implement
 {
     public static final String XAR_RUNS_NAME = "runs.xar";                      // the file which contains the derivation runs for sample types and data classes
     public static final String XAR_RUNS_XML_NAME = XAR_RUNS_NAME + ".xml";
+    public static final String XAR_CROSS_FOLDER_RUNS_NAME = "cross_folder_runs.xar";    // derivation runs with an input or output in another folder
 
     protected PHI _exportPhiLevel = PHI.NotPHI;
     protected LSIDRelativizer.RelativizedLSIDs _relativizedLSIDs;
@@ -90,6 +99,54 @@ public abstract class AbstractExpFolderWriter extends BaseFolderWriter implement
         {
             ctx.addContext(ExpExportContext.class, new ExpExportContext(ctx.getUser(), ctx.getContainer(), ctx.getDataTypes(), null, ctx.getLoggerGetter()));
         }
+    }
+
+    /**
+     * GH Issue 1754: the project's types that a sub-project can have data for.
+     * Skips a type with the same name as one of the sub-project's own, since archives identify types by name.
+     */
+    static <T extends ExpObject> List<T> getProjectTypes(Container c, User user, Logger log, Collection<T> folderTypes, Function<Container, Collection<? extends T>> typesFn)
+    {
+        Container project = c.getProject();
+        if (project == null || project.equals(c))
+            return List.of();
+
+        if (!project.hasPermission(user, ReadPermission.class))
+        {
+            log.warn("No permission to read {}, so data in {} for its sample types and sources will be skipped.", project.getPath(), c.getPath());
+            return List.of();
+        }
+
+        Set<String> folderTypeNames = folderTypes.stream().map(ExpObject::getName).collect(Collectors.toCollection(CaseInsensitiveHashSet::new));
+        List<T> projectTypes = new ArrayList<>();
+        for (T type : typesFn.apply(project))
+        {
+            if (!folderTypeNames.contains(type.getName()))
+                projectTypes.add(type);
+            else
+                log.warn("{} has its own '{}', so any data there for the one in {} will be skipped.", c.getPath(), type.getName(), project.getPath());
+        }
+        return projectTypes;
+    }
+
+    protected void writeXar(FolderExportContext ctx, XarExportSelection selection, VirtualFile dir, String fileName) throws Exception
+    {
+        boolean omitForeignDetails = XAR_CROSS_FOLDER_RUNS_NAME.equals(fileName);
+        XarExporter exporter = new XarExporter(_relativizedLSIDs, selection, ctx.getUser(), fileName + ".xml", ctx.getLogger(), ctx.getContainer(), omitForeignDetails);
+        try (OutputStream fOut = dir.getOutputStream(fileName))
+        {
+            exporter.writeAsArchive(fOut);
+        }
+    }
+
+    protected void writeRunsXar(FolderExportContext ctx, List<Long> runIds, VirtualFile dir, String fileName) throws Exception
+    {
+        if (runIds.isEmpty())
+            return;
+
+        XarExportSelection selection = new XarExportSelection();
+        selection.addRunIds(runIds);
+        writeXar(ctx, selection, dir, fileName);
     }
 
     protected void writeTsv(TableInfo tinfo, Collection<ColumnInfo> columns, SimpleFilter filter, Sort sort, VirtualFile dir, String baseName) throws IOException
