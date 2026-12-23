@@ -382,6 +382,7 @@ import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.DOM.cl;
 import static org.labkey.query.MetadataTableJSON.getTableType;
 import static org.labkey.query.MetadataTableJSON.parseDocument;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 @SuppressWarnings("DefaultAnnotationParam")
 
@@ -793,7 +794,7 @@ public class QueryController extends SpringActionController
                             }
                             catch (Exception e)
                             {
-                                status = FONT(cl("labkey-error"), "disconnected");
+                                status = FONT(errorClass(), "disconnected");
                             }
 
                             return Stream.of(

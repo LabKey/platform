@@ -281,7 +281,7 @@ public class ExternalScriptEngineReport extends ScriptEngineReport implements At
     {
         LOG.warn("Error executing script", e);
         return new HtmlView(DOM.createHtmlFragment(
-            DOM.SPAN(DOM.cl("labkey-error"), "Error executing command"),
+            DOM.SPAN(DOM.LK.errorClass(), "Error executing command"),
             DOM.PRE(e.getMessage())
         ));
     }

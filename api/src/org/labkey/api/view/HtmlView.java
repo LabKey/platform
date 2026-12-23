@@ -107,7 +107,7 @@ public class HtmlView extends WebPartView<Object>
     }
 
     public static HtmlView err(String error) {
-        return new HtmlView(DOM.SPAN(DOM.cl("labkey-error"), error));
+        return new HtmlView(DOM.SPAN(DOM.LK.errorClass(), error));
     }
 
     public HtmlView(String title, HtmlString html)

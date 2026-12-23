@@ -467,6 +467,7 @@ import static org.labkey.api.view.FolderManagement.NOT_ROOT;
 import static org.labkey.api.view.FolderManagement.PROJECTS_ONLY;
 import static org.labkey.api.view.FolderManagement.ROOT;
 import static org.labkey.api.view.FolderManagement.addTab;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 public class AdminController extends SpringActionController
 {
@@ -3049,7 +3050,7 @@ public class AdminController extends SpringActionController
                 SPAN(at(style, "display:none; margin-left:8px;").id("cacheSpinner"),
                     SPAN(at(style, "display:inline-block; width:14px; height:14px; border:2px solid #ccc; border-top-color:#333; border-radius:50%; animation:lk-spin 0.7s linear infinite; vertical-align:middle;"))),
                 STYLE("@keyframes lk-spin { to { transform: rotate(360deg); } }"),
-                DIV(cl("labkey-error").at(style, "display:none;").id("cacheError"))
+                DIV(errorClass().at(style, "display:none;").id("cacheError"))
             ));
 
             html.append(createHtmlFragment(BR(), BR()));
@@ -3144,7 +3145,7 @@ public class AdminController extends SpringActionController
                             longCells(limit, maxSize, stat.getSize(), stat.getGets(), stat.getMisses(), stat.getPuts(), stat.getExpirations(), stat.getEvictions(), stat.getRemoves(), stat.getClears()),
                             doubleCell(stat.getMissRatio()),
                             TD(A(cl("labkey-text-link").at(href, "#").id(clearId), "Clear")),
-                            null != limit && maxSize >= limit ? TD(SPAN(cl("labkey-error"), "This cache has been limited")) : null
+                            null != limit && maxSize >= limit ? TD(SPAN(errorClass(), "This cache has been limited")) : null
                         );
                     }),
                     TR(cl("labkey-row"),
@@ -3340,7 +3341,7 @@ public class AdminController extends SpringActionController
                             TD(status.description()),
                             status.isSet()
                                     ? TD(status.source())
-                                    : TD(SPAN(cl("labkey-error"), "Not configured"))
+                                    : TD(SPAN(errorClass(), "Not configured"))
                         )));
             return new HtmlView(table);
         }

@@ -118,8 +118,8 @@ import static org.labkey.api.util.DOM.BR;
 import static org.labkey.api.util.DOM.DIV;
 import static org.labkey.api.util.DOM.FONT;
 import static org.labkey.api.util.DOM.SCRIPT;
-import static org.labkey.api.util.DOM.cl;
 import static org.labkey.api.util.DOM.createHtml;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 @RequiresPermission(InsertPermission.class)
 public class UploadWizardAction<FormType extends AssayRunUploadForm<ProviderType>, ProviderType extends AssayProvider> extends FormViewAction<FormType>
@@ -1200,7 +1200,7 @@ public class UploadWizardAction<FormType extends AssayRunUploadForm<ProviderType
                 return createHtml(
                     DIV(
                         FONT(
-                            cl("labkey-error"),
+                            errorClass(),
                             DIV("Transform Script Error"),
                             BR(),
                             DIV(HtmlString.unsafe(errors.getFieldError("transform").getDefaultMessage()))

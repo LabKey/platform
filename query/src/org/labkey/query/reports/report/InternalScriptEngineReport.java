@@ -94,7 +94,7 @@ public class InternalScriptEngineReport extends ScriptEngineReport
             errors.add(error2);
 
             HttpView<?> errView = new HtmlView(DOM.createHtmlFragment(
-                DOM.SPAN(DOM.cl("labkey-error"), error1),
+                DOM.SPAN(DOM.LK.errorClass(), error1),
                 DOM.PRE(e.getMessage())
             ));
             view.addView(errView);

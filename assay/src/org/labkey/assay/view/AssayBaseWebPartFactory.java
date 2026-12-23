@@ -107,7 +107,7 @@ public abstract class AssayBaseWebPartFactory extends BaseWebPartFactory
         {
             view = new HtmlView(DOM.createHtmlFragment(
                 "This webpart does not reference a valid assay or provider.  Please customize this webpart.  ",
-                DOM.SPAN(DOM.cl("labkey-error"), e.getMessage())
+                DOM.SPAN(DOM.LK.errorClass(), e.getMessage())
             ));
             view.setTitle(getName());
         }

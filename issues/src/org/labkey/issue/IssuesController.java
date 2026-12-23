@@ -704,7 +704,7 @@ public class IssuesController extends SpringActionController
                 "issues",
                 IssuesQuerySchema.TableType.IssueListDef.name())).build();
 
-        return DOM.SPAN(at(DOM.cl("labkey-error")), warningMessage, DOM.P(), button);
+        return DOM.SPAN(DOM.LK.errorClass(), warningMessage, DOM.P(), button);
     }
 
     public static class IssuesApiForm extends SimpleApiJsonForm implements HasViewContext

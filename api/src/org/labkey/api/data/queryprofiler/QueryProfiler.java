@@ -417,7 +417,7 @@ public class QueryProfiler
 
             if (null == tracker)
             {
-                return new HtmlView(DOM.DIV(DOM.cl("labkey-error"), "Error: That query no longer exists"));
+                return new HtmlView(DOM.DIV(DOM.LK.errorClass(), "Error: That query no longer exists"));
             }
 
             HttpView<?> result = new HtmlView(DOM.DIV(
@@ -481,7 +481,7 @@ public class QueryProfiler
             QueryTracker tracker = _queries.get(sqlHash);
 
             if (null == tracker)
-                return new HtmlView(DOM.P(DOM.cl("labkey-error"), "Error: That query no longer exists"));
+                return new HtmlView(DOM.P(DOM.LK.errorClass(), "Error: That query no longer exists"));
 
             String unavailableReason = tracker.getExecutionPlanUnavailableReason(type);
             if (null != unavailableReason)

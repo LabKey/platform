@@ -58,7 +58,7 @@ public class IssuesListView extends VBox
                         deleteParameter(legacySettings.param(QueryParam.viewName)).
                         addParameter(settings.param(QueryParam.viewName), legacySettings.getViewName());
 
-                HtmlView warning = new HtmlView(DOM.SPAN(DOM.cl("labkey-error"),
+                HtmlView warning = new HtmlView(DOM.SPAN(DOM.LK.errorClass(),
                         "The specified URL contains an obsolete viewName parameter and is being ignored. Please update your bookmark to this new URL : ",
                         DOM.A(DOM.at(DOM.Attribute.target, "blank", DOM.Attribute.href, url.getLocalURIString()), url.getURIString())
                 ));

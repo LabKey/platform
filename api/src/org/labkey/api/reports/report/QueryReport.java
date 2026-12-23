@@ -118,7 +118,7 @@ public class QueryReport extends AbstractReport
 
             if (!sb.isEmpty())
             {
-                return new HtmlView(DOM.SPAN(DOM.cl("labkey-error"), HtmlString.of(sb.toString(), true)));
+                return new HtmlView(DOM.SPAN(DOM.LK.errorClass(), HtmlString.of(sb.toString(), true)));
             }
             return null;
         }
