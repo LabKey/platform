@@ -324,15 +324,17 @@ public interface AuthenticationProvider
         private final @Nullable ValidEmail _email;                                        // Valid email address of the authenticated user
         private final @Nullable User _user;
         private final @Nullable FailureReason _failureReason;
+        private final @Nullable User _passwordChangeUser;                                 // Failure whose credentials were correct, but the password must be changed
 
         private @Nullable AuthenticationValidator _validator = null;
-        private @Nullable ActionURL _redirectURL = null;
         private @NotNull Map<String, String> _userAttributeMap = Collections.emptyMap();  // A case-insensitive map of attribute names and values associated with the user
         private @NotNull Map<String, Object> _authenticationProperties = Collections.emptyMap();
         private boolean _requireSecondary = true;                                         // Require secondary authentication
         private boolean _reauth = false;
         private @Nullable String _successDetails = null;                                  // An optional string describing how successful authentication took place, which will
                                                                                           // appear in the audit log. If null, the configuration's description will be used.
+        private @Nullable User _failureOwner = null;                                      // On failure, the account the rejected credential belongs to, if known
+        private @Nullable String _failureDetails = null;
 
         private AuthenticationResponse(@NotNull PrimaryAuthenticationConfiguration<?> configuration, @Nullable ValidEmail email, @Nullable User user)
         {
@@ -341,14 +343,16 @@ public interface AuthenticationProvider
             _email = email;
             _successDetails = "the \"" + configuration.getDescription() + "\" configuration";
             _failureReason = null;
+            _passwordChangeUser = null;
         }
 
-        private AuthenticationResponse(@NotNull PrimaryAuthenticationConfiguration<?> configuration, @NotNull FailureReason failureReason)
+        private AuthenticationResponse(@NotNull PrimaryAuthenticationConfiguration<?> configuration, @Nullable User passwordChangeUser, @NotNull FailureReason failureReason)
         {
             _configuration = configuration;
             _user = null;
             _email = null;
             _failureReason = failureReason;
+            _passwordChangeUser = passwordChangeUser;
         }
 
         public static AuthenticationResponse success(@NotNull PrimaryAuthenticationConfiguration<?> configuration, @NotNull ValidEmail email)
@@ -363,7 +367,14 @@ public interface AuthenticationProvider
 
         public static AuthenticationResponse failure(@NotNull PrimaryAuthenticationConfiguration<?> configuration, @NotNull FailureReason failureReason)
         {
-            return new AuthenticationResponse(configuration, failureReason);
+            return new AuthenticationResponse(configuration, null, failureReason);
+        }
+
+        /** The user proved the password, but it's expired or too weak, so login must go through a password change */
+        public static AuthenticationResponse passwordChangeRequired(@NotNull PrimaryAuthenticationConfiguration<?> configuration, @NotNull FailureReason failureReason, @NotNull User user)
+        {
+            assert null != failureReason.getAssociatedStatus() && failureReason.getAssociatedStatus().isPasswordChangeRequired();
+            return new AuthenticationResponse(configuration, user, failureReason);
         }
 
         public boolean isAuthenticated()
@@ -407,15 +418,9 @@ public interface AuthenticationProvider
             return this;
         }
 
-        public @Nullable ActionURL getRedirectURL()
+        public @Nullable User getPasswordChangeUser()
         {
-            return _redirectURL;
-        }
-
-        public AuthenticationResponse setRedirectURL(@Nullable ActionURL redirectURL)
-        {
-            _redirectURL = redirectURL;
-            return this;
+            return _passwordChangeUser;
         }
 
         /**
@@ -461,6 +466,24 @@ public interface AuthenticationProvider
             return this;
         }
 
+        public @Nullable User getFailureOwner()
+        {
+            return _failureOwner;
+        }
+
+        public @Nullable String getFailureDetails()
+        {
+            return _failureDetails;
+        }
+
+        /** Names the account and credential in the failure's audit event; never shown to the client */
+        public AuthenticationResponse setFailureOwner(@Nullable User owner, @Nullable String details)
+        {
+            _failureOwner = owner;
+            _failureDetails = details;
+            return this;
+        }
+
         public boolean requireSecondary()
         {
             return _requireSecondary;
@@ -502,6 +525,14 @@ public interface AuthenticationProvider
             {
                 // This override prevents logging a strange "apikey@domain.com"-type failure message. Invalid API key
                 // means email is unknown, so always return null.
+                return null;
+            }
+        },
+        expiredApiKey(ReportType.onFailure, "expired API key", AuthenticationStatus.ExpiredApiKey) {
+            @Override
+            public @Nullable String getEmailAddress(ValidEmail email)
+            {
+                // The id is "apikey"; the response's failure owner names the account instead
                 return null;
             }
         };

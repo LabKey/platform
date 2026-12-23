@@ -188,6 +188,7 @@ import org.labkey.api.util.StartupListener;
 import org.labkey.api.util.SystemMaintenance;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.UsageReportingLevel;
+import org.labkey.api.util.emailTemplate.EmailTemplateService;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.vcs.VcsService;
 import org.labkey.api.view.ActionURL;
@@ -284,6 +285,7 @@ import org.labkey.core.project.FolderNavigationForm;
 import org.labkey.core.qc.CoreQCStateHandler;
 import org.labkey.core.qc.DataStateImporter;
 import org.labkey.core.qc.DataStateWriter;
+import org.labkey.core.query.ApiKeysTableInfo;
 import org.labkey.core.query.AttachmentAuditProvider;
 import org.labkey.core.query.CoreQuerySchema;
 import org.labkey.core.query.PostgresTableSizesTable;
@@ -505,6 +507,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         CoreScriptEngineProviders.register();
         DocumentConversionService.setInstance(new DocumentConversionServiceImpl());
         DbLoginService.setInstance(new DbLoginManager());
+        EmailTemplateService.get().registerTemplate(DbLoginManager.PasswordChangedEmailTemplate.class);
 
         try
         {
@@ -1504,6 +1507,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         // Must be mutable since we add the dialect tests below
         Set<Class<?>> testClasses = Sets.newHashSet
         (
+            ApiKeysTableInfo.TestCase.class,
             AdminController.CspReportTestCase.class,
             AdminController.SchemaVersionTestCase.class,
             AdminController.SerializationTest.class,
@@ -1529,6 +1533,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             LoggingTestCase.class,
             LoginAttemptDisableLoginProvider.TestCase.class,
             LoginController.ChangePasswordTestCase.class,
+            LoginController.ResetPasswordTestCase.class,
             LoginController.TestCase.class,
             MarkdownTestCase.class,
             ModuleInfoTestCase.class,

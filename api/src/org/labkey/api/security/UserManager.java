@@ -100,6 +100,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.labkey.api.security.permissions.AbstractActionPermissionTest.APPLICATION_ADMIN_EMAIL;
@@ -609,19 +610,37 @@ public class UserManager
         void complete(int count);
     }
 
-    public static void handleSessionsForUser(@Nullable User user, SessionHandler handler)
+    public static void handleSessionsForUser(@NotNull User user, SessionHandler handler)
+    {
+        handleSessions(info -> info.user().equals(user), "user " + user, handler);
+    }
+
+    public static void handleAllSessions(SessionHandler handler)
+    {
+        handleSessions(info -> true, "all users", handler);
+    }
+
+    private static void handleSessions(Predicate<SessionInformation> filter, String description, SessionHandler handler)
     {
         MutableInt count = new MutableInt();
 
         Set<SessionInformation> infos = _activeSessions.values().stream()
-            .filter(info -> info.user().equals(user))
+            .filter(filter)
             .collect(Collectors.toSet());
-        LOG.debug("Handling the following sessions for user {}: [{}]", user, infos.stream()
+        LOG.debug("Handling the following sessions for {}: [{}]", description, infos.stream()
             .map(info -> info.session().getId())
             .collect(Collectors.joining(", ")));
         infos.forEach(info -> {
-            if (handler.handleSession(info.session()))
-                count.increment();
+            try
+            {
+                if (handler.handleSession(info.session()))
+                    count.increment();
+            }
+            catch (IllegalStateException e)
+            {
+                // Invalidated since the snapshot; skip it rather than abandon every other session
+                LOG.debug("Skipping invalidated session {}", info.session().getId());
+            }
         });
 
         handler.complete(count.intValue());
