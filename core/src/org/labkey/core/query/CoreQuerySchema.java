@@ -895,6 +895,36 @@ public class CoreQuerySchema extends UserSchema
             }
         }
 
+        private record JoinCase(Set<String> columns, boolean joinsParents) {}
+
+        @Test
+        public void testAttachmentsParentJoin()
+        {
+            CoreQuerySchema schema = new CoreQuerySchema(getAdmin(), ContainerManager.getRoot());
+            TableInfo attachments = Objects.requireNonNull(schema.getTable(ATTACHMENTS_TABLE_NAME, new ContainerFilter.AllFolders(getAdmin())));
+
+            for (JoinCase testCase : List.of(
+                new JoinCase(Set.of(), true),
+                new JoinCase(Set.of("RowId", "ParentType", "Size"), false),
+                new JoinCase(Set.of("RowId", "ParentDescription"), true),
+                new JoinCase(Set.of("RowId", "orphaned"), true),
+                new JoinCase(Set.of("RowId", "ContainerMismatch"), true)))
+            {
+                Set<FieldKey> cols = testCase.columns().stream().map(FieldKey::fromParts).collect(Collectors.toSet());
+                String sql = attachments.getFromSQL("t", cols).getRawSQL();
+                assertEquals(testCase.toString(), testCase.joinsParents(), sql.contains("LEFT JOIN"));
+            }
+
+            // The join must neither drop nor duplicate attachments
+            Set<String> withoutJoin = PageFlowUtil.set("RowId", "ParentType");
+            Set<String> withJoin = PageFlowUtil.set("RowId", "ParentType", "Orphaned");
+            assertEquals(new TableSelector(attachments, withJoin).getMapCollection().size(), new TableSelector(attachments, withoutJoin).getMapCollection().size());
+
+            // A filter on a parent column must bring in the join even when that column isn't selected
+            SimpleFilter notOrphaned = new SimpleFilter(FieldKey.fromParts("Orphaned"), false);
+            new TableSelector(attachments, withoutJoin, notOrphaned, null).getMapCollection();
+        }
+
         private static Set<Integer> userIds(Collection<? extends UserPrincipal> users)
         {
             return users.stream().map(UserPrincipal::getUserId).collect(Collectors.toSet());

@@ -123,6 +123,7 @@ import org.labkey.api.study.Study;
 import org.labkey.api.study.actions.TransformResultsAction;
 import org.labkey.api.study.publish.StudyPublishService;
 import org.labkey.api.util.ContainerTree;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.PageFlowUtil;
@@ -581,14 +582,14 @@ public class AssayController extends SpringActionController
             ActionURL copyHereURL = urlProvider(AssayUrls.class).getDesignerURL(form.getContainer(), _protocol, true, null);
             HtmlView fileTree = new HtmlView(HtmlStringBuilder
                 .unsafe("<table><tr><td><b>Select destination folder:</b></td></tr>")
-                .append(tree.getHtmlString())
+                .append(tree)
                 .unsafeAppend("</table>")
-                .getHtmlString()
             );
-            HtmlView bbar = HtmlView.unsafe(
-            PageFlowUtil.button("Cancel").href(new ActionURL(AssayRunsAction.class, getContainer()).addParameter("rowId", _protocol.getRowId())) + " " +
-                    (form.getContainer().hasPermission(getUser(), InsertPermission.class) ? PageFlowUtil.button("Copy to Current Folder").href(copyHereURL) : "")
-            );
+            HtmlView bbar = new HtmlView(DOM.createHtmlFragment(
+                PageFlowUtil.button("Cancel").href(new ActionURL(AssayRunsAction.class, getContainer()).addParameter("rowId", _protocol.getRowId())),
+                " ",
+                form.getContainer().hasPermission(getUser(), InsertPermission.class) ? PageFlowUtil.button("Copy to Current Folder").href(copyHereURL) : null
+            ));
             setHelpTopic("manageAssayDesign");
             return new VBox(bbar, fileTree, bbar);
         }

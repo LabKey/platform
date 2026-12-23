@@ -145,7 +145,6 @@ import org.labkey.api.util.Compress;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
-import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.JunitUtil;
@@ -529,12 +528,9 @@ public class CoreController extends SpringActionController
                 ZipUtil.zipToStream(getViewContext().getResponse(), file, false);
             else
             {
-                // If the URL has requested that the content be sent inline or not (instead of as an attachment), respect that
-                // Otherwise, default to sending as attachment
-                boolean canInline = MimeMap.DEFAULT.canInlineFor(file.getName());
-                // Default to rendering inline when possible, but let caller force download as an attachment
-                boolean asAttachment = !canInline || (form.getInline() != null && !form.getInline().booleanValue());
-                PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), asAttachment);
+                // GH Issue 1972: download unless the URL asks for inline=true and the type may open in the browser
+                boolean inline = Boolean.TRUE.equals(form.getInline()) && MimeMap.DEFAULT.allowInlineForFilenameDefault(file.getName());
+                PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), !inline);
             }
             return null;
         }
@@ -657,7 +653,7 @@ public class CoreController extends SpringActionController
             else
             {
                 CacheableWriter writer = new CacheableWriter();
-                AttachmentService.get().writeDocument(writer, parent, cssAttachment.getName(), false);
+                AttachmentService.get().writeDocument(writer, parent, cssAttachment.getName());
                 content = new Content(new String(writer.getBytes()));
                 content.dependencies = dependsOn;
                 content.compressed = compressCSS(content.content);
@@ -2714,7 +2710,7 @@ public class CoreController extends SpringActionController
             }
             else
             {
-                return new HtmlView(HtmlString.of("An Assay QC provider is not configured for this server."));
+                return HtmlView.of("An Assay QC provider is not configured for this server.");
             }
         }
 

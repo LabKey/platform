@@ -43,6 +43,8 @@ import org.labkey.api.action.SimpleViewAction;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.attachments.Attachment;
+import org.labkey.api.attachments.AttachmentDownloadTestUtil.InlineParam;
+import org.labkey.api.attachments.AttachmentDownloadTestUtil.UploadedFile;
 import org.labkey.api.attachments.AttachmentFile;
 import org.labkey.api.attachments.AttachmentForm;
 import org.labkey.api.attachments.AttachmentParent;
@@ -141,6 +143,7 @@ import org.labkey.api.thumbnail.ThumbnailService;
 import org.labkey.api.thumbnail.ThumbnailService.ImageType;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.ExceptionUtil;
+import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
@@ -192,6 +195,7 @@ import javax.script.ScriptException;
 import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.file.Files;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.sql.SQLException;
@@ -216,6 +220,11 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.CONTENT;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.FILES;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.assertDownload;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.expectInline;
+import static org.labkey.api.attachments.AttachmentDownloadTestUtil.isInlineType;
 import static org.labkey.api.reports.model.ViewCategoryManager.UNCATEGORIZED_ROWID;
 import static org.labkey.api.util.DOM.A;
 import static org.labkey.api.util.DOM.Attribute.href;
@@ -230,6 +239,7 @@ import static org.labkey.api.util.DOM.TH;
 import static org.labkey.api.util.DOM.TR;
 import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 public class ReportsController extends SpringActionController
 {
@@ -426,13 +436,13 @@ public class ReportsController extends SpringActionController
                 DIV(checked + " Folder admins renaming or importing reports also appear here, so review each one."),
                 H3("Audit log (starting in 24.11)"),
                 flaggedSaves.isEmpty() ? DIV("No script report saves by users who do not currently have the Platform Developer or Trusted Analyst role.") : DIV(
-                    DIV(cl("labkey-error"), StringUtilsLabKey.pluralize(flaggedSaves.size(), "script report save") + " by users without the Platform Developer or Trusted Analyst role."),
+                    DIV(errorClass(), StringUtilsLabKey.pluralize(flaggedSaves.size(), "script report save") + " by users without the Platform Developer or Trusted Analyst role."),
                     TABLE(cl("table", "table-condensed", "table-bordered", "table-striped"),
                         headerRow("Date", "Folder", "User", "Impersonated By", "Report", "Report Type", "Event", "Report Status"),
                         flaggedSaves.stream().map(this::renderSave))),
                 H3("Existing script reports"),
                 flaggedReports.isEmpty() ? DIV("No existing script reports created or last modified by users currently without the Platform Developer or Trusted Analyst role.") : DIV(
-                    DIV(cl("labkey-error"), StringUtilsLabKey.pluralize(flaggedReports.size(), "existing script report") + " created or last modified by users without the Platform Developer or Trusted Analyst role."),
+                    DIV(errorClass(), StringUtilsLabKey.pluralize(flaggedReports.size(), "existing script report") + " created or last modified by users without the Platform Developer or Trusted Analyst role."),
                     TABLE(cl("table", "table-condensed", "table-bordered", "table-striped"),
                         headerRow("Folder", "Report", "Report Type", "Created", "Created By", "Modified", "Modified By"),
                         flaggedReports.stream().map(this::renderReport)))));
@@ -950,12 +960,12 @@ public class ReportsController extends SpringActionController
                 return new AjaxScriptReportView(null, form, Mode.create);
             else
             {
-                HtmlStringBuilder sb = HtmlStringBuilder.of();
+                HtmlStringBuilder builder = HtmlStringBuilder.of();
 
                 for (ValidationError error : reportErrors)
-                    sb.append(error.getMessage()).unsafeAppend("<br>");
+                    builder.append(error.getMessage()).unsafeAppend("<br>");
 
-                return new HtmlView(sb.getHtmlString());
+                return new HtmlView(builder);
             }
         }
 
@@ -1007,7 +1017,7 @@ public class ReportsController extends SpringActionController
                     if (report instanceof RReport rReport)
                         resultsView.addView(new RenderBackgroundRReportView(rReport));
                     else
-                        resultsView.addView(new HtmlView(DIV(cl("labkey-error"), "Report type not support background execution: " + report.getClass().getSimpleName())));
+                        resultsView.addView(new HtmlView(DIV(errorClass(), "Report type not support background execution: " + report.getClass().getSimpleName())));
                 }
                 else
                 {
@@ -1138,7 +1148,7 @@ public class ReportsController extends SpringActionController
                 html.append("<tr><td class=\"labkey-form-label\">Status</td><td>Not Run</td></tr>");
             }
 
-            html.append("<table>\n");
+            html.append("</table>\n");
             vbox.addView(new HtmlView(HtmlString.unsafe(html.toString())));
 
             if (statusFile != null &&
@@ -1214,7 +1224,7 @@ public class ReportsController extends SpringActionController
                 return new JspView<>("/org/labkey/query/reports/view/reportDetails.jsp", form);
             }
             else
-                return new HtmlView(HtmlString.of("Specified report not found"));
+                return HtmlView.of("Specified report not found");
         }
 
         @Override
@@ -1523,7 +1533,7 @@ public class ReportsController extends SpringActionController
                     return null;
                 }
             }
-            return new HtmlView(HtmlString.of("Requested resource not found"));
+            return HtmlView.of("Requested resource not found");
         }
 
         @Override
@@ -1537,7 +1547,8 @@ public class ReportsController extends SpringActionController
     {
         return new ActionURL(DownloadAction.class, ContainerManager.getForId(report.getContainerId()))
             .addParameter("entityId", report.getEntityId())
-            .addParameter("name", attachment.getName());
+            .addParameter("name", attachment.getName())
+            .addParameter("inline", true);
     }
 
     @RequiresPermission(ReadPermission.class)
@@ -1554,6 +1565,12 @@ public class ReportsController extends SpringActionController
             }
 
             return report instanceof RReport || report instanceof AttachmentReport ? new Pair<>(report, form.getName()) : null;
+        }
+
+        @Override
+        protected boolean allowInline()
+        {
+            return true;
         }
     }
 
@@ -2050,9 +2067,8 @@ public class ReportsController extends SpringActionController
                 if (!file.exists())
                     throw new NotFoundException("Could not find file with name " + aReport.getFilePath());
 
-                boolean isInlineImage = _mimeMap.isInlineImageFor(aReport.getFilePath());
-                boolean asAttachment = !isInlineImage;
-
+                // GH Issue 1972: PDF opens inline as of 26.11 (it previously downloaded), consistent with reports-download
+                boolean asAttachment = !_mimeMap.allowInlineForFilenameDefault(aReport.getFilePath());
                 PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), asAttachment);
             }
             return null;
@@ -4158,6 +4174,48 @@ public class ReportsController extends SpringActionController
             int split = html.indexOf(marker);
             assertTrue("Page should have an existing reports section", split >= 0);
             return new String[] {html.substring(0, split), html.substring(split + marker.length())};
+        }
+    }
+
+    public static class AttachmentReportDownloadTestCase extends AbstractContainerScopingTest
+    {
+        // Uploaded reports open inline only with inline=true; server file reports open the same types inline without it
+        @Test
+        public void testDownloadHeaders() throws Exception
+        {
+            Container c = createContainer("A");
+            FileLike dir = FileUtil.createTempDirectoryFileLike("attachmentReportDownload");
+            try
+            {
+                for (UploadedFile file : FILES)
+                {
+                    AttachmentReport uploaded = saveAttachmentReport(c, null);
+                    AttachmentService.get().addAttachments(uploaded, List.of(file.toAttachmentFile("")), getAdmin());
+                    ActionURL uploadedUrl = getDownloadURL(uploaded, Objects.requireNonNull(uploaded.getLatestVersion()));
+                    for (InlineParam param : InlineParam.values())
+                    {
+                        ActionURL url = param.apply(uploadedUrl);
+                        assertDownload(url.getLocalURIString(), get(url, getAdmin()), file.name(), expectInline(file.name(), param, true));
+                    }
+
+                    AttachmentReport serverFile = saveAttachmentReport(c, Files.write(dir.resolveChild(file.name()).toNioPathForWrite(), CONTENT).toString());
+                    ActionURL serverFileUrl = new ActionURL(DownloadReportFileAction.class, c).addParameter("reportId", serverFile.getReportId().toString());
+                    assertDownload(serverFileUrl.getLocalURIString(), get(serverFileUrl, getAdmin()), file.name(), isInlineType(file.name()));
+                }
+            }
+            finally
+            {
+                FileUtil.deleteTempDirectoryFileLike(dir);
+            }
+        }
+
+        private AttachmentReport saveAttachmentReport(Container c, @Nullable String filePath)
+        {
+            AttachmentReport report = (AttachmentReport) Objects.requireNonNull(ReportService.get().createReportInstance(AttachmentReport.TYPE));
+            report.getDescriptor().setReportName("attachment-report-download-" + GUID.makeGUID());
+            report.setFilePath(filePath);
+            ReportIdentifier id = ReportService.get().saveReportEx(new DefaultContainerUser(c, getAdmin()), "attachment-report-download", report, true);
+            return (AttachmentReport) Objects.requireNonNull(id.getReport(new DefaultContainerUser(c, getAdmin())));
         }
     }
 }

@@ -59,6 +59,7 @@ import org.labkey.api.settings.LookAndFeelProperties;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.BadRequestException;
+import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpStatusException;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.view.NotFoundException;
@@ -221,9 +222,8 @@ public class ExceptionUtil
 
     public static HtmlString getUnauthorizedMessage(ViewContext context)
     {
-        return HtmlString.unsafe("<table width=\"100%\"><tr><td align=left>" +
-                (context.getUser().isGuest() ? "Please sign in to see this data." : "You do not have permission to see this data.") +
-                "</td></tr></table>");
+        return DOM.createHtml(DOM.TABLE(DOM.at(DOM.Attribute.width, "100%"),
+            DOM.TR(DOM.TD(DOM.at(DOM.Attribute.align, "left"), HtmlView.notAuthorizedMessage(context.getUser())))));
     }
 
     public static WebPartView<?> getErrorWebPartView(int responseStatus, String message, Throwable ex,

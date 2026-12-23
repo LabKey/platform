@@ -209,6 +209,7 @@ import org.labkey.api.security.User;
 import org.labkey.api.security.UserManager;
 import org.labkey.api.security.ValidEmail;
 import org.labkey.api.security.permissions.AbstractActionPermissionTest;
+import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.AdminOperationsPermission;
 import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.DeletePermission;
@@ -217,7 +218,6 @@ import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.MoveEntitiesPermission;
 import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.PlatformDeveloperPermission;
-import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.security.roles.EditorRole;
@@ -233,7 +233,6 @@ import org.labkey.api.util.DOM;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
-import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.JavaScriptFragment;
@@ -287,8 +286,8 @@ import org.labkey.query.EditableCustomView;
 import org.labkey.query.LinkedTableInfo;
 import org.labkey.query.MetadataTableJSON;
 import org.labkey.query.ModuleCustomQueryDefinition;
-import org.labkey.query.QueryDefinitionImpl;
 import org.labkey.query.ModuleCustomView;
+import org.labkey.query.QueryDefinitionImpl;
 import org.labkey.query.QueryServiceImpl;
 import org.labkey.query.QueryServiceImpl.CalculatedColumnParseResult;
 import org.labkey.query.TableXML;
@@ -383,6 +382,7 @@ import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.DOM.cl;
 import static org.labkey.query.MetadataTableJSON.getTableType;
 import static org.labkey.query.MetadataTableJSON.parseDocument;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 @SuppressWarnings("DefaultAnnotationParam")
 
@@ -794,7 +794,7 @@ public class QueryController extends SpringActionController
                             }
                             catch (Exception e)
                             {
-                                status = FONT(cl("labkey-error"), "disconnected");
+                                status = FONT(errorClass(), "disconnected");
                             }
 
                             return Stream.of(
@@ -3240,6 +3240,10 @@ public class QueryController extends SpringActionController
             table = schema.getTable(queryName, null);
             if (null == table)
                 throw new NotFoundException("The query '" + queryName + "' in the schema '" + schemaName + "' does not exist.");
+
+            // GH Issue 2029: check the table's own delete check
+            if (!table.hasPermission(getUser(), DeletePermission.class))
+                throw new UnauthorizedException("You do not have permission to truncate this table.");
         }
 
         @Override
@@ -5786,7 +5790,7 @@ public class QueryController extends SpringActionController
                 throw new NotFoundException();
 
             String schemaName = isBlank(def.getUserSchemaName()) ? "this schema" : "the schema '" + def.getUserSchemaName() + "'";
-            return new HtmlView(HtmlString.of("Are you sure you want to delete " + schemaName + "? The tables and queries defined in this schema will no longer be accessible."));
+            return HtmlView.of("Are you sure you want to delete " + schemaName + "? The tables and queries defined in this schema will no longer be accessible.");
         }
 
         @Override
@@ -7614,7 +7618,7 @@ public class QueryController extends SpringActionController
                 html.add(PageFlowUtil.filter(prefix));
             }
             html.add("</body></html>");
-            return HtmlView.unsafe(StringUtils.join(html,""));
+            return new HtmlView(HtmlString.unsafe(StringUtils.join(html,"")));
         }
 
         @Override

@@ -66,7 +66,7 @@ public class PipelineDataCollector<ContextType extends AssayRunUploadContext<? e
         Map<String, FileLike> files = getCurrentFilesForDisplay(context);
         if (files.isEmpty())
         {
-            return DOM.createHtml(DOM.DIV(DOM.at(DOM.cl("labkey-error")), "No files have been selected."));
+            return DOM.createHtml(DOM.DIV(DOM.LK.errorClass(), "No files have been selected."));
         }
 
         HtmlStringBuilder html = HtmlStringBuilder.of();

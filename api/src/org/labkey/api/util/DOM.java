@@ -861,6 +861,12 @@ public class DOM
             );
         }
 
+        /** The "labkey-error" class; a new instance per call, since callers can add to it */
+        public static _Attributes errorClass()
+        {
+            return cl("labkey-error");
+        }
+
         /** font-awesome */
         public static Renderable FA(String icon)
         {
@@ -919,7 +925,7 @@ public class DOM
             if (null == z || z.isEmpty())
                 return HtmlString.EMPTY_STRING;
             final ViewContext context = HttpView.getRootContext();
-            return DIV(cl("labkey-error"),
+            return DIV(errorClass(),
                 z.stream().map(error ->
                 {
                     try
@@ -927,7 +933,7 @@ public class DOM
                         if (error instanceof LabKeyError)
                             return createHtmlFragment((((LabKeyError)error).renderToHTML(context)),BR());
                         else
-                            return createHtmlFragment(HtmlString.unsafe(PageFlowUtil.filter(context.getMessage(error), true)),BR());
+                            return createHtmlFragment(HtmlString.of(context.getMessage(error), true),BR());
                     }
                     catch (NoSuchMessageException nsme)
                     {

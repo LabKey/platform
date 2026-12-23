@@ -106,7 +106,6 @@ import org.labkey.api.studydesign.query.StudyProductDomainKind;
 import org.labkey.api.studydesign.query.StudyTreatmentDomainKind;
 import org.labkey.api.studydesign.query.StudyTreatmentProductDomainKind;
 import org.labkey.api.usageMetrics.UsageMetricsService;
-import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.JspTestCase;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.SystemMaintenance;
@@ -625,10 +624,10 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
         {
             if (!portalCtx.hasPermission(ReadPermission.class))
-                return new HtmlView("Views", HtmlString.of(portalCtx.getUser().isGuest() ? "Please log in to see this data." : "You do not have permission to see this data"));
+                return HtmlView.notAuthorized("Views", portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
-                return new HtmlView("Views", HtmlString.of("This folder does not contain a study"));
+                return HtmlView.of("Views", StudyService.NO_STUDY_MESSAGE);
             return new ReportsController.ReportsWebPart(!WebPartFactory.LOCATION_RIGHT.equalsIgnoreCase(webPart.getLocation()));
         }
     }
@@ -695,10 +694,10 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
         {
             if (!portalCtx.hasPermission(ReadPermission.class))
-                return new HtmlView(getDisplayName(portalCtx.getContainer(),  webPart.getLocation()), HtmlString.of(portalCtx.getUser().isGuest() ? "Please log in to see this data." : "You do not have permission to see this data"));
+                return HtmlView.notAuthorized(getDisplayName(portalCtx.getContainer(), webPart.getLocation()), portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
-                return new HtmlView("Subject List", HtmlString.of("This folder does not contain a study."));
+                return HtmlView.of("Subject List", StudyService.NO_STUDY_MESSAGE);
             return new SubjectsWebPart(portalCtx, HttpView.BODY.equals(webPart.getLocation()), webPart.getIndex());
         }
     }
@@ -724,10 +723,10 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
         public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
         {
             if (!portalCtx.hasPermission(ReadPermission.class))
-                return new HtmlView("Datasets", HtmlString.of(portalCtx.getUser().isGuest() ? "Please log in to see this data." : "You do not have permission to see this data"));
+                return HtmlView.notAuthorized("Datasets", portalCtx.getUser());
 
             if (null == StudyManager.getInstance().getStudy(portalCtx.getContainer()))
-                return new HtmlView("Datasets", HtmlString.of("This folder does not contain a study."));
+                return HtmlView.of("Datasets", StudyService.NO_STUDY_MESSAGE);
 
             return new DatasetsWebPartView();
         }
@@ -768,7 +767,8 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 PublishConfirmContainerScopingTest.class,
                 CreateChildStudyAction.ContainerScopingTestCase.class,
                 StudyController.ContainerScopingTestCase.class,
-                ReportsController.ContainerScopingTestCase.class);
+                ReportsController.ContainerScopingTestCase.class,
+                SpecimenTablesProvider.TestCase.class);
     }
 
     @Override

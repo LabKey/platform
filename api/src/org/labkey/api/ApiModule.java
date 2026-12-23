@@ -166,6 +166,7 @@ import org.labkey.api.reports.ExternalScriptEngine;
 import org.labkey.api.reports.model.ViewCategoryManager;
 import org.labkey.api.reports.report.ReportType;
 import org.labkey.api.reports.report.r.RReport;
+import org.labkey.api.search.SearchHitNormalizeHrefTestCase;
 import org.labkey.api.search.SearchScope;
 import org.labkey.api.security.ApiKeyManager;
 import org.labkey.api.security.ApiKeyManager.ApiKeyMaintenanceTask;
@@ -177,6 +178,7 @@ import org.labkey.api.security.Encryption;
 import org.labkey.api.security.EntropyPasswordValidator;
 import org.labkey.api.security.GroupManager;
 import org.labkey.api.security.LimitedUser;
+import org.labkey.api.security.LoginFailureLogger;
 import org.labkey.api.security.NestedGroupsTest;
 import org.labkey.api.security.RoleSet;
 import org.labkey.api.security.SecurityManager;
@@ -242,12 +244,14 @@ import org.labkey.api.util.XmlBeansUtil;
 import org.labkey.api.util.emailTemplate.EmailTemplate;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.FileServlet;
+import org.labkey.api.view.FileServletTestCase;
 import org.labkey.api.view.JspTemplate;
 import org.labkey.api.view.LabKeyKaptchaServlet;
 import org.labkey.api.view.Portal;
 import org.labkey.api.view.RedirectorServlet;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.ViewServlet;
+import org.labkey.api.view.ViewServletTestCase;
 import org.labkey.api.view.WebPartFactory;
 import org.labkey.api.view.template.PageConfig;
 import org.labkey.api.webdav.WebdavResolverImpl;
@@ -503,6 +507,7 @@ public class ApiModule extends CodeOnlyModule
             LabKeyKaptchaServlet.TestCase.class,
             LabKeySQLFragment.TestCase.class,
             LimitedUser.TestCase.class,
+            LoginFailureLogger.TestCase.class,
             LookAheadDataIterator.TestCase.class,
             MailMetrics.TestCase.class,
             MarkableIterator.TestCase.class,
@@ -536,6 +541,7 @@ public class ApiModule extends CodeOnlyModule
             SQLFragment.UnitTestCase.class,
             Sampler.TestCase.class,
             SchemaKey.TestCase.class,
+            SearchHitNormalizeHrefTestCase.class,
             SessionHelper.TestCase.class,
             SimpleFilter.BetweenClauseTestCase.class,
             SimpleFilter.ContainsOneOfTestCase.class,
@@ -594,6 +600,7 @@ public class ApiModule extends CodeOnlyModule
             ApiQueryResponse.TestCase.class,
             AppPropsTestCase.class,
             AsyncQueryRequest.TestCase.class,
+            AuthenticationManager.VerifyCredentialTestCase.class,
             BindingTestCase.class,
             BlockingCache.BlockingCacheTest.class,
             CompareType.TestCase.class,
@@ -622,6 +629,7 @@ public class ApiModule extends CodeOnlyModule
             Encryption.TestCase.class,
             ExcelColumn.TestCase.class,
             ExceptionUtil.TestCase.class,
+            FileServletTestCase.class,
             FileSystemWatcherImpl.TestCase.class,
             FolderTypeManager.TestCase.class,
             GroupManager.TestCase.class,
@@ -672,6 +680,7 @@ public class ApiModule extends CodeOnlyModule
             UserKeySimpleCache.TestCase.class,
             UserManager.TestCase.class,
             ViewCategoryManager.TestCase.class,
+            ViewServletTestCase.class,
             WebdavResolverImpl.TestCase.class,
             WikiRendererType.TestCase.class,
             WorkbookContainerType.TestCase.class,

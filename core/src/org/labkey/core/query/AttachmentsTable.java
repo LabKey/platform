@@ -16,6 +16,7 @@
 package org.labkey.core.query;
 
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.attachments.AttachmentService;
 import org.labkey.api.collections.CsvSet;
 import org.labkey.api.collections.LabKeyCollectors;
@@ -30,11 +31,20 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.FilteredTable;
 import org.labkey.api.query.UserIdQueryForeignKey;
 
+import java.util.Collections;
 import java.util.Objects;
+import java.util.Set;
 
 /** One row per attachment pointer, with the size and type of the content it references */
 public class AttachmentsTable extends FilteredTable<CoreQuerySchema>
 {
+    // These columns come from the parents join
+    private static final Set<FieldKey> PARENT_COLUMNS = Set.of(
+        FieldKey.fromParts("ParentDescription"),
+        FieldKey.fromParts("Orphaned"),
+        FieldKey.fromParts("ContainerMismatch")
+    );
+
     public AttachmentsTable(@NotNull CoreQuerySchema userSchema, ContainerFilter cf)
     {
         super(CoreSchema.getInstance().getTableInfoAttachmentPointers(), userSchema, cf);
@@ -64,9 +74,44 @@ public class AttachmentsTable extends FilteredTable<CoreQuerySchema>
     @Override
     public @NotNull SQLFragment getFromSQL(String alias)
     {
+        return getFromSQL(alias, null);
+    }
+
+    @Override
+    protected @NotNull SQLFragment getFromSQLExpanded(String alias, @Nullable Set<FieldKey> cols)
+    {
+        // The database can't eliminate the parents join itself, and it scans every table that could hold a parent
+        boolean includeParents = null == cols || cols.isEmpty() || !Collections.disjoint(cols, PARENT_COLUMNS);
         SqlDialect dialect = getSqlDialect();
+
+        SQLFragment sql = SQLFragment.unsafe("(SELECT ap.*, a.Size");
+        if (includeParents)
+        {
+            sql.unsafeAppend(", p.Description AS ParentDescription, ")
+                .append(dialect.wrapBooleanExpression(SQLFragment.unsafe("EntityId IS NULL")))
+                .unsafeAppend(" AS Orphaned, ")
+                .append(dialect.wrapBooleanExpression(SQLFragment.unsafe("p.Container IS NOT NULL AND p.Container <> ap.Container")))
+                .unsafeAppend(" AS ContainerMismatch");
+        }
+        sql.unsafeAppend(" FROM ")
+            .append(super.getFromSQL("ap")) // core.AttachmentPointers with container filter applied
+            .unsafeAppend(" INNER JOIN ")
+            .append(CoreSchema.getInstance().getTableInfoAttachments(), "a")
+            .unsafeAppend(" ON a.RowId = ap.AttachmentId");
+        if (includeParents)
+        {
+            sql.unsafeAppend(" LEFT JOIN (\n")
+                .append(getParentsSql(dialect))
+                .unsafeAppend("\n) p ON ap.Parent = p.EntityId AND ap.ParentType = p.ParentType");
+        }
+
+        return sql.unsafeAppend(") ").appendIdentifier(alias);
+    }
+
+    private static SQLFragment getParentsSql(SqlDialect dialect)
+    {
         AliasManager am = new AliasManager(dialect);
-        SQLFragment parents = AttachmentService.get().getAttachmentParentTypes().stream()
+        return AttachmentService.get().getAttachmentParentTypes().stream()
             .map(type -> SQLFragment.unsafe("SELECT ? AS ParentType, EntityId, Container, Description FROM (")
                 .add(type.getUniqueName())
                 .append(type.getSelectEntityIdContainerAndDescriptionSql())
@@ -75,18 +120,5 @@ public class AttachmentsTable extends FilteredTable<CoreQuerySchema>
             .filter(Objects::nonNull)
             // UNION would sort and dedupe every possible parent row before the join; branches are disjoint by ParentType
             .collect(LabKeyCollectors.joining(SQLFragment.unsafe("\nUNION ALL\n")));
-
-        return SQLFragment.unsafe("(SELECT ap.*, a.Size, p.Description AS ParentDescription, ")
-            .append(dialect.wrapBooleanExpression(SQLFragment.unsafe("EntityId IS NULL")))
-            .unsafeAppend(" AS Orphaned, ")
-            .append(dialect.wrapBooleanExpression(SQLFragment.unsafe("p.Container IS NOT NULL AND p.Container <> ap.Container")))
-            .unsafeAppend(" AS ContainerMismatch FROM ")
-            .append(super.getFromSQL("ap")) // core.AttachmentPointers with container filter applied
-            .unsafeAppend(" INNER JOIN ")
-            .append(CoreSchema.getInstance().getTableInfoAttachments(), "a")
-            .unsafeAppend(" ON a.RowId = ap.AttachmentId LEFT JOIN (\n")
-            .append(parents)
-            .unsafeAppend("\n) p ON ap.Parent = p.EntityId AND ap.ParentType = p.ParentType) ")
-            .appendIdentifier(alias);
     }
 }

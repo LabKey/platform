@@ -26,8 +26,8 @@ import org.labkey.api.data.Container;
 import org.labkey.api.security.User;
 import org.labkey.api.services.ServiceRegistry;
 import org.labkey.api.settings.OptionalFeatureService;
-import org.labkey.api.util.GUID;
 import org.labkey.api.util.AIFeaturesStatus;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.SessionHelper;
 import org.labkey.api.util.logging.LogHelper;
@@ -373,7 +373,7 @@ public interface McpService extends ToolCallbackProvider, AIFeaturesStatus
 
     default HttpView<Object> getAssistantStatusView()
     {
-        return new HtmlView(HtmlString.of("LabKey Assistant features are not available."));
+        return HtmlView.of("LabKey Assistant features are not available.");
     }
 
     class TestCase extends Assert
