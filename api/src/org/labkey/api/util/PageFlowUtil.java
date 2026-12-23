@@ -968,7 +968,8 @@ public class PageFlowUtil
 
     /**
      * Like {@link #prepareResponseForFile(HttpServletResponse, Map, String, boolean)}, but script in the file runs in this origin.
-     * Only for content no user can supply or replace; never for a file under a file or pipeline root.
+     * Only for content no user can supply or replace. For a file under a file or pipeline root, call only when
+     * {@link org.labkey.api.webdav.WebdavService#isFileSandboxEnabled()} is false.
      */
     public static void prepareResponseForFileNoSandbox(HttpServletResponse response, Map<String, String> responseHeaders, @NotNull String filename, boolean asAttachment)
     {

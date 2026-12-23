@@ -98,6 +98,7 @@ import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.ReaderRole;
+import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.util.DOM;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.HtmlString;
@@ -107,6 +108,7 @@ import org.labkey.api.util.MimeMap;
 import org.labkey.api.util.NetworkDrive;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Path;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.URLHelper;
 import org.labkey.api.view.ActionURL;
@@ -126,6 +128,7 @@ import org.labkey.api.webdav.WebdavService;
 import org.labkey.api.writer.HtmlWriter;
 import org.labkey.filecontent.message.FileEmailConfig;
 import org.labkey.filecontent.message.ShortMessageDigest;
+import org.labkey.filters.ContentSecurityPolicyFilter.ContentSecurityPolicyType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
@@ -138,7 +141,9 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -285,13 +290,18 @@ public class FileContentController extends SpringActionController
                     {
                         getPageConfig().setTemplate(PageConfig.Template.None);
 
-                        try
+                        try (InputStream is = _resource.getInputStream(getUser()))
                         {
-                        PageFlowUtil.streamFile(getViewContext().getResponse(),
-                                Collections.singletonMap("Content-Type",_resource.getContentType()),
-                                _resource.getName(),
-                                _resource.getInputStream(getUser()),
-                                RenderStyle.ATTACHMENT==style);
+                            if (null == is)
+                                throw new NotFoundException(_resource.getName());
+                            HttpServletResponse response = getViewContext().getResponse();
+                            Map<String, String> headers = Collections.singletonMap("Content-Type", _resource.getContentType());
+                            boolean asAttachment = RenderStyle.ATTACHMENT == style;
+                            if (WebdavService.isFileSandboxEnabled())
+                                PageFlowUtil.prepareResponseForFile(response, headers, _resource.getName(), asAttachment);
+                            else
+                                PageFlowUtil.prepareResponseForFileNoSandbox(response, headers, _resource.getName(), asAttachment);
+                            FileUtil.copyData(is, response.getOutputStream());
                         }
                         catch (FileNotFoundException x)
                         {
@@ -1572,6 +1582,64 @@ public class FileContentController extends SpringActionController
             assertEquals(RenderStyle.PAGE, defaultRenderStyle("report.body"));
             assertEquals(RenderStyle.TEXT, defaultRenderStyle("notes.txt"));
             assertEquals(RenderStyle.IMAGE, defaultRenderStyle("figure.svg"));
+        }
+
+        // GH Issue 2010: the deprecated flag covers sendFile as well as _webdav
+        @Test
+        public void testSendFileSandbox() throws Exception
+        {
+            User admin = TestContext.get().getUser();
+            OptionalFeatureService svc = OptionalFeatureService.get();
+            boolean wasDisabled = svc.isFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX);
+            try
+            {
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, false, admin);
+                verifySendFileSandbox(true);
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, true, admin);
+                verifySendFileSandbox(false);
+            }
+            finally
+            {
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, wasDisabled, admin);
+            }
+        }
+
+        private void verifySendFileSandbox(boolean enabled) throws Exception
+        {
+            Container folder = JunitUtil.getTestContainer();
+            FileContentService service = FileContentService.get();
+            assertNotNull("Test requires FileContentService", service);
+            AttachmentDirectory root = service.getMappedAttachmentDirectory(folder, true);
+            assertNotNull("Test requires a file root", root);
+
+            // Browser PDF viewers don't render in a sandbox
+            record Case(String extension, RenderStyle style, boolean sandboxed) {}
+            for (Case c : List.of(
+                new Case(".html", RenderStyle.DEFAULT, enabled),
+                new Case(".html", RenderStyle.PAGE, enabled),
+                new Case(".html", RenderStyle.ATTACHMENT, enabled),
+                new Case(".svg", RenderStyle.PAGE, enabled),
+                new Case(".pdf", RenderStyle.PAGE, false)))
+            {
+                java.nio.file.Path file = Files.createTempFile(root.getFileSystemDirectoryPath(), "sendFileSandbox", c.extension());
+                try
+                {
+                    Files.writeString(file, "content");
+                    ActionURL url = new ActionURL(SendFileAction.class, folder)
+                        .addParameter("fileName", file.getFileName().toString())
+                        .addParameter("renderAs", c.style().name());
+                    MockHttpServletResponse response = ViewServlet.GET(url, TestContext.get().getUser(), Map.of());
+                    String message = c + ", sandbox enabled: " + enabled;
+                    assertEquals(message, HttpServletResponse.SC_OK, response.getStatus());
+                    assertEquals(message, "content", response.getContentAsString());
+                    assertEquals(message, c.style() == RenderStyle.ATTACHMENT, Strings.CS.startsWith(response.getHeader("Content-Disposition"), "attachment"));
+                    assertEquals(message, c.sandboxed(), response.getHeaders(ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                }
+                finally
+                {
+                    Files.delete(file);
+                }
+            }
         }
 
         @Test

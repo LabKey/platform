@@ -234,8 +234,6 @@ public class DavController extends SpringActionController
     private static final DefaultActionResolver _actionResolver = new DefaultActionResolver(DavController.class);
 
     public static final String name = "_dav_";
-    /** Deprecated: GH Issue 2010, remove once served HTML can move to @views */
-    public static final String FEATURE_FLAG_DISABLE_FILE_SANDBOX = "disableWebdavFileSandbox";
     public static final String mimeSeparation = "<[[mime " + GUID.makeHash() + "_separator_]]>";
     public static final String CONTENT_TYPE_HTML = "text/html";
 
@@ -4964,7 +4962,7 @@ public class DavController extends SpringActionController
 
         // Must precede checkIfHeaders(): browsers may replace a cached file's CSP with the one on a 304
         if (!isStatic)
-            ResponseHelper.setFileSecurityHeaders(getResponse(), !OptionalFeatureService.get().isFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX));
+            ResponseHelper.setFileSecurityHeaders(getResponse(), WebdavService.isFileSandboxEnabled());
 
         // Check if the conditions specified in the optional If headers are satisfied.
         if (!ResponseHelper.checkIfHeaders(getRequest(), getResponse(), eTag, modified))
@@ -6845,17 +6843,17 @@ public class DavController extends SpringActionController
         public void testFilesAreSandboxed() throws Exception
         {
             OptionalFeatureService svc = OptionalFeatureService.get();
-            boolean wasDisabled = svc.isFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX);
+            boolean wasDisabled = svc.isFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX);
             try
             {
-                svc.setFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX, false, getAdmin());
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, false, getAdmin());
                 verifyFileSandbox(true);
-                svc.setFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX, true, getAdmin());
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, true, getAdmin());
                 verifyFileSandbox(false);
             }
             finally
             {
-                svc.setFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX, wasDisabled, getAdmin());
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, wasDisabled, getAdmin());
             }
         }
 
