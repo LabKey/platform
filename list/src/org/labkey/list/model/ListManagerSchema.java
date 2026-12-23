@@ -268,6 +268,9 @@ public class ListManagerSchema extends UserSchema
                 @Override
                 protected void populateButtonBar(DataView view, ButtonBar bar)
                 {
+                    // List ids are unique only within a container and this grid spans containers, so the selection must name each row's own container for DeleteListDefinitionAction to resolve it
+                    view.getDataRegion().setRecordSelectorValueColumns("ListId", "Container");
+
                     bar.add(super.createViewButton(getViewItemFilter()));
                     bar.add(createDeleteButton());
                     bar.add(super.createExportButton(view.getDataRegion().getRecordSelectorValueColumns()));
