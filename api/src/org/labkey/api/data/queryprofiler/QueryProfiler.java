@@ -74,6 +74,7 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.stream.Stream;
 
 public class QueryProfiler
 {
@@ -269,6 +270,13 @@ public class QueryProfiler
         return query;
     }
 
+    /** Hash that identifies this SQL's statistics, given the SQL as executed */
+    public static String getSqlHash(String originalSql)
+    {
+        return hashSql(new Query(null, originalSql, null, 0, null, false).getSql());
+    }
+
+    // Expects SQL from Query.getSql(), which has generated names removed
     private static String hashSql(String sql)
     {
         return HashHelpers.hash(sql).substring(0, SQL_HASH_LENGTH);
@@ -571,6 +579,11 @@ public class QueryProfiler
         return _trackerSets;
     }
 
+    Stream<QueryTrackerSet> getDisplayedTrackerSets()
+    {
+        return _trackerSets.stream().filter(QueryTrackerSet::shouldDisplay);
+    }
+
     public static class QueryStatTsvWriter extends TSVWriter
     {
         @Override
@@ -587,10 +600,7 @@ public class QueryProfiler
             // Don't update anything while we're rendering the report or vice versa
             synchronized (getInstance()._lock)
             {
-                getInstance().getTrackerSets()
-                    .stream()
-                    .filter(QueryTrackerSet::shouldDisplay)
-                    .forEach(export::addAll);
+                getInstance().getDisplayedTrackerSets().forEach(export::addAll);
 
                 long upTime = 0;
                 RuntimeMXBean runtimeBean = ManagementFactory.getRuntimeMXBean();
@@ -812,6 +822,11 @@ public class QueryProfiler
             assertEquals("42364a017b73", hashSql("SELECT 1"));
         }
 
+        private static String marker(String text)
+        {
+            return "<div class=\"text-muted\"><em>[ " + text + " ]</em></div>";
+        }
+
         @Test
         public void testAbbreviateSql()
         {
@@ -824,25 +839,22 @@ public class QueryProfiler
             String distantBreakEnd = "z".repeat(149) + "\n" + "z".repeat(600);
             String htmlStart = "<b>" + start.substring(3);
             String htmlEnd = end.substring(3) + "<b>";
-            String startMarker = "<div class=\"text-muted\"><em>[ ";
-            String endMarker = " ]</em></div>";
+            String middle = "m".repeat(8_500);
+            String omitted = marker("8,500 of 10,000 characters omitted (85%)");
 
             record Case(String sql, boolean truncated, String expected) {}
 
             for (Case c : List.of(
-                new Case(start + "m".repeat(8_500) + end, false,
-                    start + startMarker + "8,500 of 10,000 characters omitted (85%)" + endMarker + end),
+                new Case(start + middle + end, false, start + omitted + end),
                 // Excerpts shrink to the nearest line break
-                new Case(start.substring(10) + "\n" + "m".repeat(8_500) + "\n" + end.substring(10), false,
-                    start.substring(10) + startMarker + "8,502 of 9,982 characters omitted (85%), about 2 lines" + endMarker + end.substring(10)),
+                new Case(start.substring(10) + "\n" + middle + "\n" + end.substring(10), false,
+                    start.substring(10) + marker("8,502 of 9,982 characters omitted (85%), about 2 lines") + end.substring(10)),
                 // Line breaks too far from the cut are ignored
-                new Case(distantBreakStart + "m".repeat(8_500) + distantBreakEnd, false,
-                    HtmlString.of(distantBreakStart, true) + startMarker + "8,500 of 10,000 characters omitted (85%)" + endMarker + HtmlString.of(distantBreakEnd, true)),
-                new Case(htmlStart + "m".repeat(8_500) + htmlEnd, false,
-                    HtmlString.of(htmlStart) + startMarker + "8,500 of 10,000 characters omitted (85%)" + endMarker + HtmlString.of(htmlEnd)),
-                new Case(start + "m".repeat(8_500) + end, true,
-                    start + startMarker + "8,500 of 10,000 characters omitted (85%)" + endMarker + end +
-                        startMarker + "SQL truncated at 10,000 characters; the end was not kept" + endMarker)))
+                new Case(distantBreakStart + middle + distantBreakEnd, false,
+                    HtmlString.of(distantBreakStart, true) + omitted + HtmlString.of(distantBreakEnd, true)),
+                new Case(htmlStart + middle + htmlEnd, false, HtmlString.of(htmlStart) + omitted + HtmlString.of(htmlEnd)),
+                new Case(start + middle + end, true,
+                    start + omitted + end + marker("SQL truncated at 10,000 characters; the end was not kept"))))
             {
                 assertEquals(c.expected(), QueryTracker.abbreviateSql(c.sql(), c.truncated()).toString());
             }
@@ -856,6 +868,7 @@ public class QueryProfiler
             tagActiveSpan(TagRecordingSpan.create(first), Query.TestCase.query("SELECT * FROM temp.tt_lsids$0123456789abcdef0123456789abcdef", 2000));
             tagActiveSpan(TagRecordingSpan.create(second), Query.TestCase.query("SELECT * FROM temp.tt_lsids$fedcba9876543210fedcba9876543210", 2000));
             assertEquals(first.get(SLOW_SQL_HASH_TAG), second.get(SLOW_SQL_HASH_TAG));
+            assertEquals(first.get(SLOW_SQL_HASH_TAG), getSqlHash("SELECT * FROM temp.tt_lsids$00112233445566778899aabbccddeeff"));
         }
     }
 

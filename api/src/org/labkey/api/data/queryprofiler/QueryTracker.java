@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 import java.util.zip.DataFormatException;
 
 /**
@@ -284,8 +285,7 @@ class QueryTracker
     public static DOM.Renderable renderRowHeader(QueryTrackerSet currentSet, QueryProfiler.ActionURLFactory factory)
     {
         return DOM.TR(
-            QueryProfiler.getInstance().getTrackerSets().stream()
-                .filter(QueryTrackerSet::shouldDisplay)
+            QueryProfiler.getInstance().getDisplayedTrackerSets()
                 .map(set -> renderColumnHeader(set.getCaption(), set == currentSet, factory)),
             DOM.TD(DOM.cl("labkey-column-header").at(DOM.Attribute.style, "padding-left:10px;"), "Hash"),
             DOM.TD(DOM.cl("labkey-column-header").at(DOM.Attribute.style, "padding-left:10px;"), "SQL")
@@ -300,29 +300,20 @@ class QueryTracker
 
     public static void exportRowHeader(PrintWriter out)
     {
-        String tab = "";
-
-        for (QueryTrackerSet set : QueryProfiler.getInstance().getTrackerSets())
-        {
-            if (set.shouldDisplay())
-            {
-                out.print(tab);
-                out.print(set.getCaption());
-                tab = "\t";
-            }
-        }
-
-        out.print(tab);
+        QueryProfiler.getInstance().getDisplayedTrackerSets().forEach(set -> out.print(set.getCaption() + "\t"));
         out.print("Hash\tSQL\n");
+    }
+
+    private Stream<String> getDisplayedStatistics()
+    {
+        return QueryProfiler.getInstance().getDisplayedTrackerSets()
+            .map(set -> ((QueryTrackerComparator) set.comparator()).getFormattedPrimaryStatistic(this));
     }
 
     public DOM.Renderable renderRow(String className, QueryProfiler.ActionURLFactory factory)
     {
         return DOM.TR(DOM.cl(className),
-            QueryProfiler.getInstance().getTrackerSets().stream()
-                .filter(QueryTrackerSet::shouldDisplay)
-                .map(set -> DOM.TD(DOM.at(DOM.Attribute.style, "text-align:right;vertical-align:top;"),
-                    ((QueryTrackerComparator) set.comparator()).getFormattedPrimaryStatistic(this))),
+            getDisplayedStatistics().map(statistic -> DOM.TD(DOM.at(DOM.Attribute.style, "text-align:right;vertical-align:top;"), statistic)),
             DOM.TD(DOM.at(DOM.Attribute.style, "padding-left:10px;vertical-align:top;font-family:monospace;"),
                 DOM.A(DOM.at(DOM.Attribute.href, factory.getActionURL(getHash())), getHash())),
             DOM.TD(DOM.at(DOM.Attribute.style, "padding-left:10px;"), abbreviateSql(getSql(), isTruncated()))
@@ -368,18 +359,7 @@ class QueryTracker
     {
         PrintWriter out = tsvWriter.getPrintWriter();
 
-        String tab = "";
-
-        for (QueryTrackerSet set : QueryProfiler.getInstance().getTrackerSets())
-        {
-            if (set.shouldDisplay())
-            {
-                out.print(tab + (((QueryTrackerComparator) set.comparator()).getFormattedPrimaryStatistic(this)));
-                tab = "\t";
-            }
-        }
-
-        out.print(tab);
+        getDisplayedStatistics().forEach(statistic -> out.print(statistic + "\t"));
         out.print(getHash());
         out.print('\t');
         out.print(tsvWriter.quoteValue(getSql()));
