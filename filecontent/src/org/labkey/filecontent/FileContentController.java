@@ -151,7 +151,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.labkey.api.util.DOM.SPAN;
-import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 
 public class FileContentController extends SpringActionController
@@ -378,7 +378,7 @@ public class FileContentController extends SpringActionController
 
         private void renderError(String message, HtmlWriter out)
         {
-            SPAN(cl("labkey-error"), message).appendTo(out);
+            SPAN(errorClass(), message).appendTo(out);
         }
 
         @Override

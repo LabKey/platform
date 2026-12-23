@@ -47,6 +47,7 @@ import org.labkey.api.security.User;
 import org.labkey.api.study.assay.ParticipantVisitResolverType;
 import org.labkey.api.study.assay.SampleMetadataInputFormat;
 import org.labkey.api.study.assay.StudyParticipantVisitResolverType;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.Pair;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.InsertView;
@@ -281,10 +282,10 @@ public abstract class AbstractPlateBasedAssayProvider extends AbstractTsvAssayPr
         @Override
         public void render(RenderContext ctx) throws Exception
         {
-            HtmlView view = HtmlView.unsafe(
-                    "<input type=\"checkbox\" name=\"" +
-                            INCLUDE_PARTICIPANT_AND_VISIT +
-                            "\">I will also provide participant id and visit id");
+            HtmlView view = new HtmlView(DOM.createHtmlFragment(
+                DOM.INPUT(DOM.at(DOM.Attribute.type, "checkbox", DOM.Attribute.name, INCLUDE_PARTICIPANT_AND_VISIT)),
+                "I will also provide participant id and visit id"
+            ));
             view.render(ctx.getRequest(), ctx.getViewContext().getResponse());
         }
 
