@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -43,6 +44,8 @@ import java.util.stream.Collectors;
  */
 public class Protocol extends IdentifiableEntity
 {
+    private static final Pattern LSID_FOLDER_ID_PATTERN = Pattern.compile("^(urn:lsid:[^:]+:[^:]+\\.Folder-)\\d+");
+
     private String _applicationType;
     private String _contact;
     private String _instrument;
@@ -279,7 +282,7 @@ public class Protocol extends IdentifiableEntity
         _status = status;
     }
 
-    public List<Difference> diff(Protocol other, Pair<String, String> lsidIgnoreSubStrs)
+    public List<Difference> diff(Protocol other, @Nullable Pair<Pattern, Pattern> lsidIgnorePatterns)
     {
         List<Difference> result = new ArrayList<>();
         diff(_applicationType, other._applicationType, "Application Type", result);
@@ -327,28 +330,26 @@ public class Protocol extends IdentifiableEntity
 
         Map<String, ObjectProperty> thisProps = retrieveObjectProperties();
         Map<String, ObjectProperty> otherProps = other.retrieveObjectProperties();
-        diffProperties(thisProps, otherProps, getLSID(), result, lsidIgnoreSubStrs);
+        diffProperties(thisProps, otherProps, getLSID(), result, lsidIgnorePatterns);
 
         return result;
     }
 
-    private void diffProperties(Map<String, ObjectProperty> thisProps, Map<String, ObjectProperty> otherProps, String uri, List<Difference> result, @Nullable Pair<String, String> lsidIgnoreSubStrs)
+    private void diffProperties(Map<String, ObjectProperty> thisProps, Map<String, ObjectProperty> otherProps, String uri, List<Difference> result, @Nullable Pair<Pattern, Pattern> lsidIgnorePatterns)
     {
         Set<String> thisKeys = thisProps.keySet();
         Set<String> otherKeys = otherProps.keySet();
         Map<String, String> thisKeysMap = new HashMap<>(); // full lsid, cleaned lsid
         Map<String, String> otherKeysMap = new HashMap<>(); // cleaned lsid, full lsid
-        if (lsidIgnoreSubStrs != null) // on folder/assay import, ${XarJobId} is added to lsid, which might result in lsid differences in protocols
+        if (lsidIgnorePatterns != null) // on folder/assay import, ${XarJobId} is added to lsid, which might result in lsid differences in protocols
         {
-            String ignoreThis = lsidIgnoreSubStrs.first;
-            String ignoreOther = lsidIgnoreSubStrs.second;
             for (String thisKey : thisKeys)
             {
-                thisKeysMap.put(thisKey, thisKey.replace(ignoreThis, ""));
+                thisKeysMap.put(thisKey, lsidIgnorePatterns.first.matcher(thisKey).replaceAll(""));
             }
             for (String otherKey : otherKeys)
             {
-                otherKeysMap.put(otherKey.replace(ignoreOther, ""), otherKey);
+                otherKeysMap.put(lsidIgnorePatterns.second.matcher(otherKey).replaceAll(""), otherKey);
             }
             thisKeys = new HashSet<>(thisKeysMap.values());
             otherKeys = otherKeysMap.keySet();
@@ -359,7 +360,7 @@ public class Protocol extends IdentifiableEntity
             {
                 ObjectProperty thisProp = thisProps.get(propertyURI);
                 String otherURI = propertyURI;
-                if (lsidIgnoreSubStrs != null)
+                if (lsidIgnorePatterns != null)
                 {
                     String uriKey = thisKeysMap.get(propertyURI);
                     otherURI = otherKeysMap.get(uriKey);
@@ -371,19 +372,32 @@ public class Protocol extends IdentifiableEntity
                 {
                     Map<String, ObjectProperty> thisChildren = thisProp.retrieveChildProperties();
                     Map<String, ObjectProperty> otherChildren = otherProp.retrieveChildProperties();
-                    diffProperties(thisChildren, otherChildren, thisProp.getStringValue(), result, lsidIgnoreSubStrs);
+                    diffProperties(thisChildren, otherChildren, thisProp.getStringValue(), result, lsidIgnorePatterns);
                 }
                 else
                 {
                     diff(thisProp.getDateTimeValue(), otherProp.getDateTimeValue(), "DateTime value for '" + thisProp.getPropertyURI() + "' of '" + uri + "'", result);
                     diff(thisProp.getFloatValue(), otherProp.getFloatValue(), "Float value for property ;" + thisProp.getPropertyURI() + "' of '" + uri + "'", result);
-                    if (lsidIgnoreSubStrs == null || !propertyURI.equals(thisProp.getStringValue()))
-                        diff(thisProp.getStringValue(), otherProp.getStringValue(), "String value for property '" + thisProp.getPropertyURI() + "' of '" + uri + "'", result);
+                    String thisValue = thisProp.getStringValue();
+                    String otherValue = otherProp.getStringValue();
+                    if (lsidIgnorePatterns != null)
+                    {
+                        // An LSID value, such as a plate template's, is resolved to the importing folder rather than the design's
+                        thisValue = removeLsidFolderId(thisValue);
+                        otherValue = removeLsidFolderId(otherValue);
+                    }
+                    if (lsidIgnorePatterns == null || !propertyURI.equals(thisProp.getStringValue()))
+                        diff(thisValue, otherValue, "String value for property '" + thisProp.getPropertyURI() + "' of '" + uri + "'", result);
 //                    diff(thisProp.getTextValue(), otherProp.getTextValue(), "Text value for " + thisProp.getPropertyURI() + " of " + uri, result);
                 }
             }
         }
 
+    }
+
+    private static @Nullable String removeLsidFolderId(@Nullable String value)
+    {
+        return value == null ? null : LSID_FOLDER_ID_PATTERN.matcher(value).replaceFirst("$1");
     }
 
     public Map<String, ObjectProperty> retrieveObjectProperties()

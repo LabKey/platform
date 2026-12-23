@@ -19,6 +19,7 @@ package org.labkey.experiment;
 import org.apache.commons.beanutils.ConversionException;
 import org.apache.commons.collections4.map.LRUMap;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.Logger;
 import org.apache.xmlbeans.SchemaType;
 import org.apache.xmlbeans.XmlCursor;
@@ -43,6 +44,7 @@ import org.fhcrc.cpas.exp.xml.MaterialBaseType;
 import org.fhcrc.cpas.exp.xml.MaterialProtocolInputType;
 import org.fhcrc.cpas.exp.xml.MaterialType;
 import org.fhcrc.cpas.exp.xml.PropertyCollectionType;
+import org.fhcrc.cpas.exp.xml.PropertyDescriptorType;
 import org.fhcrc.cpas.exp.xml.PropertyObjectDeclarationType;
 import org.fhcrc.cpas.exp.xml.PropertyObjectType;
 import org.fhcrc.cpas.exp.xml.ProtocolActionSetType;
@@ -120,6 +122,7 @@ import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.LimitedUser;
 import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.PlatformDeveloperPermission;
+import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.EditorRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
@@ -189,6 +192,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.labkey.api.dataiterator.SimpleTranslator.getContainerFileRootPath;
@@ -203,6 +207,9 @@ public class XarReader extends AbstractXarImporter
 {
     private static final Logger LOG = LogHelper.getLogger(XarReader.class, "XAR parsing");
 
+    /** The folder-specific part of an assay design, domain or property LSID, up to any "#property" suffix */
+    private static final Pattern FOLDER_LSID_PATTERN = Pattern.compile("\\.Folder-\\d+[^:#]*:[^#]+");
+
     private final Set<String> _experimentLSIDs = new HashSet<>();
     private final Map<String, Integer> _propertyIdMap = new HashMap<>();
     private final Map<Long, Long> _runWorkflowTaskMap = new LongHashMap<>();
@@ -215,6 +222,10 @@ public class XarReader extends AbstractXarImporter
     private boolean _reloadExistingRuns = false;
     private boolean _useOriginalFileUrl = false;
     private boolean _strictValidateExistingSampleType = true;
+    /** The project to resolve types from, or null if only the current folder applies */
+    private @Nullable Container _typesProject = null;
+    private boolean _linkExistingOnly = false;
+    private @Nullable ExistingLineageLinker _linker = null;
 
     private final String _fileRootPath;
 
@@ -222,6 +233,8 @@ public class XarReader extends AbstractXarImporter
     private final List<ExpSampleType> _loadedSampleTypes = new ArrayList<>();
     private final List<ExpDataClass> _loadedDataClasses = new ArrayList<>();
     private final Map<String, ExpProtocol> _loadedProtocols = new HashMap<>();
+    /** Property URI in the archive to the property URI of the project's type or assay design */
+    private final Map<String, String> _projectPropertyURIs = new HashMap<>();
     private final Map<String, Long> _rootMaterialLSIDsToRowIds = new LRUMap<>(1_000);
 
     public static final String CONTACT_PROPERTY = "terms.fhcrc.org#Contact";
@@ -247,6 +260,13 @@ public class XarReader extends AbstractXarImporter
         _folderImportContext = ctx;
     }
 
+    @Override
+    protected Logger getLog()
+    {
+        // Without a job, the default is the server log, which the folder import's caller doesn't see
+        return _job == null && _folderImportContext != null ? _folderImportContext.getLogger() : super.getLog();
+    }
+
     public void setReloadExistingRuns(boolean reloadExistingRuns)
     {
         _reloadExistingRuns = reloadExistingRuns;
@@ -260,6 +280,96 @@ public class XarReader extends AbstractXarImporter
     public void setStrictValidateExistingSampleType(boolean strictValidateExistingSampleType)
     {
         _strictValidateExistingSampleType = strictValidateExistingSampleType;
+    }
+
+    /**
+     * GH Issue 1754: a sub-project's archive includes the project's types and assay designs that its runs use.
+     * When true, those not found in the current folder resolve by name to the project's instead of being created.
+     */
+    public void setResolveTypesFromProject(boolean resolveTypesFromProject)
+    {
+        _typesProject = null;
+        Container project = getContainer().getProject();
+        if (!resolveTypesFromProject || project == null || project.equals(getContainer()))
+            return;
+
+        if (project.hasPermission(getUser(), ReadPermission.class))
+            _typesProject = project;
+        else
+            getLog().warn("No permission to read {}, so its sample types, sources and assay designs won't be used for the runs in {}", project.getPath(), getContainer().getPath());
+    }
+
+    /**
+     * GH Issue 1754: when true, only loads the runs whose samples and sources all exist already, in any folder, and
+     * logs why others were skipped. Never creates sample types, data classes, samples or sources.
+     */
+    public void setLinkExistingOnly(boolean linkExistingOnly)
+    {
+        _linkExistingOnly = linkExistingOnly;
+    }
+
+    /** LSIDs of the sample types and data classes with rows whose lineage was skipped by setLinkExistingOnly() */
+    public Set<String> getIncompleteTypeLsids()
+    {
+        return _linker == null ? Collections.emptySet() : _linker.getIncompleteTypeLsids();
+    }
+
+    private @Nullable ExpSampleTypeImpl getProjectSampleType(String name)
+    {
+        if (_typesProject == null || SampleTypeServiceImpl.get().getSampleType(getContainer(), name) != null)
+            return null;
+        return SampleTypeServiceImpl.get().getSampleType(_typesProject, name);
+    }
+
+    private @Nullable ExpDataClass getProjectDataClass(String name)
+    {
+        if (_typesProject == null || ExperimentService.get().getDataClass(getContainer(), name) != null)
+            return null;
+        return ExperimentService.get().getDataClass(_typesProject, name);
+    }
+
+    /** Unresolved domain URI in the archive to the domain of the project's type. A type's LSID is also its domain's URI. */
+    private Map<String, Domain> getProjectTypeDomains()
+    {
+        Map<String, Domain> domains = new HashMap<>();
+        if (_experimentArchive.getSampleSets() != null)
+        {
+            for (SampleSetType sampleSet : _experimentArchive.getSampleSets().getSampleSetArray())
+            {
+                ExpSampleType sampleType = getProjectSampleType(sampleSet.getName());
+                if (sampleType != null)
+                    domains.put(sampleSet.getAbout(), sampleType.getDomain());
+            }
+        }
+        if (_experimentArchive.getDataClasses() != null)
+        {
+            for (DataClassType xDataClass : _experimentArchive.getDataClasses().getDataClassArray())
+            {
+                ExpDataClass dataClass = getProjectDataClass(xDataClass.getName());
+                if (dataClass != null)
+                    domains.put(xDataClass.getAbout(), dataClass.getDomain());
+            }
+        }
+        return domains;
+    }
+
+    private void mapProjectPropertyURIs(DomainDescriptorType xDomain, Domain projectDomain) throws XarFormatException
+    {
+        for (PropertyDescriptorType xProp : xDomain.getPropertyDescriptorArray())
+        {
+            DomainProperty projectProp = projectDomain.getPropertyByName(xProp.getName());
+            String propertyURI = xProp.getPropertyURI();
+            if (projectProp == null)
+            {
+                getLog().warn("The project's '{}' has no field '{}', so the archive's values for it won't be imported.", xDomain.getName(), xProp.getName());
+                continue;
+            }
+            if (propertyURI == null)
+                continue;
+            if (propertyURI.contains("${"))
+                propertyURI = LsidUtils.resolveLsidFromTemplate(propertyURI, getRootContext());
+            _projectPropertyURIs.put(propertyURI, projectProp.getPropertyURI());
+        }
     }
 
     public void parseAndLoad(boolean reloadExistingRuns, @Nullable AuditBehaviorType auditBehaviorType) throws ExperimentException
@@ -400,6 +510,19 @@ public class XarReader extends AbstractXarImporter
     {
         try (DbScope.Transaction transaction = ExperimentService.get().getSchema().getScope().ensureTransaction())
         {
+            if (_linkExistingOnly)
+            {
+                _linker = new ExistingLineageLinker(_experimentArchive, _xarSource, getRootContext(), getUser(), getContainer(), getLog());
+                _linker.link();
+                _loadedSampleTypes.addAll(_linker.getSampleTypes());
+                _loadedDataClasses.addAll(_linker.getDataClasses());
+                if (_linker.getRuns().isEmpty())
+                {
+                    transaction.commit();
+                    return;
+                }
+            }
+
             ExperimentArchiveType.ExperimentRuns experimentRuns = _experimentArchive.getExperimentRuns();
             // Start by clearing out existing things that we're going to be importing
             if (experimentRuns != null)
@@ -420,16 +543,21 @@ public class XarReader extends AbstractXarImporter
             }
 
             ExperimentArchiveType.DomainDefinitions domainDefs = _experimentArchive.getDomainDefinitions();
-            if (domainDefs != null)
+            if (domainDefs != null && _linker == null)
             {
+                Map<String, Domain> projectTypeDomains = getProjectTypeDomains();
                 for (DomainDescriptorType domain : _experimentArchive.getDomainDefinitions().getDomainArray())
                 {
-                    loadDomain(domain);
+                    Domain projectDomain = projectTypeDomains.get(domain.getDomainURI());
+                    if (projectDomain == null)
+                        loadDomain(domain);
+                    else
+                        mapProjectPropertyURIs(domain, projectDomain);
                 }
             }
 
             ExperimentArchiveType.SampleSets sampleSets = _experimentArchive.getSampleSets();
-            if (sampleSets != null)
+            if (sampleSets != null && _linker == null)
             {
                 for (SampleSetType sampleSet : sampleSets.getSampleSetArray())
                 {
@@ -438,7 +566,7 @@ public class XarReader extends AbstractXarImporter
             }
 
             ExperimentArchiveType.DataClasses dataClasses = _experimentArchive.getDataClasses();
-            if (dataClasses != null)
+            if (dataClasses != null && _linker == null)
             {
                 for (DataClassType dataClass : dataClasses.getDataClassArray())
                 {
@@ -485,11 +613,13 @@ public class XarReader extends AbstractXarImporter
                 for (MaterialBaseType material : _experimentArchive.getStartingInputDefinitions().getMaterialArray())
                 {
                     // ignore dups of starting inputs
-                    startingMaterials.add(loadMaterial(material, null, null, getRootContext()));
+                    if (_linker == null || _linker.isRunInput(material.getAbout()))
+                        startingMaterials.add(loadMaterial(material, null, null, getRootContext()));
                 }
                 for (DataBaseType data : _experimentArchive.getStartingInputDefinitions().getDataArray())
                 {
-                    startingData.add(loadData(data, null, null, getRootContext()));
+                    if (_linker == null || _linker.isRunInput(data.getAbout()))
+                        startingData.add(loadData(data, null, null, getRootContext()));
                 }
 
                 getLog().debug("Starting input import complete");
@@ -497,7 +627,8 @@ public class XarReader extends AbstractXarImporter
 
             if (experimentRuns != null)
             {
-                for (ExperimentRunType experimentRun : experimentRuns.getExperimentRunArray())
+                List<ExperimentRunType> runs = _linker == null ? Arrays.asList(experimentRuns.getExperimentRunArray()) : _linker.getRuns();
+                for (ExperimentRunType experimentRun : runs)
                 {
                     loadExperimentRun(experimentRun, startingMaterials, startingData);
                 }
@@ -598,6 +729,13 @@ public class XarReader extends AbstractXarImporter
 
         getLog().debug("Importing SampleType with name '{}'", sampleSetName);
         String lsid = LsidUtils.resolveLsidFromTemplate(sampleSet.getAbout(), getRootContext(), "SampleSet");
+        ExpSampleTypeImpl projectSampleType = getProjectSampleType(sampleSetName);
+        if (projectSampleType != null)
+        {
+            getLog().info("Using the project's SampleType with name '{}'", sampleSetName);
+            _xarSource.addSampleType(lsid, projectSampleType);
+            return projectSampleType;
+        }
         if (existingMaterialSource == null)
             existingMaterialSource = SampleTypeServiceImpl.get().getSampleType(lsid);
 
@@ -733,6 +871,13 @@ public class XarReader extends AbstractXarImporter
         ExpDataClass existingDataClass = ExperimentService.get().getDataClass(getContainer(), dataClassName);
 
         String lsid = LsidUtils.resolveLsidFromTemplate(dataClassType.getAbout(), getRootContext(), "DataClass");
+        ExpDataClass projectDataClass = getProjectDataClass(dataClassName);
+        if (projectDataClass != null)
+        {
+            getLog().info("Using the project's DataClass with name '{}'", dataClassName);
+            _xarSource.addDataClass(lsid, projectDataClass);
+            return projectDataClass;
+        }
         if (existingDataClass == null)
             existingDataClass = ExperimentService.get().getDataClass(lsid);
 
@@ -800,6 +945,14 @@ public class XarReader extends AbstractXarImporter
         return dataClass;
     }
 
+    private static @Nullable DomainDescriptor getDomainDescriptorByName(Container c, String name)
+    {
+        return OntologyManager.getDomainDescriptors(c).stream()
+                .filter(dd -> name.equals(dd.getName()))
+                .findFirst()
+                .orElse(null);
+    }
+
     private Domain loadDomain(DomainDescriptorType xDomain) throws ExperimentException
     {
         // gpat assay support renaming, use name instead of lsid to find existing
@@ -810,7 +963,14 @@ public class XarReader extends AbstractXarImporter
         String lsid = domain.getTypeURI();
 
         DomainDescriptor existingDomainDescriptor = OntologyManager.getDomainDescriptor(lsid, getContainer());
-        if (existingDomainDescriptor == null && useName)
+        if (existingDomainDescriptor == null && useName && _typesProject != null)
+        {
+            // fetchDomainDescriptorFromDB() searches the whole project, so it could return a sibling folder's domain
+            existingDomainDescriptor = getDomainDescriptorByName(getContainer(), xDomain.getName());
+            if (existingDomainDescriptor == null)
+                existingDomainDescriptor = getDomainDescriptorByName(_typesProject, xDomain.getName());
+        }
+        else if (existingDomainDescriptor == null && useName)
         {
             existingDomainDescriptor = OntologyManager.fetchDomainDescriptorFromDB(xDomain.getName(), getContainer(), true);
             // Issue 50673 experiment run imports via folder archive from another server are failing
@@ -821,7 +981,8 @@ public class XarReader extends AbstractXarImporter
         DomainImpl existingDomain = existingDomainDescriptor == null ? null : new DomainImpl(existingDomainDescriptor);
         if (existingDomain != null)
         {
-            Pair<String, String> lsidIgnoreSubStrs = useName ? getGPATLsidNameDiff(existingDomain.getTypeURI(), lsid) : null;
+            boolean isProjectDomain = _typesProject != null && _typesProject.equals(existingDomain.getContainer());
+            Pair<Pattern, Pattern> lsidIgnorePatterns = useName ? getAssayLsidNameDiff(existingDomain.getTypeURI(), lsid, isProjectDomain) : null;
             Map<String, DomainProperty> newProps = new HashMap<>();
             for (DomainProperty prop : domain.getProperties())
             {
@@ -840,17 +1001,15 @@ public class XarReader extends AbstractXarImporter
             Set<String> otherKeys = newProps.keySet();
             Map<String, String> thisKeysMap = new HashMap<>(); // full lsid, cleaned lsid
             Map<String, String> otherKeysMap = new HashMap<>(); // cleaned lsid, full lsid
-            if (lsidIgnoreSubStrs != null) // on folder/assay import, ${XarJobId} is added to lsid, which might result in lsid differences in protocols
+            if (lsidIgnorePatterns != null) // on folder/assay import, ${XarJobId} is added to lsid, which might result in lsid differences in protocols
             {
-                String ignoreThis = lsidIgnoreSubStrs.first;
-                String ignoreOther = lsidIgnoreSubStrs.second;
                 for (String thisKey : thisKeys)
                 {
-                    thisKeysMap.put(thisKey, thisKey.replace(ignoreThis, ""));
+                    thisKeysMap.put(thisKey, lsidIgnorePatterns.first.matcher(thisKey).replaceAll(""));
                 }
                 for (String otherKey : otherKeys)
                 {
-                    otherKeysMap.put(otherKey.replace(ignoreOther, ""), otherKey);
+                    otherKeysMap.put(lsidIgnorePatterns.second.matcher(otherKey).replaceAll(""), otherKey);
                 }
                 thisKeys = new HashSet<>(thisKeysMap.values());
                 otherKeys = otherKeysMap.keySet();
@@ -863,12 +1022,14 @@ public class XarReader extends AbstractXarImporter
                 {
                     DomainProperty oldProp = oldProps.get(key);
                     String otherURI = key;
-                    if (lsidIgnoreSubStrs != null)
+                    if (lsidIgnorePatterns != null)
                     {
                         String uriKey = thisKeysMap.get(key);
                         otherURI = otherKeysMap.get(uriKey);
                     }
                     DomainProperty newProp = newProps.get(otherURI);
+                    if (isProjectDomain)
+                        _projectPropertyURIs.put(newProp.getPropertyURI(), oldProp.getPropertyURI());
 
                     IdentifiableEntity.diff(oldProp.getDescription(), newProp.getDescription(), key + " description", diffs);
                     IdentifiableEntity.diff(oldProp.getFormat(), newProp.getFormat(), key + " format string", diffs);
@@ -878,7 +1039,7 @@ public class XarReader extends AbstractXarImporter
                     IdentifiableEntity.diff(oldProp.isShownInDetailsView(), newProp.isShownInDetailsView(), key + " shown in details view", diffs);
                     IdentifiableEntity.diff(oldProp.isShownInInsertView(), newProp.isShownInInsertView(), key + " shown in insert view", diffs);
                     IdentifiableEntity.diff(oldProp.isShownInUpdateView(), newProp.isShownInUpdateView(), key + " shown in update view", diffs);
-                    if (lsidIgnoreSubStrs == null)
+                    if (lsidIgnorePatterns == null)
                         IdentifiableEntity.diff(oldProp.getPropertyURI(), newProp.getPropertyURI(), key + " property URI", diffs);
                     IdentifiableEntity.diff(oldProp.getPropertyDescriptor().getRangeURI(), newProp.getPropertyDescriptor().getRangeURI(), key + " range URI", diffs);
                     IdentifiableEntity.diff(oldProp.getPropertyDescriptor().getConceptURI(), newProp.getPropertyDescriptor().getConceptURI(), key + " concept URI", diffs);
@@ -1494,7 +1655,9 @@ public class XarReader extends AbstractXarImporter
         String rootMaterialLSID = LsidUtils.resolveLsidFromTemplate(xbMaterial.getRootMaterialLSID(), context, declaredType, ExpMaterial.DEFAULT_CPAS_TYPE);
         String aliquotedFromLSID = LsidUtils.resolveLsidFromTemplate(xbMaterial.getAliquotedFromLSID(), context, declaredType, ExpMaterial.DEFAULT_CPAS_TYPE);
 
-        ExpMaterialImpl material = ExperimentServiceImpl.get().getExpMaterial(materialLSID);
+        ExpMaterialImpl material = _linker == null ? null : _linker.getSample(xbMaterial.getAbout());
+        if (material == null)
+            material = ExperimentServiceImpl.get().getExpMaterial(materialLSID);
         if (material == null && sampleSet != null)
         {
             // Try resolving it by name within the sample type in case we have it under a different LSID
@@ -1638,7 +1801,7 @@ public class XarReader extends AbstractXarImporter
             {
                 ExpMaterial rootMaterial = null;
                 if (run != null)
-                    rootMaterial = _xarSource.getMaterial(run.getExpObject(), null, rootMaterialLSID);
+                    rootMaterial = getRootMaterial(run, rootMaterialLSID, aliquotedFromLSID);
                 getLog().debug("Updating {} with aliquot root", description);
 
                 long newRootRowId = rootMaterial != null ? rootMaterial.getRowId() : output.getRowId();
@@ -1656,7 +1819,8 @@ public class XarReader extends AbstractXarImporter
                     changed = true;
                 }
             }
-            if (aliquotedFromLSID != null)
+            // GH Issue 1754: a starting input's parent can be missing here. Storing its archive LSID would keep the aliquot's own run, in another XAR, from setting the parent.
+            if (aliquotedFromLSID != null && (run != null || ExperimentServiceImpl.get().getExpMaterial(aliquotedFromLSID) != null))
             {
                 ExpMaterial aliquotParent = null;
                 if (run != null)
@@ -1681,6 +1845,29 @@ public class XarReader extends AbstractXarImporter
         {
             Table.update(getUser(), tableInfo, output, output.getRowId());
         }
+    }
+
+    private ExpMaterial getRootMaterial(ExperimentRun run, String rootMaterialLSID, @Nullable String aliquotedFromLSID) throws XarFormatException
+    {
+        if (aliquotedFromLSID == null)
+            return _xarSource.getMaterial(run.getExpObject(), null, rootMaterialLSID);
+
+        if (_linker == null)
+        {
+            try
+            {
+                return _xarSource.getMaterial(run.getExpObject(), null, rootMaterialLSID);
+            }
+            catch (XarFormatException e)
+            {
+                getLog().debug("Using the root of the aliquot's parent because the archive doesn't include root {}", rootMaterialLSID);
+            }
+        }
+
+        // GH Issue 1754: a run includes the aliquot's parent, but its root can be in another folder
+        ExpMaterial parent = _xarSource.getMaterial(run.getExpObject(), null, aliquotedFromLSID);
+        ExpMaterial root = parent.getRootMaterialRowId() == null ? null : ExperimentService.get().getExpMaterial(parent.getRootMaterialRowId());
+        return root == null ? parent : root;
     }
 
     private @Nullable String findOriginalUrlProperty(PropertyCollectionType xbProps)
@@ -1721,7 +1908,9 @@ public class XarReader extends AbstractXarImporter
             declaredType = expDataClass.getLSID();
 
         String dataLSID = LsidUtils.resolveLsidFromTemplate(xbData.getAbout(), context, declaredType, new AutoFileLSIDReplacer(xbData.getDataFileUrl(), getContainer(), _xarSource));
-        ExpDataImpl expData = ExperimentServiceImpl.get().getExpData(dataLSID);
+        ExpDataImpl expData = _linker == null ? null : _linker.getSource(xbData.getAbout());
+        if (expData == null)
+            expData = ExperimentServiceImpl.get().getExpData(dataLSID);
         if (expData == null && expDataClass != null)
         {
             // Try resolving it by name within the data class in case we have it under a different LSID
@@ -1738,6 +1927,7 @@ public class XarReader extends AbstractXarImporter
             }
         }
 
+        boolean isLinkedSource = false;
         if (expData != null)
         {
             Data data = expData.getDataObject();
@@ -1774,7 +1964,9 @@ public class XarReader extends AbstractXarImporter
                 }
             }
 
-            if (!expData.getContainer().equals(getContainer()))
+            // GH Issue 1754: a run can use another folder's sources as inputs. Only a run that the linker selected can have them as outputs.
+            isLinkedSource = expDataClass != null && (_linker != null || (sourceApplicationId == null && expData.getContainer().equals(_typesProject)));
+            if (!isLinkedSource && !expData.getContainer().equals(getContainer()))
             {
                 Container otherContainer = expData.getContainer();
                 String containerDesc = otherContainer == null ? expData.getContainer().getPath() : otherContainer.getPath();
@@ -1859,7 +2051,11 @@ public class XarReader extends AbstractXarImporter
             loadExtendedDataType(xbData, dataLSID, experimentRun);
         }
 
-        if (expData.isFileOnDisk())
+        if (isLinkedSource)
+        {
+            getLog().debug("Using the existing Data with LSID '{}', not reloading its file", expData.getLSID());
+        }
+        else if (expData.isFileOnDisk())
         {
             _deferredDataLoads.add(new DeferredDataLoad(expData, new ExpRunImpl(experimentRun)));
         }
@@ -2001,6 +2197,7 @@ public class XarReader extends AbstractXarImporter
             {
                 ontologyEntryURI = LsidUtils.resolveLsidFromTemplate(simpleProp.getOntologyEntryURI(), getRootContext());
             }
+            ontologyEntryURI = _projectPropertyURIs.getOrDefault(ontologyEntryURI, ontologyEntryURI);
             ObjectProperty objectProp = new ObjectProperty(parentLSID, getContainer(), ontologyEntryURI, value, propType, simpleProp.getName());
             setPropertyId(objectProp);
 
@@ -2027,6 +2224,7 @@ public class XarReader extends AbstractXarImporter
             {
                 ontologyEntryURI = LsidUtils.resolveLsidFromTemplate(ontologyEntryURI, getRootContext());
             }
+            ontologyEntryURI = _projectPropertyURIs.getOrDefault(ontologyEntryURI, ontologyEntryURI);
             if (checkForDuplicates && existingProps.containsKey(ontologyEntryURI))
             {
                 throw new XarFormatException("Duplicate nested property for ParentURI " + parentLSID + ", OntologyEntryURI = " + propObjDecl.getOntologyEntryURI());
@@ -2100,24 +2298,35 @@ public class XarReader extends AbstractXarImporter
         }
     }
 
-    private @Nullable Pair<String, String> getGPATLsidNameDiff(String existingLsid, String importLsid)
+    /** Patterns for the parts of the existing and incoming LSIDs to ignore when comparing an assay design that was matched by name */
+    private @Nullable Pair<Pattern, Pattern> getAssayLsidNameDiff(String existingLsid, String importLsid, boolean isProjectDesign)
     {
-        Pair<String, String> ignoreNameDiff = null;
-        String folderSubstr = ".Folder-" + getContainer().getRowId() + ".";
-        int existingStartInd = existingLsid.indexOf(folderSubstr);
-        int incomingStartInd = importLsid.indexOf(folderSubstr);
-        if (existingStartInd > -1 && incomingStartInd > -1)
-            ignoreNameDiff = new Pair(existingLsid.substring(existingStartInd), importLsid.substring(incomingStartInd));
-        else
-        {
-            folderSubstr = ".Folder-" + getContainer().getRowId() + ":";
-            existingStartInd = existingLsid.indexOf(folderSubstr);
-            incomingStartInd = importLsid.indexOf(folderSubstr);
-            if (existingStartInd > -1 && incomingStartInd > -1)
-                ignoreNameDiff = new Pair(existingLsid.substring(existingStartInd), importLsid.substring(incomingStartInd));
-        }
+        if (isProjectDesign)
+            return new Pair<>(FOLDER_LSID_PATTERN, FOLDER_LSID_PATTERN);
 
-        return ignoreNameDiff;
+        for (String separator : List.of(".", ":"))
+        {
+            String folderSubstr = ".Folder-" + getContainer().getRowId() + separator;
+            int existingStartInd = existingLsid.indexOf(folderSubstr);
+            int incomingStartInd = importLsid.indexOf(folderSubstr);
+            if (existingStartInd > -1 && incomingStartInd > -1)
+                return new Pair<>(getSuffixPattern(existingLsid, existingStartInd), getSuffixPattern(importLsid, incomingStartInd));
+        }
+        return null;
+    }
+
+    private static Pattern getSuffixPattern(String lsid, int start)
+    {
+        return Pattern.compile(Pattern.quote(lsid.substring(start)));
+    }
+
+    /** True for an assay design and its ".Core" and ".Output" protocols, which share its LSID prefix but not its application type */
+    private static boolean isAssayProtocolLsid(String lsid)
+    {
+        Protocol probe = new Protocol();
+        probe.setLSID(lsid);
+        probe.setApplicationType(ExpProtocol.ApplicationType.ExperimentRun.name());
+        return AssayService.get().getProvider(new ExpProtocolImpl(probe)) != null;
     }
 
     private void loadProtocol(ProtocolBaseType p) throws ExperimentException, SQLException
@@ -2127,13 +2336,19 @@ public class XarReader extends AbstractXarImporter
 
         // gpat assay support renaming, use name instead of lsid to find existing
         boolean useName = p.getAbout().contains(GPAT_ASSAY_PROTOCOL_LSID_SUB);
-        Pair<String, String> ignoreNameDiff = null;
         if (useName)
-        {
             existingProtocol = ExperimentServiceImpl.get().getExpProtocol(getContainer(), p.getName());
-            if (existingProtocol != null)
-                ignoreNameDiff = getGPATLsidNameDiff(existingProtocol.getLSID(), protocolLSID);
+
+        boolean isProjectDesign = false;
+        if (existingProtocol == null && _typesProject != null && (useName || isAssayProtocolLsid(protocolLSID)))
+        {
+            existingProtocol = ExperimentServiceImpl.get().getExpProtocol(_typesProject, p.getName());
+            isProjectDesign = existingProtocol != null;
         }
+
+        Pair<Pattern, Pattern> ignoreNameDiff = null;
+        if (existingProtocol != null && (useName || isProjectDesign))
+            ignoreNameDiff = getAssayLsidNameDiff(existingProtocol.getLSID(), protocolLSID, isProjectDesign);
 
         Protocol xarProtocol = readProtocol(p);
 
@@ -2144,9 +2359,9 @@ public class XarReader extends AbstractXarImporter
             List<IdentifiableEntity.Difference> diffs = existingProtocol.getDataObject().diff(xarProtocol, ignoreNameDiff);
             
             if (diffs.size() == 1 && !xarProtocol.getContainer().equals(existingProtocol.getContainer()) &&
-                existingProtocol.getContainer().equals(ContainerManager.getSharedContainer()))
+                (isProjectDesign || existingProtocol.getContainer().equals(ContainerManager.getSharedContainer())))
             {
-                getLog().debug("Reusing the same protocol found in the /Shared container");
+                getLog().log(isProjectDesign ? Level.INFO : Level.DEBUG, "Reusing the protocol '{}' found in {}", existingProtocol.getName(), existingProtocol.getContainer().getPath());
             }
             else if (!diffs.isEmpty())
             {
@@ -2159,7 +2374,7 @@ public class XarReader extends AbstractXarImporter
             }
             protocol = existingProtocol.getDataObject();
             getLog().debug("Protocol with LSID '{}' matches a protocol with the same LSID that has already been loaded.", protocolLSID);
-            if (useName)
+            if (useName || isProjectDesign)
                 _loadedProtocols.put(protocolLSID, existingProtocol);
         }
         else

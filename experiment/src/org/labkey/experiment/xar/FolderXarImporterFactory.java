@@ -142,6 +142,7 @@ public class FolderXarImporterFactory extends AbstractFolderImportFactory
                 }
 
                 FolderExportXarReader reader = new FolderExportXarReader(xarSource, job, ctx);
+                reader.setResolveTypesFromProject(true);
                 XarImportContext xarCtx = ctx.getContext(XarImportContext.class);
                 if (xarCtx != null)
                 {
