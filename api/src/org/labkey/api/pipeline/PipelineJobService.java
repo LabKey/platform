@@ -147,6 +147,15 @@ public interface PipelineJobService extends TaskPipelineRegistry
      */
     QuietCloser trackForCancellation(Process process);
 
+    /**
+     * As above, for work with no local process to kill, such as a call to a remote service.
+     * @param onCancel runs on the canceling thread, so it must not block
+     */
+    QuietCloser trackForCancellation(Runnable onCancel);
+
+    /** @return whether the current thread is running a pipeline job, rather than, say, an HTTP request */
+    boolean isJobThread();
+
     void cancelForJob(String jobGuid);
     void killProcessesForThread(Thread thread);
 
