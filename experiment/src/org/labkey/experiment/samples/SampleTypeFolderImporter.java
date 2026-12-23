@@ -75,7 +75,6 @@ public class SampleTypeFolderImporter extends AbstractExpFolderImporter
     {
         // the legacy sample type folder export also included data classes, check for any data class tsv exports
         DataClassFolderImporter.get().importDataFiles(ctx, xarDir, sampleTypes, dataClasses, xarContext);
-        DataClassFolderImporter.get().importDataFiles(ctx, xarDir, sampleTypes, dataClasses, xarContext);
 
         Map<String, String> sampleTypeDataFiles = getDataFiles(xarDir, SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX);
         if (!sampleTypeDataFiles.isEmpty())
