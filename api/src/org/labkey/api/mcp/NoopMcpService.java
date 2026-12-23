@@ -144,6 +144,17 @@ class NoopMcpService implements McpService
     }
 
     @Override
+    public void onVectorStorePopulated()
+    {
+    }
+
+    @Override
+    public @Nullable String getEmbeddingModelChange()
+    {
+        return null;
+    }
+
+    @Override
     public void registerPromptResource(String contextKey, String resource)
     {
 
