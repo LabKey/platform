@@ -76,6 +76,20 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.stream.Stream;
 
+import static org.labkey.api.util.DOM.Attribute.id;
+import static org.labkey.api.util.DOM.Attribute.style;
+import static org.labkey.api.util.DOM.BR;
+import static org.labkey.api.util.DOM.DIV;
+import static org.labkey.api.util.DOM.P;
+import static org.labkey.api.util.DOM.PRE;
+import static org.labkey.api.util.DOM.SCRIPT;
+import static org.labkey.api.util.DOM.STRONG;
+import static org.labkey.api.util.DOM.TABLE;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TR;
+import static org.labkey.api.util.DOM.at;
+import static org.labkey.api.util.DOM.cl;
+
 public class QueryProfiler
 {
     private static final Logger LOG = LogHelper.getLogger(QueryProfiler.class, "Tracks SQL query execution and duration");
@@ -353,9 +367,9 @@ public class QueryProfiler
                     {
                         DOM.createHtmlFragment(out,
                             renderSummary(),
-                            DOM.BR(), DOM.BR(),
-                            DOM.TABLE(DOM.TR(DOM.TD("Unique queries with the " + set.getDescription() + " (top " + Formats.commaf0.format(set.size()) + "):"))),
-                            DOM.BR(),
+                            BR(), BR(),
+                            TABLE(TR(TD("Unique queries with the " + set.getDescription() + " (top " + Formats.commaf0.format(set.size()) + "):"))),
+                            BR(),
                             renderGrid(set)
                         );
                     }
@@ -364,7 +378,7 @@ public class QueryProfiler
                 }
             }
 
-            DOM.createHtmlFragment(out, DOM.DIV(DOM.cl("labkey-error"), "Error: Query statistic \"" + _statName + "\" does not exist"));
+            DIV(cl("labkey-error"), "Error: Query statistic \"" + _statName + "\" does not exist").appendTo(out);
         }
 
         private DOM.Renderable renderSummary()
@@ -380,64 +394,64 @@ public class QueryProfiler
                 elapsedTime = statistic(_hasBeenReset ? "Elapsed Time Since Last Reset" : "Server Uptime", DateUtil.formatDuration(upTime));
             }
 
-            return DOM.TABLE(
-                DOM.TR(DOM.TD(DOM.at().colspan(5), _buttons)),
+            return TABLE(
+                TR(TD(at().colspan(5), _buttons)),
 
                 sectionHeader("Queries Executed Within HTTP Requests"),
-                DOM.TR(
+                TR(
                     statistic("Query Count", Formats.commaf0.format(_requestQueryCount)),
                     spacer(),
                     statistic("Query Time", Formats.commaf0.format(_requestQueryTime))
                 ),
-                DOM.TR(
+                TR(
                     statistic("Queries per Request", Formats.f1.format((double) _requestQueryCount / requests)),
                     spacer(),
                     statistic("Query Time per Request", Formats.f1.format((double) _requestQueryTime / requests))
                 ),
-                DOM.TR(
+                TR(
                     statistic(_hasBeenReset ? "Request Count Since Last Reset" : "Request Count", Formats.commaf0.format(requests)),
-                    DOM.TD(DOM.at().colspan(3))
+                    TD(at().colspan(3))
                 ),
                 sectionFooter(),
 
                 sectionHeader("Queries Executed Within Background Threads"),
-                DOM.TR(
+                TR(
                     statistic("Query Count", Formats.commaf0.format(_backgroundQueryCount)),
                     spacer(),
                     statistic("Query Time", Formats.commaf0.format(_backgroundQueryTime))
                 ),
                 sectionFooter(),
-                DOM.TR(DOM.TD(DOM.at().colspan(5), HtmlString.NBSP)),
+                TR(TD(at().colspan(5), HtmlString.NBSP)),
 
-                DOM.TR(
+                TR(
                     statistic("Total Unique Queries" + (_uniqueQueryCountEstimate > QueryTrackerSet.STANDARD_LIMIT ? " (Estimate)" : ""), Formats.commaf0.format(_uniqueQueryCountEstimate)),
                     spacer(),
                     elapsedTime
                 ),
-                DOM.TR(statistic("Dropped Due to Throttling", Formats.commaf0.format(_droppedQueries)))
+                TR(statistic("Dropped Due to Throttling", Formats.commaf0.format(_droppedQueries)))
             );
         }
 
         private DOM.Renderable sectionHeader(String title)
         {
-            return DOM.TR(DOM.TD(DOM.at(DOM.Attribute.style, "border-top:1px solid;text-align:center").colspan(5), title));
+            return TR(TD(at(style, "border-top:1px solid;text-align:center").colspan(5), title));
         }
 
         private DOM.Renderable sectionFooter()
         {
-            return DOM.TR(DOM.TD(DOM.at(DOM.Attribute.style, "border-top:1px solid").colspan(5), HtmlString.NBSP));
+            return TR(TD(at(style, "border-top:1px solid").colspan(5), HtmlString.NBSP));
         }
 
         private DOM.Renderable spacer()
         {
-            return DOM.TD(DOM.at(DOM.Attribute.style, "width:10px"), HtmlString.NBSP);
+            return TD(at(style, "width:10px"), HtmlString.NBSP);
         }
 
         private List<DOM.Renderable> statistic(String label, String value)
         {
             return List.of(
-                DOM.TD(label + ":"),
-                DOM.TD(DOM.at(DOM.Attribute.style, "text-align:right"), value)
+                TD(label + ":"),
+                TD(at(style, "text-align:right"), value)
             );
         }
 
@@ -448,7 +462,7 @@ public class QueryProfiler
             for (QueryTracker tracker : set.descendingSet())
                 rows.add(tracker.renderRow(rows.size() % 2 == 0 ? "labkey-row" : "labkey-alternate-row", _stackTraceURLFactory));
 
-            return DOM.TABLE(DOM.cl("labkey-data-region-legacy", "labkey-show-borders", "labkey-data-region-header-lock"),
+            return TABLE(cl("labkey-data-region-legacy", "labkey-show-borders", "labkey-data-region-header-lock"),
                 QueryTracker.renderRowHeader(set, _captionURLFactory),
                 rows
             );
@@ -469,42 +483,42 @@ public class QueryProfiler
 
             if (null == tracker)
             {
-                return new HtmlView(DOM.DIV(DOM.cl("labkey-error"), "Error: That query no longer exists"));
+                return new HtmlView(DIV(cl("labkey-error"), "Error: That query no longer exists"));
             }
 
-            HttpView<?> result = new HtmlView(DOM.DIV(
-                DOM.TABLE(
-                    DOM.at(DOM.Attribute.style, "width: 100%"),
-                    DOM.TR(
-                        DOM.TD(DOM.at(DOM.Attribute.style, "white-space: nowrap; width: 50%;"), DOM.STRONG("SQL" + (tracker.isTruncated() ? " (truncated)" : ""))),
-                        DOM.TD(DOM.at(DOM.Attribute.style, "white-space: nowrap; width: 50%;"), DOM.STRONG("SQL With Parameters" + (tracker.isTruncated() ? " (truncated)" : "")))
+            HttpView<?> result = new HtmlView(DIV(
+                TABLE(
+                    at(style, "width: 100%"),
+                    TR(
+                        TD(at(style, "white-space: nowrap; width: 50%;"), STRONG("SQL" + (tracker.isTruncated() ? " (truncated)" : ""))),
+                        TD(at(style, "white-space: nowrap; width: 50%;"), STRONG("SQL With Parameters" + (tracker.isTruncated() ? " (truncated)" : "")))
                     ),
-                    DOM.TR(
-                        DOM.TD(copyToClipboardLink("copyToClipboardNoParams", "sqlNoParams")),
-                        DOM.TD(copyToClipboardLink("copyToClipboardWithParams", "sqlWithParams"))
+                    TR(
+                        TD(copyToClipboardLink("copyToClipboardNoParams", "sqlNoParams")),
+                        TD(copyToClipboardLink("copyToClipboardWithParams", "sqlWithParams"))
                     ),
-                    DOM.TR(
-                        DOM.TD(DOM.at(DOM.Attribute.id, "sqlNoParams"), HtmlString.of(tracker.getSql(), true)),
-                        DOM.TD(DOM.at(DOM.Attribute.id, "sqlWithParams"), HtmlString.of(tracker.getSqlAndParameters(), true))
+                    TR(
+                        TD(at(id, "sqlNoParams"), HtmlString.of(tracker.getSql(), true)),
+                        TD(at(id, "sqlWithParams"), HtmlString.of(tracker.getSqlAndParameters(), true))
                     )
                 ),
 
-                DOM.SCRIPT(HtmlString.unsafe("new Clipboard('#copyToClipboardNoParams');new Clipboard('#copyToClipboardWithParams');")),
-                DOM.BR(),
+                SCRIPT(HtmlString.unsafe("new Clipboard('#copyToClipboardNoParams');new Clipboard('#copyToClipboardWithParams');")),
+                BR(),
                 Arrays.stream(ExecutionPlanType.values()).
                     map(type -> {
                         String unavailableReason = tracker.getExecutionPlanUnavailableReason(type);
                         if (null != unavailableReason)
-                            return DOM.DIV(DOM.cl("text-muted"), type.getDescription() + " isn't available. " + unavailableReason);
+                            return DIV(cl("text-muted"), type.getDescription() + " isn't available. " + unavailableReason);
 
-                        return DOM.DIV(
+                        return DIV(
                             LinkBuilder.labkeyLink("Show " + type.getDescription(),
                                 executeFactory.getActionURL(tracker.getHash()).addParameter("type", type.name())).build(),
-                            ExecutionPlanType.Actual == type ? DOM.DIV(LinkBuilder.labkeyLink("Log " + type.getDescription() + " to primary site log",
+                            ExecutionPlanType.Actual == type ? DIV(LinkBuilder.labkeyLink("Log " + type.getDescription() + " to primary site log",
                                 executeFactory.getActionURL(tracker.getHash()).addParameter("type", type.name()).addParameter("log", true)).build()) : null
                         );
                     }),
-                DOM.BR(),
+                BR(),
                 tracker.renderStackTraces()
             ));
             result.addClientDependencies(Set.of(ClientDependency.fromPath("internal/clipboard/clipboard-1.5.9.min.js")));
@@ -533,7 +547,7 @@ public class QueryProfiler
             QueryTracker tracker = _queries.get(sqlHash);
 
             if (null == tracker)
-                return new HtmlView(DOM.P(DOM.cl("labkey-error"), "Error: That query no longer exists"));
+                return new HtmlView(P(cl("labkey-error"), "Error: That query no longer exists"));
 
             String unavailableReason = tracker.getExecutionPlanUnavailableReason(type);
             if (null != unavailableReason)
@@ -562,10 +576,10 @@ public class QueryProfiler
         else
         {
             view = new HtmlView(
-                DOM.DIV(
-                    DOM.DIV(copyToClipboardLink("copyToClipboard", "executionPlan")),
-                    DOM.PRE(DOM.at(DOM.Attribute.id, "executionPlan"), sqlWithParameters, "\n\n", fullPlan),
-                    DOM.SCRIPT(HtmlString.unsafe("new Clipboard('#copyToClipboard');"))
+                DIV(
+                    DIV(copyToClipboardLink("copyToClipboard", "executionPlan")),
+                    PRE(at(id, "executionPlan"), sqlWithParameters, "\n\n", fullPlan),
+                    SCRIPT(HtmlString.unsafe("new Clipboard('#copyToClipboard');"))
                 )
             );
             view.addClientDependencies(Set.of(ClientDependency.fromPath("internal/clipboard/clipboard-1.5.9.min.js")));

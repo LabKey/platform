@@ -44,6 +44,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import java.util.zip.DataFormatException;
 
+import static org.labkey.api.util.DOM.A;
+import static org.labkey.api.util.DOM.Attribute.href;
+import static org.labkey.api.util.DOM.Attribute.style;
+import static org.labkey.api.util.DOM.B;
+import static org.labkey.api.util.DOM.DIV;
+import static org.labkey.api.util.DOM.EM;
+import static org.labkey.api.util.DOM.STRONG;
+import static org.labkey.api.util.DOM.TABLE;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TR;
+import static org.labkey.api.util.DOM.at;
+import static org.labkey.api.util.DOM.cl;
+
 /**
  * Information about a specific query that has been issued against the database. Intended to have one instance
  * per unique SQL. Tracks information about executions to date, and code that invoked it.
@@ -232,7 +245,7 @@ class QueryTracker
             if (-1 != idx)
             {
                 commonLength = idx;
-                formattedCommonPrefix = DOM.STRONG(HtmlString.of(commonPrefix.substring(0, commonLength), true));
+                formattedCommonPrefix = STRONG(HtmlString.of(commonPrefix.substring(0, commonLength), true));
             }
             else
             {
@@ -248,18 +261,18 @@ class QueryTracker
 
         AtomicBoolean alt = new AtomicBoolean();
 
-        return DOM.TABLE(
-                DOM.TR(
-                        DOM.TD(DOM.STRONG("Count")),
-                        DOM.TD(DOM.STRONG(DOM.at(DOM.Attribute.style, "padding-left: 1em;"), "Traces"))
+        return TABLE(
+                TR(
+                        TD(STRONG("Count")),
+                        TD(STRONG(at(style, "padding-left: 1em;"), "Traces"))
                 ),
                 set.stream().map(entry -> {
                     String stackTrace = entry.getKey();
                     int count = entry.getValue().get();
                     alt.set(!alt.get());
-                    return DOM.TR(DOM.cl(alt.get() ? "labkey-alternate-row" : "labkey-row"),
-                            DOM.TD(DOM.at(DOM.Attribute.style, "text-align: right; vertical-align: top"), count),
-                            DOM.TD(DOM.at(DOM.Attribute.style, "padding-left: 1em;"), formattedCommonPrefix, HtmlString.of(stackTrace.substring(commonLength), true))
+                    return TR(cl(alt.get() ? "labkey-alternate-row" : "labkey-row"),
+                            TD(at(style, "text-align: right; vertical-align: top"), count),
+                            TD(at(style, "padding-left: 1em;"), formattedCommonPrefix, HtmlString.of(stackTrace.substring(commonLength), true))
                             );
                 })
         );
@@ -284,18 +297,18 @@ class QueryTracker
 
     public static DOM.Renderable renderRowHeader(QueryTrackerSet currentSet, QueryProfiler.ActionURLFactory factory)
     {
-        return DOM.TR(
+        return TR(
             QueryProfiler.getInstance().getDisplayedTrackerSets()
                 .map(set -> renderColumnHeader(set.getCaption(), set == currentSet, factory)),
-            DOM.TD(DOM.cl("labkey-column-header").at(DOM.Attribute.style, "padding-left:10px;"), "Hash"),
-            DOM.TD(DOM.cl("labkey-column-header").at(DOM.Attribute.style, "padding-left:10px;"), "SQL")
+            TD(cl("labkey-column-header").at(style, "padding-left:10px;"), "Hash"),
+            TD(cl("labkey-column-header").at(style, "padding-left:10px;"), "SQL")
         );
     }
 
     private static DOM.Renderable renderColumnHeader(String name, boolean highlight, QueryProfiler.ActionURLFactory factory)
     {
-        return DOM.TD(DOM.cl("labkey-column-header"),
-            DOM.A(DOM.at(DOM.Attribute.href, factory.getActionURL(name)), highlight ? DOM.B(name) : name));
+        return TD(cl("labkey-column-header"),
+            A(at(href, factory.getActionURL(name)), highlight ? B(name) : name));
     }
 
     public static void exportRowHeader(PrintWriter out)
@@ -312,11 +325,11 @@ class QueryTracker
 
     public DOM.Renderable renderRow(String className, QueryProfiler.ActionURLFactory factory)
     {
-        return DOM.TR(DOM.cl(className),
-            getDisplayedStatistics().map(statistic -> DOM.TD(DOM.at(DOM.Attribute.style, "text-align:right;vertical-align:top;"), statistic)),
-            DOM.TD(DOM.at(DOM.Attribute.style, "padding-left:10px;vertical-align:top;font-family:monospace;"),
-                DOM.A(DOM.at(DOM.Attribute.href, factory.getActionURL(getHash())), getHash())),
-            DOM.TD(DOM.at(DOM.Attribute.style, "padding-left:10px;"), abbreviateSql(getSql(), isTruncated()))
+        return TR(cl(className),
+            getDisplayedStatistics().map(statistic -> TD(at(style, "text-align:right;vertical-align:top;"), statistic)),
+            TD(at(style, "padding-left:10px;vertical-align:top;font-family:monospace;"),
+                A(at(href, factory.getActionURL(getHash())), getHash())),
+            TD(at(style, "padding-left:10px;"), abbreviateSql(getSql(), isTruncated()))
         );
     }
 
@@ -352,7 +365,7 @@ class QueryTracker
 
     private static DOM.Renderable renderSqlMarker(String text)
     {
-        return DOM.DIV(DOM.cl("text-muted"), DOM.EM("[ " + text + " ]"));
+        return DIV(cl("text-muted"), EM("[ " + text + " ]"));
     }
 
     public void exportRow(TSVWriter tsvWriter)
