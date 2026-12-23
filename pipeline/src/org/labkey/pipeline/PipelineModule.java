@@ -53,6 +53,7 @@ import org.labkey.api.security.User;
 import org.labkey.api.settings.OptionalFeatureFlag;
 import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.settings.OptionalFeatureService.FeatureType;
+import org.labkey.api.usageMetrics.SimpleMetricsService;
 import org.labkey.api.usageMetrics.UsageMetricsService;
 import org.labkey.api.util.ContextListener;
 import org.labkey.api.util.PageFlowUtil;
@@ -225,6 +226,8 @@ public class PipelineModule extends SpringModule implements ContainerManager.Con
         }
 
         AuditLogService.get().registerAuditType(new ProtocolManagementAuditProvider());
+
+        SimpleMetricsService.get().describeFeatureAreas(PipelineMetricArea.values());
 
         UsageMetricsService.get().registerUsageMetrics(getName(), metrics -> {
             DbSchema pipelineSchema =  PipelineSchema.getInstance().getSchema();
