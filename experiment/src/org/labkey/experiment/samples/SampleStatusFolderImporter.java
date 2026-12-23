@@ -29,6 +29,8 @@ import org.labkey.api.exp.api.SampleTypeService;
 import org.labkey.api.exp.query.SamplesSchema;
 import org.labkey.api.pipeline.PipelineJob;
 import org.labkey.api.pipeline.PipelineJobWarning;
+import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.ViewContext;
 import org.labkey.api.writer.VirtualFile;
 import org.labkey.experiment.XarReader;
 import org.labkey.experiment.xar.XarImportContext;
@@ -83,7 +85,13 @@ public class SampleStatusFolderImporter extends SampleTypeFolderImporter
     public @NotNull Collection<PipelineJobWarning> postProcess(FolderImportContext ctx, VirtualFile root) throws Exception
     {
         if (ctx.getImportedFolders() != null)
-            new FolderLineageFinisher(ctx, this::importStatuses).finish();
+        {
+            // Trigger scripts need a ViewContext
+            try (ViewContext.StackResetter ignored = ViewContext.ensureViewContext(ctx.getUser(), ctx.getContainer(), new ActionURL("dummy", "dummy", ctx.getContainer())))
+            {
+                new FolderLineageFinisher(ctx, this::importStatuses).finish();
+            }
+        }
         return Collections.emptyList();
     }
 

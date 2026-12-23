@@ -100,13 +100,11 @@ public class FolderImportTask extends PipelineJob.Task<FolderImportTask.Factory>
                 throw new PipelineJobException("Can't import folder archive. The archive version " + folderXml.getArchiveVersion() + " is newer than the server version " + currVersion + ".");
 
             FolderImporterImpl importer = new FolderImporterImpl(job);
-            Collection<PipelineJobWarning> warnings;
             importContext.enablePostProcess();
 
             if (HttpView.hasCurrentView())
             {
                 importer.process(job, importContext, vf);
-                warnings = importer.postProcess(importContext, vf);
             }
             else
             {
@@ -114,10 +112,10 @@ public class FolderImportTask extends PipelineJob.Task<FolderImportTask.Factory>
                 try (ViewContext.StackResetter ignored = ViewContext.pushMockViewContext(job.getUser(), job.getContainer(), job.getActionURL()))
                 {
                     importer.process(job, importContext, vf);
-                    warnings = importer.postProcess(importContext, vf);
                 }
             }
 
+            Collection<PipelineJobWarning> warnings = importer.postProcess(importContext, vf);
             //TODO: capture warnings in the pipeline job and make a distinction between success & success with warnings
             //  for now, just fail the job if there were any warnings. The warnings will
             //  have already been written to the log
