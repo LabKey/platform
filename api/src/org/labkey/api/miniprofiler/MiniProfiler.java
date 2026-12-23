@@ -96,6 +96,8 @@ public class MiniProfiler
 
     private static @Nullable String getQueryDetailsUrl(String sql)
     {
+        // Compose URL manually. Creating ActionURL looks up contextPath which can
+        // execute a query and log it, resulting in StackOverflowError or deadlock.
         ServletContext ctx = ViewServlet.getViewServletContext();
         return ctx == null ? null : ctx.getContextPath() + "/admin/queryStackTraces.view?sqlHash=" + QueryProfiler.getSqlHash(sql);
     }
