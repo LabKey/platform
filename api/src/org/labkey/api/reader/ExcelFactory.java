@@ -103,6 +103,8 @@ public class ExcelFactory
     public static final String SUB_TYPE_XSSF = "vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     public static final String SUB_TYPE_BIFF5 = "x-tika-msoffice";
     public static final String SUB_TYPE_BIFF8 = "vnd.ms-excel";
+    // Tika's generic type for any OOXML file, returned when it can't identify a truncated .xlsx
+    public static final String SUB_TYPE_OOXML = "x-tika-ooxml";
 
 
     public static class WorkbookMetadata implements Closeable
