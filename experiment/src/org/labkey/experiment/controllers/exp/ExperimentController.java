@@ -929,6 +929,7 @@ public class ExperimentController extends SpringActionController
             SamplesSchema schema = new SamplesSchema(getUser(), getContainer());
             QuerySettings settings = schema.getSettings(getViewContext(), "Material", _sampleType.getName());
             QueryView queryView = new SampleTypeContentsView(_sampleType, schema, settings, errors);
+            queryView.setShowPaginationCountAsync(true);
 
             DetailsView detailsView = new DetailsView(getSampleTypeRegion(getViewContext()), _sampleType.getRowId());
             detailsView.getDataRegion().getDisplayColumn("Name").setURL((ActionURL)null);
@@ -1414,7 +1415,7 @@ public class ExperimentController extends SpringActionController
             UserSchema dataClassSchema = QueryService.get().getUserSchema(getUser(), getContainer(), ExpSchema.SCHEMA_EXP_DATA);
             QuerySettings settings = dataClassSchema.getSettings(getViewContext(), QueryView.DATAREGIONNAME_DEFAULT, _dataClass.getName());
 
-            return new QueryView(dataClassSchema, settings, errors)
+            QueryView view = new QueryView(dataClassSchema, settings, errors)
             {
                 @Override
                 public @NotNull LinkedHashSet<ClientDependency> getClientDependencies()
@@ -1450,6 +1451,8 @@ public class ExperimentController extends SpringActionController
                     return button;
                 }
             };
+            view.setShowPaginationCountAsync(true);
+            return view;
         }
 
         @Override

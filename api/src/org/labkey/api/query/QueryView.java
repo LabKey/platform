@@ -240,6 +240,7 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
     private boolean _apiResponseView = false;
     private boolean _showPagination = true;
     private boolean _showPaginationCount = true;
+    private boolean _showPaginationCountAsync = false;
     private boolean _showReports = true;
     private ReportService.ItemFilter _itemFilter = DEFAULT_ITEM_FILTER;
 
@@ -2050,6 +2051,7 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
         rgn.setShowSurroundingBorder(isShowSurroundingBorder());
         rgn.setShowPagination(isShowPagination());
         rgn.setShowPaginationCount(isShowPaginationCount());
+        rgn.setShowPaginationCountAsync(isShowPaginationCountAsync());
 
         if (_messageSupplier != null)
             rgn.addMessageSupplier(_messageSupplier);
@@ -3296,6 +3298,20 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
     public void setShowPaginationCount(boolean showPaginationCount)
     {
         _showPaginationCount = showPaginationCount;
+    }
+
+    /**
+     * Issue 51036: the client counts rows with a query API request built from the URL, so only opt in where that
+     * request reproduces this view. Override to return false if a subclass changes the table or filters.
+     */
+    public boolean isShowPaginationCountAsync()
+    {
+        return _showPaginationCountAsync && getSettings().getBaseFilter().getClauses().isEmpty();
+    }
+
+    public void setShowPaginationCountAsync(boolean showPaginationCountAsync)
+    {
+        _showPaginationCountAsync = showPaginationCountAsync;
     }
 
     /**
