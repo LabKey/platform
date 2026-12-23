@@ -48,9 +48,23 @@ import static org.labkey.api.util.IntegerUtils.asInteger;
  */
 public class ListManagerTable extends FilteredTable<ListManagerSchema>
 {
+    private final String _publicName;
+
     public ListManagerTable(ListManagerSchema userSchema, TableInfo table, ContainerFilter cf)
     {
+        this(userSchema, table, cf, ListManagerSchema.LIST_MANAGER);
+    }
+
+    /** Site-admin-only variant behind {@link ListManagerSchema#ALL_PICKLISTS}: every picklist, including private ones the admin cannot read, so an orphaned one can be found and deleted. */
+    static ListManagerTable allPicklists(ListManagerSchema userSchema, TableInfo table, ContainerFilter cf)
+    {
+        return new ListManagerTable(userSchema, table, cf, ListManagerSchema.ALL_PICKLISTS);
+    }
+
+    private ListManagerTable(ListManagerSchema userSchema, TableInfo table, ContainerFilter cf, String publicName)
+    {
         super(table, userSchema, cf);
+        _publicName = publicName;
 
         addWrapColumn(_rootTable.getColumn(FieldKey.fromParts("ListID")));
         {
@@ -156,6 +170,10 @@ public class ListManagerTable extends FilteredTable<ListManagerSchema>
                         cf = getContainerFilter();
 
                     TableInfo listTable = list.getTable(user, listContainer, cf);
+                    // Null on the AllPicklists table: a site admin sees someone else's private picklist, but ListQuerySchema still withholds its data, and its size is part of that
+                    if (listTable == null)
+                        return 0;
+
                     return new TableSelector(listTable).getRowCount();
                 }
 
@@ -173,26 +191,41 @@ public class ListManagerTable extends FilteredTable<ListManagerSchema>
             }
         });
 
-        // exclude private picklists not owned by current user
-        addCondition(
-            SQLFragment.unsafe("(Category IS NULL OR Category <> ")
-                .appendValue(ListDefinition.Category.PrivatePicklist)
-                .unsafeAppend(" OR CreatedBy = ")
-                .appendValue(userSchema.getUser().getUserId())
-                .unsafeAppend(")"),
-            FieldKey.fromParts("Category"), FieldKey.fromParts("CreatedBy"));
+        if (ListManagerSchema.ALL_PICKLISTS.equals(publicName))
+        {
+            addCondition(SQLFragment.unsafe("Category IS NOT NULL"), FieldKey.fromParts("Category"));
+        }
+        else
+        {
+            // exclude private picklists not owned by current user
+            addCondition(
+                SQLFragment.unsafe("(Category IS NULL OR Category <> ")
+                    .appendValue(ListDefinition.Category.PrivatePicklist)
+                    .unsafeAppend(" OR CreatedBy = ")
+                    .appendValue(userSchema.getUser().getUserId())
+                    .unsafeAppend(")"),
+                FieldKey.fromParts("Category"), FieldKey.fromParts("CreatedBy"));
+        }
 
-        setDefaultVisibleColumns(Arrays.asList(
-            FieldKey.fromParts("Name"),
-            FieldKey.fromParts("Description"),
-            FieldKey.fromParts("Container")
+        // CreatedBy is shown on AllPicklists because the owner is what identifies an orphan
+        setDefaultVisibleColumns(ListManagerSchema.ALL_PICKLISTS.equals(publicName)
+            ? Arrays.asList(
+                FieldKey.fromParts("Name"),
+                FieldKey.fromParts("Description"),
+                FieldKey.fromParts("Container"),
+                FieldKey.fromParts("CreatedBy"),
+                FieldKey.fromParts("Category"))
+            : Arrays.asList(
+                FieldKey.fromParts("Name"),
+                FieldKey.fromParts("Description"),
+                FieldKey.fromParts("Container")
         ));
     }
 
     @Override
     public String getPublicName()
     {
-        return ListManagerSchema.LIST_MANAGER;
+        return _publicName;
     }
 
     @Override
