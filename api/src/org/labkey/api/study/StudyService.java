@@ -54,6 +54,8 @@ public interface StudyService
 
     String STUDY_TOOLS_WEBPART_NAME = "Study Data Tools";
 
+    String NO_STUDY_MESSAGE = "This folder does not contain a study.";
+
     String DATASPACE_FOLDERTYPE_NAME = "Dataspace";
 
     @Nullable

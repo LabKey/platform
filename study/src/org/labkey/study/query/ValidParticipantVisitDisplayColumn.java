@@ -24,8 +24,7 @@ import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.writer.HtmlWriter;
 
-import static org.labkey.api.util.DOM.I;
-import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.FA;
 
 public class ValidParticipantVisitDisplayColumn extends SimpleDisplayColumn
 {
@@ -59,12 +58,12 @@ public class ValidParticipantVisitDisplayColumn extends SimpleDisplayColumn
         HtmlString message = matchStatus.second;
         if (match)
         {
-            I(cl("fa fa-check")).appendTo(out);
+            FA("check").appendTo(out);
             PageFlowUtil.popupHelp(message, "Match").appendTo(out);
         }
         else
         {
-            I(cl("fa fa-times")).appendTo(out);
+            FA("times").appendTo(out);
             PageFlowUtil.popupHelp(message, "No match").appendTo(out);
         }
     }

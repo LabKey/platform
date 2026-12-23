@@ -120,6 +120,7 @@ import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.ViewServlet;
 import org.labkey.api.view.WebPartView;
 import org.labkey.api.view.template.PageConfig;
+import org.labkey.api.webdav.AbstractWebdavResolver.UnboundResource;
 import org.labkey.api.webdav.CaseSensitiveDavPath;
 import org.labkey.api.webdav.DavException;
 import org.labkey.api.webdav.DavPath;
@@ -132,11 +133,13 @@ import org.labkey.api.webdav.WebdavStatus;
 import org.labkey.core.view.template.bootstrap.AppTemplate;
 import org.labkey.core.view.template.bootstrap.PrintTemplate;
 import org.labkey.core.webdav.apache.XMLWriter;
+import org.labkey.filters.ContentSecurityPolicyFilter.ContentSecurityPolicyType;
 import org.labkey.vfs.FileLike;
 import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.PropertyValues;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.validation.BindException;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.MultipartFile;
@@ -509,8 +512,13 @@ public class DavController extends SpringActionController
                     {
                         try
                         {
+                            // The file's sandbox would block the error page's scripts. A 416 is sent before any file headers and needs its Content-Range.
+                            if (!isCommitted() && status != WebdavStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE)
+                            {
+                                ResponseHelper.resetContent(getResponse());
+                                setCharacterEncoding("UTF-8"); // cleared by the reset
+                            }
                             ExceptionUtil.renderErrorView(getViewContext(), new PageConfig(getRequest()), ErrorRenderer.ErrorType.notFound, status.code, message, null, false, false );
-                            return WebdavStatus.fromCode(status.code);
                         }
                         catch (Exception e)
                         {
@@ -2123,7 +2131,7 @@ public class DavController extends SpringActionController
                             {
                                 xml.writeProperty(null, "getcontenttype", contentType);
                             }
-                            xml.writeProperty(null, "getetag", resource.getETag());
+                            xml.writeProperty(null, "getetag", getETag(resource, false));
                             xml.writeElement(null, "resourcetype", XMLWriter.NO_CONTENT);
                         }
                         else
@@ -2340,7 +2348,7 @@ public class DavController extends SpringActionController
                                 }
                                 else
                                 {
-                                    xml.writeProperty(null, "getetag", resource.getETag());
+                                    xml.writeProperty(null, "getetag", getETag(resource, false));
                                 }
                             }
                             case "getlastmodified" ->
@@ -2728,7 +2736,7 @@ public class DavController extends SpringActionController
                 String contentType = resource.getContentType();
                 if (contentType != null)
                     json.key("contenttype").value(contentType);
-                json.key("etag").value(resource.getETag());
+                json.key("etag").value(getETag(resource, false));
 
                 // UNDONE: Don't calculate directget URL for every item -- it may be expensive to generate.
                 // UNDONE: Client doesn't support handling directget yet
@@ -4678,11 +4686,14 @@ public class DavController extends SpringActionController
     private @Nullable Path getErrorCacheKey()
     {
         Path path = getResourcePath();
+        // Static requests overlap login on the sign-in page. Creating a session for one could replace the logged-in session's cookie.
+        if (null != path && isStaticContent(path))
+            return null;
         HttpServletRequest request = getRequest();
         HttpSession session = null;
         try
         {
-            request.getSession(true);
+            session = request.getSession(false);
         }
         catch (IllegalStateException ignored) {}
         if (null == session)
@@ -4808,6 +4819,18 @@ public class DavController extends SpringActionController
     }
 
 
+    /** A 304 can't remove the sandbox a browser cached with a file, so the ETag must change when the opt-out flag does */
+    private String getETag(WebdavResource resource, boolean force)
+    {
+        String eTag = resource.getETag(force);
+        if (null == eTag || WebdavService.isFileSandboxEnabled() || isStaticContent(resource.getPath()))
+            return eTag;
+        // Cloud files have unquoted ETags
+        String quote = eTag.endsWith("\"") ? "\"" : "";
+        return Strings.CS.removeEnd(eTag, quote) + "-nosandbox" + quote;
+    }
+
+
     private static final Map<Path, Boolean> hasZipMap = new ConcurrentHashMap<>();
 
 /*
@@ -4916,7 +4939,7 @@ public class DavController extends SpringActionController
 
         // ETag header
         // NOTE it is better to use an older etag and newer content, than vice-versa
-        String eTag = resource.getETag(true);
+        String eTag = getETag(resource, true);
         getResponse().setEntityTag(eTag);
 
         // Last-Modified header
@@ -4945,6 +4968,15 @@ public class DavController extends SpringActionController
                 getResponse().setCacheForUserOnly();
         }
 
+        // Find content type
+        String contentType = resource.getContentType();
+        if (contentType != null)
+            getResponse().setContentType(contentType);
+
+        // Must precede checkIfHeaders(): browsers may replace a cached file's CSP with the one on a 304
+        if (!isStatic)
+            ResponseHelper.setFileSecurityHeaders(getResponse(), WebdavService.isFileSandboxEnabled());
+
         // Check if the conditions specified in the optional If headers are satisfied.
         if (!ResponseHelper.checkIfHeaders(getRequest(), getResponse(), eTag, modified))
             return null;
@@ -4962,9 +4994,6 @@ public class DavController extends SpringActionController
             ResponseHelper.setContentDisposition(getResponse(), contentDisposition);
         }
 
-        // Find content type
-        String contentType = resource.getContentType();
-
         // Get content length
         long contentLength = resource.getContentLength();
 
@@ -4979,12 +5008,6 @@ public class DavController extends SpringActionController
 
         if (fullContent)
         {
-            // Set the appropriate output headers
-            if (contentType != null)
-            {
-                getResponse().setContentType(contentType);
-            }
-
             WebdavResource gz = null;
 
             // if static content look for gzip version
@@ -5089,9 +5112,6 @@ public class DavController extends SpringActionController
                 getResponse().addContentRange(range);
                 long length = range.end - range.start + 1;
                 getResponse().setContentLength(length);
-
-                if (contentType != null)
-                    getResponse().setContentType(contentType);
 
                 // UNDONE: allow resource subclass to handle ranges.  See org.jclouds.blobstore.options.GetOptions
                 if (content)
@@ -5647,7 +5667,7 @@ public class DavController extends SpringActionController
                 // fall through
             }
 
-            String eTag = resource.getETag();
+            String eTag = getETag(resource, false);
 
             if (headerValueTime == (-1L))
             {
@@ -5793,6 +5813,8 @@ public class DavController extends SpringActionController
             if (resourceRootPath != null)
                 page.root = resourceRootPath;
 
+            // Element ids need a session, which can't be created once the response is committed
+            getViewContext().getSession();
             PageConfig config = new PageConfig(getViewContext().getRequest(), resource.getPath() + "-- webdav");
 
             if ("html".equals(getViewContext().getRequest().getParameter("listing")))
@@ -6829,6 +6851,162 @@ public class DavController extends SpringActionController
             assertFalse("A node that is not deletable must also not be movable", pipelineNode.canMove(admin));
         }
 
+        // GH Issue 2010: user files are sandboxed, including on a 304, unless the deprecated flag is on; listings never are
+        @Test
+        public void testFilesAreSandboxed() throws Exception
+        {
+            OptionalFeatureService svc = OptionalFeatureService.get();
+            boolean wasDisabled = svc.isFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX);
+            // Written only once, so that only the flag can change its ETag
+            writeFile(ensureFilesDir(_folder), "cached.html");
+            Path cached = filesPath(_folder).append("cached.html");
+            try
+            {
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, false, getAdmin());
+                verifyFileSandbox(true);
+                String sandboxedETag = doRequest("GET", _folder, cached, getAdmin(), Map.of()).getHeader("ETag");
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, true, getAdmin());
+                verifyFileSandbox(false);
+                verifyUnsandboxedETags();
+                String unsandboxedETag = verifyFlagChangeInvalidatesCache(cached, sandboxedETag, false);
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, false, getAdmin());
+                assertEquals(sandboxedETag, verifyFlagChangeInvalidatesCache(cached, unsandboxedETag, true));
+            }
+            finally
+            {
+                svc.setFeatureEnabled(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX, wasDisabled, getAdmin());
+            }
+        }
+
+        private void verifyUnsandboxedETags()
+        {
+            Path file = filesPath(_folder).append("file.html");
+            record Case(Path path, @Nullable String eTag, @Nullable String expected) {}
+            for (Case c : List.of(
+                new Case(file, "W/\"6-1\"", "W/\"6-1-nosandbox\""),
+                new Case(file, "1540256025000", "1540256025000-nosandbox"), // cloud files
+                new Case(file, null, null),
+                new Case(Path.parse("/login.js"), "W/\"1\"", "W/\"1\"")))
+            {
+                WebdavResource resource = new UnboundResource(c.path())
+                {
+                    @Override
+                    public String getETag(boolean force)
+                    {
+                        return c.eTag();
+                    }
+                };
+                assertEquals(c.toString(), c.expected(), new DavController().getETag(resource, false));
+            }
+        }
+
+        /** @return the file's ETag under the current flag setting */
+        private String verifyFlagChangeInvalidatesCache(Path path, String staleETag, boolean sandboxed) throws Exception
+        {
+            assertNotNull(staleETag);
+            MockHttpServletResponse full = doRequest("GET", _folder, path, getAdmin(), Map.of("If-None-Match", staleETag));
+            assertSandboxed("Stale If-None-Match", HttpServletResponse.SC_OK, sandboxed, full);
+            String eTag = full.getHeader("ETag");
+            assertNotNull(eTag);
+            assertNotEquals(staleETag, eTag);
+
+            // If-Range and listings must agree with the ETag that GET sends
+            assertNull("Stale If-Range", doRequest("GET", _folder, path, getAdmin(), Map.of("Range", "bytes=0-2", "If-Range", staleETag)).getHeader("Content-Range"));
+            assertNotNull("Current If-Range", doRequest("GET", _folder, path, getAdmin(), Map.of("Range", "bytes=0-2", "If-Range", eTag)).getHeader("Content-Range"));
+            record Case(String method, @Nullable String body) {}
+            for (Case c : List.of(
+                new Case("PROPFIND", null),
+                new Case("PROPFIND", "<D:propfind xmlns:D=\"DAV:\"><D:prop><D:getetag/></D:prop></D:propfind>"),
+                new Case("JSON", null)))
+            {
+                String listing = doRequest(c.method(), _folder, path.getParent(), getAdmin(), Map.of(), null, c.body()).getContentAsString();
+                assertEquals("Only a body limits the properties. " + c, null == c.body(), listing.contains("creationdate"));
+                // XML and JSON each escape the ETag's quotes
+                assertTrue(c + ": " + listing, listing.replace("&quot;", "\"").replace("\\", "").contains(eTag));
+            }
+            return eTag;
+        }
+
+        private void verifyFileSandbox(boolean enabled) throws Exception
+        {
+            File dir = ensureFilesDir(_folder);
+
+            // Browser PDF viewers don't render in a sandbox
+            record Case(String filename, boolean sandboxed) {}
+            for (Case c : List.of(
+                new Case("page.html", enabled),
+                new Case("image.svg", enabled),
+                new Case("notes.txt", enabled),
+                new Case("report.pdf", false)))
+            {
+                writeFile(dir, c.filename());
+                Path path = filesPath(_folder).append(c.filename());
+
+                MockHttpServletResponse get = doRequest("GET", _folder, path, getAdmin(), Map.of());
+                assertSandboxed(c.filename(), HttpServletResponse.SC_OK, c.sandboxed(), get);
+                assertSandboxed("HEAD " + c.filename(), HttpServletResponse.SC_OK, c.sandboxed(), doRequest("HEAD", _folder, path, getAdmin(), Map.of()));
+                // The mock response reports 200, not 206: it isn't committed when DavAction sets the final status
+                MockHttpServletResponse range = doRequest("GET", _folder, path, getAdmin(), Map.of("Range", "bytes=0-2"));
+                assertNotNull("Range " + c.filename(), range.getHeader("Content-Range"));
+                assertSandboxed("Range " + c.filename(), HttpServletResponse.SC_OK, c.sandboxed(), range);
+
+                String eTag = get.getHeader("ETag");
+                assertNotNull(c.filename(), eTag);
+                assertSandboxed("If-None-Match " + c.filename(), HttpServletResponse.SC_NOT_MODIFIED, c.sandboxed(), doRequest("GET", _folder, path, getAdmin(), Map.of("If-None-Match", eTag)));
+            }
+
+            assertSandboxed("listing", HttpServletResponse.SC_OK, false, doRequest("GET", _folder, filesPath(_folder), getAdmin(), Map.of()));
+
+            Path page = filesPath(_folder).append("page.html");
+            MockHttpServletResponse stale = doRequest("GET", _folder, page, getAdmin(), Map.of("If-Match", "stale", "Accept", "text/html"));
+            assertSandboxed("Error page", HttpServletResponse.SC_PRECONDITION_FAILED, false, stale);
+            assertNull("Error page must not have the file's ETag", stale.getHeader("ETag"));
+            assertEquals("UTF-8", stale.getCharacterEncoding());
+
+            MockHttpServletResponse badRange = doRequest("GET", _folder, page, getAdmin(), Map.of("Range", "bytes=100-200", "Accept", "text/html"));
+            assertSandboxed("Bad range", HttpServletResponse.SC_REQUESTED_RANGE_NOT_SATISFIABLE, false, badRange);
+            assertEquals("bytes */6", badRange.getHeader("Content-Range"));
+        }
+
+        @Test
+        public void testStaticContentDoesNotCreateSession() throws Exception
+        {
+            MockHttpServletRequest req = (MockHttpServletRequest) ViewServlet.mockRequest("GET", new ActionURL(name, "get", _folder), User.guest, Map.of(), null);
+            req.setServletPath("/login.js");
+            req.setRequestURI("/login.js");
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            new WebdavServlet(true).service(req, resp);
+            assertEquals(HttpServletResponse.SC_OK, resp.getStatus());
+            assertNull("Serving static content must not create a session", req.getSession(false));
+        }
+
+        // Webdav.js requests LASTERROR to explain a failure
+        @Test
+        public void testLastError() throws Exception
+        {
+            writeFile(ensureFilesDir(_folder));
+            Path path = filesPath(_folder).append("secret.txt");
+            MockHttpSession session = new MockHttpSession();
+
+            assertEquals(HttpServletResponse.SC_FORBIDDEN, doRequest("DELETE", _folder, path, _mover, Map.of(), session).getStatus());
+            assertEquals("Another session must not see the error", 0, getLastErrors(path, new MockHttpSession()).length());
+            assertEquals(1, getLastErrors(path, session).length());
+            assertEquals("Reading the error clears it", 0, getLastErrors(path, session).length());
+        }
+
+        private JSONArray getLastErrors(Path path, MockHttpSession session) throws Exception
+        {
+            MockHttpServletResponse resp = doRequest("GET", _folder, path, _mover, Map.of("Method", "LASTERROR"), session);
+            assertEquals(HttpServletResponse.SC_OK, resp.getStatus());
+            return new JSONObject(resp.getContentAsString()).getJSONArray("errors");
+        }
+
+        private static void assertSandboxed(String message, int expectedStatus, boolean expected, MockHttpServletResponse resp)
+        {
+            assertEquals(message, expectedStatus, resp.getStatus());
+            assertEquals(message, expected, resp.getHeaders(ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+        }
+
         private static Path filesPath(Container c)
         {
             return WebdavService.getPath().append(c.getParsedPath()).append(FileContentService.FILES_LINK);
@@ -6892,31 +7070,38 @@ public class DavController extends SpringActionController
 
         private static MockHttpServletResponse doDelete(Container sourceContainer, Path srcResource, User user) throws Exception
         {
-            String srcWebdav = srcResource.toString();
-            String servletPath = "/" + WebdavService.getServletPath();
-
-            HttpServletRequest base = ViewServlet.mockRequest("DELETE", new ActionURL(name, "delete", sourceContainer), user, Map.of(), null);
-            MockHttpServletRequest req = (MockHttpServletRequest) base;
-            req.setServletPath(servletPath);
-            req.setPathInfo(srcWebdav.substring(servletPath.length()));
-            req.setRequestURI(srcWebdav);
-
-            MockHttpServletResponse resp = new MockHttpServletResponse();
-            new WebdavServlet(false).service(req, resp);
-            return resp;
+            return doRequest("DELETE", sourceContainer, srcResource, user, Map.of());
         }
 
         private static MockHttpServletResponse doMove(Container sourceContainer, Path srcResource, Path destResource, User user) throws Exception
         {
-            String srcWebdav = srcResource.toString();
-            String destWebdav = destResource.toString();
+            return doRequest("MOVE", sourceContainer, srcResource, user, Map.of("Destination", destResource.toString()));
+        }
+
+        private static MockHttpServletResponse doRequest(String method, Container c, Path resource, User user, Map<String, Object> headers) throws Exception
+        {
+            return doRequest(method, c, resource, user, headers, null);
+        }
+
+        private static MockHttpServletResponse doRequest(String method, Container c, Path resource, User user, Map<String, Object> headers, @Nullable HttpSession session) throws Exception
+        {
+            return doRequest(method, c, resource, user, headers, session, null);
+        }
+
+        private static MockHttpServletResponse doRequest(String method, Container c, Path resource, User user, Map<String, Object> headers, @Nullable HttpSession session, @Nullable String body) throws Exception
+        {
+            String webdavPath = resource.toString();
             String servletPath = "/" + WebdavService.getServletPath();
 
-            HttpServletRequest base = ViewServlet.mockRequest("MOVE", new ActionURL(name, "move", sourceContainer), user, Map.of("Destination", destWebdav), null);
+            HttpServletRequest base = ViewServlet.mockRequest(method, new ActionURL(name, method.toLowerCase(), c), user, headers, null);
             MockHttpServletRequest req = (MockHttpServletRequest) base;
             req.setServletPath(servletPath);
-            req.setPathInfo(srcWebdav.substring(servletPath.length()));
-            req.setRequestURI(srcWebdav);
+            req.setPathInfo(webdavPath.substring(servletPath.length()));
+            req.setRequestURI(webdavPath);
+            if (null != session)
+                req.setSession(session);
+            if (null != body)
+                req.setContent(body.getBytes(StringUtilsLabKey.DEFAULT_CHARSET));
 
             MockHttpServletResponse resp = new MockHttpServletResponse();
             new WebdavServlet(false).service(req, resp);

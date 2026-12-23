@@ -23,6 +23,8 @@
 <%@ page import="org.labkey.api.security.User" %>
 <%@ page import="org.labkey.api.security.permissions.AdminPermission" %>
 <%@ page import="org.labkey.api.specimen.SpecimenMigrationService" %>
+<%@ page import="org.labkey.api.study.StudyService" %>
+<%@ page import="org.labkey.api.util.DOM" %>
 <%@ page import="org.labkey.api.util.HtmlString" %>
 <%@ page import="org.labkey.api.util.SafeToRender" %>
 <%@ page import="org.labkey.api.view.ActionURL" %>
@@ -42,7 +44,7 @@
 
     if (null == bean.getStudy())
     {
-        out.println(unsafe("<p>This folder does not contain a study.</p>"));
+        out.println(DOM.createHtml(DOM.P(StudyService.NO_STUDY_MESSAGE)));
         if (c.hasPermission(user, AdminPermission.class))
         {
             ActionURL createURL = new ActionURL(StudyController.ManageStudyPropertiesAction.class, c);
