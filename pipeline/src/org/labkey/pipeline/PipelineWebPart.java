@@ -16,6 +16,7 @@
 package org.labkey.pipeline;
 
 import org.labkey.api.pipeline.PipelineService;
+import org.labkey.api.util.DOM;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.WebPartView;
@@ -46,7 +47,7 @@ public class PipelineWebPart extends WebPartView<Object>
         if (!PipelineService.get().hasValidPipelineRoot(getViewContext().getContainer()) &&
                 !PipelineService.get().canModifyPipelineRoot(getViewContext().getUser(), getViewContext().getContainer()))
         {
-            view = HtmlView.unsafe("<table class=\"DataRegion\"><tr><td>Setup required.  Please contact your project administrator.</td></tr></table>");
+            view = new HtmlView(DOM.TABLE(DOM.cl("DataRegion"), DOM.TR(DOM.TD("Setup required.  Please contact your project administrator."))));
             view.setTitle(getPartName());
         }
         else

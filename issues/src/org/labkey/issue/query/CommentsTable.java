@@ -34,6 +34,7 @@ import org.labkey.api.query.FilteredTable;
 import org.labkey.api.query.QueryForeignKey;
 import org.labkey.api.security.User;
 import org.labkey.api.util.HtmlString;
+import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.view.ActionURL;
 import org.labkey.issue.IssuesController;
 import org.labkey.issue.model.IssueObject;
@@ -45,11 +46,6 @@ import java.util.Optional;
 
 import static org.labkey.api.util.IntegerUtils.asIntegerElseNull;
 
-/**
- * User: adam
- * Date: 9/21/13
- * Time: 4:38 PM
- */
 public class CommentsTable extends FilteredTable<IssuesQuerySchema>
 {
     public CommentsTable(IssuesQuerySchema schema, ContainerFilter cf)
@@ -91,9 +87,9 @@ public class CommentsTable extends FilteredTable<IssuesQuerySchema>
 
                         // Comment HTML is stored in the database, so use an HTML5 scoped style tag to remove the borders
                         // Unconventional, but this seems to be supported on most browsers
-                        return HtmlString.unsafe(
-                                "<span><style type=\"text/css\" scoped>table.issues-Changes td {border:none;}</style></span>" +
-                                html);
+                        return HtmlStringBuilder.unsafe("<span><style type=\"text/css\" scoped>table.issues-Changes td {border:none;}</style></span>")
+                            .append(html)
+                            .getHtmlString();
                     }
                 };
                 dc.setRequiresHtmlFiltering(false);

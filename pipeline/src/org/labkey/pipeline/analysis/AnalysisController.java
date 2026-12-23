@@ -628,7 +628,7 @@ public class AnalysisController extends SpringActionController
 
             if (map.isEmpty())
             {
-                return new HtmlView(HtmlString.of("no task or pipeline found"));
+                return HtmlView.of("no task or pipeline found");
             }
             // Sort the properties alphabetically
             map = new TreeMap<>(map);

@@ -21,6 +21,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.attachments.Attachment;
 import org.labkey.api.util.HtmlString;
+import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.JSoupUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.template.ClientDependency;
@@ -199,7 +200,7 @@ public class HtmlRenderer implements WikiRenderer
             {
                 for (Map.Entry<Element, String> link : linkExceptions.entrySet())
                 {
-                    String linkHtml = "<span class='labkey-error'>" + link.getValue() + "</span>";
+                    String linkHtml = "<span class='labkey-error'>" + PageFlowUtil.filter(link.getValue()) + "</span>";
                     bodyHtml = bodyHtml.replace(PageFlowUtil.convertNodeToHtml(link.getKey()), linkHtml);
                 }
             }
@@ -210,7 +211,7 @@ public class HtmlRenderer implements WikiRenderer
         catch (Exception e)
         {
             innerHtml = new StringBuilder("<div class=\"labkey-error\"><b>An exception occurred while generating the HTML.  Please correct this content.</b></div><br>The error message was: ");
-            innerHtml.append(e.getMessage()); 
+            innerHtml.append(PageFlowUtil.filter(e.getMessage()));
             volatilePage = false;
         }
 
@@ -338,11 +339,11 @@ public class HtmlRenderer implements WikiRenderer
             List<String> paramErrors = wikiErrors.get(definition);
             if (!paramErrors.isEmpty())
             {
-                String errorHTML = "<br>";
+                HtmlStringBuilder errorHtml = HtmlStringBuilder.unsafe("<br>");
                 for (String error : paramErrors)
-                    errorHTML = errorHTML.concat("<font class='error' color='red'>Error with parameter " +
-                            error + " in " + definition.getType() + "</font><br><br>");
-                sb.insert(definition.getStart() + substitution.getHtml().toString().length(), errorHTML);
+                    errorHtml.unsafeAppend("<font class='error' color='red'>Error with parameter ").append(error)
+                        .append(" in ").append(definition.getType()).unsafeAppend("</font><br><br>");
+                sb.insert(definition.getStart() + substitution.getHtml().toString().length(), errorHtml.toString());
             }
         }
 
