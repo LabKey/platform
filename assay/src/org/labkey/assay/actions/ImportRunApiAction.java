@@ -210,7 +210,7 @@ public class ImportRunApiAction extends MutatingApiAction<ImportRunApiAction.Imp
             if (workService != null && protocol != null && provider != null)
             {
                 Long replacedRunId = provider.getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndReplace ? reRunId : null;
-                workService.checkTaskAcceptsAssayRun(workflowTaskId, protocol.getRowId(), replacedRunId == null ? List.of() : List.of(replacedRunId),
+                workService.checkTaskAcceptsAssayRun(getContainer(), getUser(), workflowTaskId, protocol.getRowId(), replacedRunId == null ? List.of() : List.of(replacedRunId),
                         WorkflowService.addsTaskRun(workflowTaskId, null, replacedRunId));
             }
         }

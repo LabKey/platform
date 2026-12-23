@@ -99,7 +99,7 @@ public class EmailPreferenceConfigManager
         // Only return preferences for active users with read permissions in this folder
         new SqlSelector(_core.getSchema(), sql).forEach(EmailPref.class, ep -> {
             User user = ep.getUser();
-            if (c.hasPermission(user, ReadPermission.class) && user.isActive() && !user.isFirstLogin())
+            if (c.hasPermission(user, ReadPermission.class) && user.isActive() && user.hasLoggedIn())
                 prefs.add(ep);
         });
 
