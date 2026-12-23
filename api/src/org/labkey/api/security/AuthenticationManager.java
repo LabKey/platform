@@ -868,6 +868,14 @@ public class AuthenticationManager
                 errors.reject(ERROR_MSG, "The API key you provided is invalid.");
             }
         },
+        ExpiredApiKey
+        {
+            @Override
+            public void addUserErrorMessage(BindException errors, PrimaryAuthenticationResult result, @Nullable String fullEmailAddress, @Nullable URLHelper returnUrl, DisplayLocation location)
+            {
+                errors.reject(ERROR_MSG, "The API key you provided has expired.");
+            }
+        },
         BadCredentials
         {
             @Override
@@ -948,7 +956,7 @@ public class AuthenticationManager
         PasswordExpired
         {
             @Override
-            public boolean handleRedirect()
+            public boolean isPasswordChangeRequired()
             {
                 return true;
             }
@@ -962,7 +970,7 @@ public class AuthenticationManager
         Complexity
         {
             @Override
-            public boolean handleRedirect()
+            public boolean isPasswordChangeRequired()
             {
                 return true;
             }
@@ -985,7 +993,7 @@ public class AuthenticationManager
         {
         }
 
-        public boolean handleRedirect()
+        public boolean isPasswordChangeRequired()
         {
             return false;
         }
@@ -1015,7 +1023,7 @@ public class AuthenticationManager
         private final User _user;
         private final AuthenticationResponse _response;
         private final AuthenticationStatus _status;
-        private final URLHelper _redirectURL;
+        private final User _passwordChangeUser;
         private final String _message;
 
         // Success case
@@ -1024,7 +1032,7 @@ public class AuthenticationManager
             _user = user;
             _response = response;
             _status = AuthenticationStatus.Success;
-            _redirectURL = null;
+            _passwordChangeUser = null;
             _message = null;
         }
 
@@ -1034,7 +1042,7 @@ public class AuthenticationManager
             _user = null;
             _response = null;
             _status = status;
-            _redirectURL = null;
+            _passwordChangeUser = null;
             _message = null;
         }
 
@@ -1044,17 +1052,17 @@ public class AuthenticationManager
             _user = null;
             _response = null;
             _status = status;
-            _redirectURL = null;
+            _passwordChangeUser = null;
             _message = message;
         }
 
-        // Failure case with redirect (e.g., reset password page)
-        private PrimaryAuthenticationResult(@Nullable URLHelper redirectURL, AuthenticationStatus status)
+        // Failure case with an associated status, e.g., a correct password that must be changed before login completes
+        private PrimaryAuthenticationResult(@NotNull AuthenticationStatus status, @NotNull AuthenticationResponse response)
         {
             _user = null;
-            _response = null;
+            _response = response;
             _status = status;
-            _redirectURL = redirectURL;
+            _passwordChangeUser = response.getPasswordChangeUser();
             _message = null;
         }
 
@@ -1075,10 +1083,16 @@ public class AuthenticationManager
             return _status;
         }
 
-        @Nullable
-        public URLHelper getRedirectURL()
+        /** Non-null only when the credentials were correct but the password is expired or too weak */
+        public @Nullable User getPasswordChangeUser()
         {
-            return _redirectURL;
+            return _passwordChangeUser;
+        }
+
+        /** The account secondary authentication verifies, including one whose correct password must be changed */
+        public @Nullable User getVerifiedUser()
+        {
+            return null != _user ? _user : _passwordChangeUser;
         }
 
         public @Nullable String getMessage()
@@ -1144,7 +1158,7 @@ public class AuthenticationManager
                     return result;
             }
             result = _authenticate(request, id, password, returnUrl, logFailures, reauth);
-            if (result.getStatus() == AuthenticationStatus.BadApiKey && isApiKeyAddressOverLimit(request))
+            if ((result.getStatus() == AuthenticationStatus.BadApiKey || result.getStatus() == AuthenticationStatus.ExpiredApiKey) && isApiKeyAddressOverLimit(request))
                 result = new PrimaryAuthenticationResult(AuthenticationStatus.LoginPaused);
             return result;
         }
@@ -1230,28 +1244,23 @@ public class AuthenticationManager
                     // id might not be a valid email address, e.g., "apikey" with no default domain set
                 }
 
-                String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + " (" + getReportedAddr(request) + ")";
+                if (null != firstFailure.getFailureOwner())
+                    user = firstFailure.getFailureOwner();
+
+                String details = firstFailure.getFailureDetails();
+                String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + (StringUtils.isNotBlank(details) ? " (\"" + details + "\")" : "") + " (" + getReportedAddr(request) + ")";
                 String displayName = null != user ? user.getEmail() : null != emailAddress ? emailAddress : "Unknown user";
 
                 // When the user doesn't exist, there's no user to associate with the event, so use guest
                 addAuditEvent(null != user ? user : User.guest, request, displayName + message);
                 logFailure(request, firstFailure.getFailureReason(), displayName);
 
-                // For now, redirectURL is only checked in the failure case, see #19778 for some history on redirect handling
-                ActionURL redirectURL = firstFailure.getRedirectURL();
-
                 // If labkey db authentication determines password has expired or does not meet requirements then return
-                // result with appropriate status. Same with a bad API key. Note that redirectUrl might be null (e.g., API case).
-                FailureReason firstFailureReason = firstFailure.getFailureReason();
-                AuthenticationStatus status = firstFailureReason.getAssociatedStatus();
+                // result with appropriate status. Same with a bad API key.
+                AuthenticationStatus status = firstFailure.getFailureReason().getAssociatedStatus();
                 if (null != status)
                 {
-                    return new PrimaryAuthenticationResult(redirectURL, status);
-                }
-
-                if (null != redirectURL)
-                {
-                    throw new RedirectException(redirectURL);
+                    return new PrimaryAuthenticationResult(status, firstFailure);
                 }
             }
         }
@@ -1729,6 +1738,41 @@ public class AuthenticationManager
         request.getSession(true).setAttribute(getReauthFlowSessionKey(), new ReauthFlow(local));
     }
 
+    private static final long PENDING_PASSWORD_CHANGE_LIFETIME = TimeUnit.MINUTES.toMillis(10);
+
+    /** A user who completed primary and secondary authentication but must change an expired or too-weak password before login completes */
+    public record PendingPasswordChange(@NotNull User user, @Nullable String message, long expiresAt) {}
+
+    private static String getPendingPasswordChangeSessionKey()
+    {
+        return AUTHENTICATION_PROCESS_PREFIX + PendingPasswordChange.class.getName();
+    }
+
+    private static void setPendingPasswordChange(HttpSession session, @NotNull User user, @Nullable String message)
+    {
+        session.setAttribute(getPendingPasswordChangeSessionKey(), new PendingPasswordChange(user, message, HeartBeat.currentTimeMillis() + PENDING_PASSWORD_CHANGE_LIFETIME));
+    }
+
+    public static @Nullable PendingPasswordChange getPendingPasswordChange(HttpServletRequest request)
+    {
+        HttpSession session = request.getSession(false);
+        if (null == session || !(session.getAttribute(getPendingPasswordChangeSessionKey()) instanceof PendingPasswordChange pending))
+            return null;
+
+        if (pending.expiresAt() < HeartBeat.currentTimeMillis())
+        {
+            session.removeAttribute(getPendingPasswordChangeSessionKey());
+            return null;
+        }
+
+        // A signed-in user's own password change must not be applied to another account whose login was started in this session
+        User sessionUser = SecurityManager.getSessionUser(session);
+        if (null != sessionUser && sessionUser.getUserId() != pending.user().getUserId())
+            return null;
+
+        return pending;
+    }
+
     // Clear all primary and secondary authentication results
     public static void clearAuthenticationProcessAttributes(HttpServletRequest request)
     {
@@ -1790,30 +1834,22 @@ public class AuthenticationManager
     {
         HttpSession session = request.getSession(true);
         PrimaryAuthenticationResult primaryAuthResult = AuthenticationManager.getPrimaryAuthenticationResult(session);
-        User primaryAuthUser;
+        User primaryAuthUser = null != primaryAuthResult ? primaryAuthResult.getUser() : null;
+        User passwordChangeUser = null != primaryAuthResult ? primaryAuthResult.getPasswordChangeUser() : null;
+        // A password change can't stand in for MFA, so the user must pass secondary authentication before changing it
+        User authUser = null != primaryAuthResult ? primaryAuthResult.getVerifiedUser() : null;
 
-        if (null == primaryAuthResult || null == (primaryAuthUser = primaryAuthResult.getUser()))
-        {
-            // failed login because of expired password will have a return url set to the update password page so use that.
-            LoginReturnProperties properties = getLoginReturnProperties(request);
-            if (null != properties && null != properties.getReturnUrl())
-            {
-                return new AuthenticationResult(properties.getReturnUrl());
-            }
-            else
-            {
-                return new AuthenticationResult(PageFlowUtil.urlProvider(LoginUrls.class).getLoginURL(c, null));
-            }
-        }
+        if (null == authUser)
+            return new AuthenticationResult(PageFlowUtil.urlProvider(LoginUrls.class).getLoginURL(c, null));
 
         // As per 21 CFR Part 11, reauth only requires primary credentials (email + password), so issue the token
         // before normal login completion (secondary auth, profile-update redirects, validators, or session replacement).
         ReauthFlow reauthFlow = (ReauthFlow)session.getAttribute(getReauthFlowSessionKey());
-        if (reauthFlow != null)
+        if (reauthFlow != null && null != primaryAuthUser)
         {
             session.removeAttribute(getReauthFlowSessionKey());
             URLHelper url = getAfterReauthURL(c, getLoginReturnProperties(request), primaryAuthUser);
-            setReauthUser(primaryAuthUser, null != primaryAuthUser ? primaryAuthUser.getEmail() : null, reauthFlow.local() ? SecurityManager.getSessionUser(request) : null, request, null, url);
+            setReauthUser(primaryAuthUser, primaryAuthUser.getEmail(), reauthFlow.local() ? SecurityManager.getSessionUser(request) : null, request, null, url);
 
             // A token on the URL means setReauthUser() accepted the reauthentication.
             if (null != url.getParameter(REAUTH_TOKEN_NAME))
@@ -1841,44 +1877,51 @@ public class AuthenticationManager
                     }
                     else
                     {
-                        String notRequiredMessage = configuration.getNotRequiredMessage(primaryAuthUser, request);
+                        String notRequiredMessage = configuration.getNotRequiredMessage(authUser, request);
                         notRequired = notRequiredMessage != null;
                         if (notRequired)
                         {
-                            _log.debug("Bypassing secondary authentication since the authenticated user, \"{}\", {}", primaryAuthUser.getDisplayName(null), notRequiredMessage);
+                            _log.debug("Bypassing secondary authentication since the authenticated user, \"{}\", {}", authUser.getDisplayName(null), notRequiredMessage);
                         }
                     }
 
                     if (notRequired)
                     {
-                        setSecondaryAuthenticationUser(session, configuration.getRowId(), primaryAuthUser);
+                        setSecondaryAuthenticationUser(session, configuration.getRowId(), authUser);
                         continue;
                     }
 
-                    return new AuthenticationResult(configuration.getRedirectURL(primaryAuthUser, c));
+                    return new AuthenticationResult(configuration.getRedirectURL(authUser, c));
                 }
 
                 // Validate that secondary auth user matches primary auth user
-                if (!secondaryAuthUser.equals(primaryAuthUser))
+                if (!secondaryAuthUser.equals(authUser))
                     throw new IllegalStateException("Wrong user");
 
                 // validators.add();  TODO: provide mechanism for secondary auth providers to convey a validator
             }
         }
 
+        if (null != passwordChangeUser)
+        {
+            // Login completes only after the change; the LoginReturnProperties carry the original returnUrl through it
+            setPendingPasswordChange(session, passwordChangeUser, primaryAuthResult.getStatusErrorMessage(DisplayLocation.WebUI));
+            return new AuthenticationResult(PageFlowUtil.urlProvider(LoginUrls.class).getChangePasswordURL(c, null));
+        }
+
         // Get the redirect URL from the current session
         LoginReturnProperties properties = getLoginReturnProperties(request);
-        URLHelper url = getAfterLoginURL(c, properties, primaryAuthUser);
+        URLHelper url = getAfterLoginURL(c, properties, authUser);
 
         if (setSession)
         {
             // Prep the new session and set the user & authentication-related attributes
-            session = SecurityManager.setAuthenticatedUser(request, primaryAuthResult.getResponse(), primaryAuthUser, true);
+            session = SecurityManager.setAuthenticatedUser(request, primaryAuthResult.getResponse(), authUser, true);
 
-            if (session.isNew() && !primaryAuthUser.isGuest())
+            if (session.isNew() && !authUser.isGuest())
             {
                 // notify the websocket clients a new http session for the user has been started
-                NotificationService.get().sendServerEvent(primaryAuthUser.getUserId(), AuthNotify.LoggedIn);
+                NotificationService.get().sendServerEvent(authUser.getUserId(), AuthNotify.LoggedIn);
             }
         }
 
@@ -1888,7 +1931,7 @@ public class AuthenticationManager
             validators.add(primaryValidator);
         SecurityManager.setValidators(session, validators);
 
-        return new AuthenticationResult(primaryAuthUser, url);
+        return new AuthenticationResult(authUser, url);
     }
 
     // Builds the URL that receives the reauth token from setReauthUser().
@@ -1940,8 +1983,8 @@ public class AuthenticationManager
             returnUrl = PageFlowUtil.urlProvider(UserUrls.class).getUserUpdateURL(current, returnUrl, user.getUserId());
         }
 
-        // if this is the users first login, reset the user cache
-        if (user.isFirstLogin())
+        // This user was loaded before the login set LastLogin, so this detects a first login; reset the user cache
+        if (!user.hasLoggedIn())
         {
             UserManager.clearUserList();
         }

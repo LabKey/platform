@@ -17,15 +17,21 @@ package org.labkey.api.mcp;
 
 import jakarta.servlet.http.HttpSession;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.select.Elements;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.action.MutatingApiAction;
 import org.labkey.api.markdown.MarkdownService;
+import org.labkey.api.settings.AppProps;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.PageFlowUtil;
@@ -39,6 +45,8 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -613,6 +621,46 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
         return new JSONObject(segData);
     }
 
+    private static boolean isExternalUrl(String href)
+    {
+        if (!Strings.CI.startsWithAny(href, "http://", "https://"))
+            return false;
+
+        // The renderer doesn't percent-encode, so URI rejects some valid links and drops non-ASCII hosts; treat those as external
+        try
+        {
+            String host = new URI(href).getHost();
+            return host == null || !host.equalsIgnoreCase(AppProps.getInstance().getServerName());
+        }
+        catch (URISyntaxException x)
+        {
+            return true;
+        }
+    }
+
+    // GH Issue #1911: external links should open in a new tab
+    private static String addBlankTargetToExternalLinks(String html)
+    {
+        Document doc = Jsoup.parseBodyFragment(html);
+        boolean modified = false;
+
+        for (Element a : doc.select("a[href]"))
+        {
+            if (isExternalUrl(a.attr("href")))
+            {
+                // Keep the renderer's rel="nofollow"
+                a.attr("target", "_blank").attr("rel", (a.attr("rel") + " noopener noreferrer").strip());
+                modified = true;
+            }
+        }
+
+        if (!modified)
+            return html;
+
+        doc.outputSettings().prettyPrint(false);
+        return doc.body().html();
+    }
+
     protected static void flushHtmlSegment(JSONArray segments, StringBuilder buf, MarkdownService md)
     {
         if (buf.isEmpty())
@@ -626,7 +674,7 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
         String html;
         try
         {
-            html = md != null ? md.toHtml(raw) : raw;
+            html = md != null ? addBlankTargetToExternalLinks(md.toHtml(raw)) : raw;
         }
         catch (Exception x)
         {
@@ -763,6 +811,57 @@ public abstract class AbstractAgentAction<F extends PromptForm> extends Mutating
 
             assertSnippet(ChatHistoryService.Role.error, "Boom", Map.of("success", false, "error", "Boom", "text", "ERROR: Boom"));
             assertSnippet(ChatHistoryService.Role.error, DEFAULT_ERROR_MESSAGE, Map.of("success", false, "text", "Boom"));
+        }
+
+        // Normalized through jsoup so a rewritten reply compares equal to the renderer's output
+        private static String withoutLinkTargets(String html)
+        {
+            Document doc = Jsoup.parseBodyFragment(html);
+            doc.outputSettings().prettyPrint(false);
+            doc.select("a").removeAttr("target").removeAttr("rel");
+            return doc.body().html();
+        }
+
+        @Test
+        public void externalLinksHaveBlankTarget()
+        {
+            // One entry per link, in document order
+            record Case(String md, List<Boolean> newTab) {}
+
+            MarkdownService md = Objects.requireNonNull(MarkdownService.get());
+            String homePath = "/project/home/begin.view";
+            for (Case c : List.of(
+                    new Case("[Docs](https://example.com/docs)", List.of(true)),
+                    new Case("See http://example.com/docs for more.", List.of(true)),
+                    new Case("[Search](https://example.com/search?filter[name]=x)", List.of(true)),
+                    new Case("[München](https://münchen.example/)", List.of(true)),
+                    new Case("[Docs](https://example.com/docs) and [Home](" + homePath + ")", List.of(true, false)),
+                    new Case("[Home](" + homePath + ")", List.of(false)),
+                    new Case("[Home](https://" + AppProps.getInstance().getServerName() + homePath + ")", List.of(false)),
+                    new Case("[Mail](mailto:support@example.com)", List.of(false))))
+            {
+                JSONArray segments = buildSegments(List.of(markdownResponse(c.md())), LOG);
+                assertEquals(c.md(), 1, segments.length());
+                assertEquals(c.md(), "html", segment(segments, 0).getString("type"));
+                String html = segment(segments, 0).getString("html");
+                Elements links = Jsoup.parseBodyFragment(html).select("a[href]");
+                assertEquals(c.md(), c.newTab().size(), links.size());
+
+                String expected = md.toHtml(c.md());
+                Elements renderedLinks = Jsoup.parseBodyFragment(expected).select("a[href]");
+                for (int i = 0; i < links.size(); i++)
+                {
+                    Element a = links.get(i);
+                    String renderedRel = renderedLinks.get(i).attr("rel");
+                    assertEquals(c.md(), c.newTab().get(i) ? "_blank" : "", a.attr("target"));
+                    assertEquals(c.md(), c.newTab().get(i) ? (renderedRel + " noopener noreferrer").strip() : renderedRel, a.attr("rel"));
+                }
+
+                if (c.newTab().contains(true))
+                    assertEquals(c.md(), withoutLinkTargets(expected), withoutLinkTargets(html));
+                else
+                    assertEquals(c.md(), expected, html);
+            }
         }
 
         @Test

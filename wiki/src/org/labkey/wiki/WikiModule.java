@@ -200,6 +200,7 @@ public class WikiModule extends CodeOnlyModule implements SearchService.Document
     {
         return Set.of(
             WikiManager.TestCase.class,
+            WikiController.AttachmentDownloadTestCase.class,
             WikiController.CopyWikiContainerScopingTestCase.class,
             WikiController.EditWikiFormTestCase.class,
             WikiController.PermissionTestCase.class,

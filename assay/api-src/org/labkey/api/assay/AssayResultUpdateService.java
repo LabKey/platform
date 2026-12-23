@@ -389,6 +389,13 @@ public class AssayResultUpdateService extends DefaultQueryUpdateService
         return result;
     }
 
+    // GH Issue 2029: the results table is shared by every folder using the design, and truncate skips deleteRow's cleanup
+    @Override
+    protected int truncateRows(User user, Container container)
+    {
+        throw new UnsupportedOperationException("Truncation of this table is not supported.");
+    }
+
     /**
      * Context used during data transforms for update operations
      */
