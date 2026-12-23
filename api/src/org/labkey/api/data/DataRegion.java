@@ -124,6 +124,7 @@ import static org.labkey.api.util.DOM.TR;
 import static org.labkey.api.util.DOM.UL;
 import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 /** Shared across a variety of different views of a TableInfo, such as grid, details, insert, and update. Knows
  * about buttons that might appear in the view, the columns to be shown, etc. */
@@ -1719,7 +1720,7 @@ public class DataRegion extends DisplayElement
                     ":"
                 ),
                 HtmlString.NBSP,
-                value.error() ? SPAN(cl("labkey-error"), value.value()) : value.value()
+                value.error() ? SPAN(errorClass(), value.value()) : value.value()
             ).appendTo(app);
         }
 

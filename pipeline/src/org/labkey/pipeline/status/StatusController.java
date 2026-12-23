@@ -65,7 +65,6 @@ import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.settings.AdminConsole;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
-import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.NetworkDrive;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.TestContext;
@@ -92,7 +91,6 @@ import org.springframework.validation.Errors;
 import org.springframework.web.servlet.ModelAndView;
 
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.net.URISyntaxException;
@@ -221,7 +219,7 @@ public class StatusController extends SpringActionController
 
             if (!PipelineService.get().isEnterprisePipeline())
             {
-                HtmlView view = new HtmlView(HtmlString.of("You are not running the Enterprise Pipeline."));
+                HtmlView view = HtmlView.of("You are not running the Enterprise Pipeline.");
                 view.setTitle("Pipeline Overview");
                 result.addView(view);
             }

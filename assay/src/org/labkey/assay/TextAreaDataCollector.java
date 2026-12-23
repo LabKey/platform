@@ -22,6 +22,7 @@ import org.labkey.api.assay.AssayProvider;
 import org.labkey.api.assay.AssayRunUploadContext;
 import org.labkey.api.exp.ExperimentException;
 import org.labkey.api.exp.api.ExpProtocol;
+import org.labkey.api.util.HtmlString;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
 import org.labkey.vfs.FileLike;
@@ -42,12 +43,12 @@ public class TextAreaDataCollector<ContextType extends AssayRunUploadContext<? e
     @Override
     public HtmlView getView(ContextType context)
     {
-        return HtmlView.unsafe("<textarea id=\"" + FORM_ELEMENT_NAME + "\" name=\"" + FORM_ELEMENT_NAME + "\" rows=\"10\" cols=\"80\"></textarea>\n" +
+        return new HtmlView(HtmlString.unsafe("<textarea id=\"" + FORM_ELEMENT_NAME + "\" name=\"" + FORM_ELEMENT_NAME + "\" rows=\"10\" cols=\"80\"></textarea>\n" +
                 "<script type=\"text/javascript\" nonce=\"" + HttpView.currentPageConfig().getScriptNonce()+ "\">\n" +
                 "    LABKEY.requiresExt3ClientAPI(function() {\n" +
                 "       Ext.EventManager.on('" + FORM_ELEMENT_NAME + "', 'keydown', LABKEY.ext.Utils.handleTabsInTextArea);\n" +
                 "    });\n" +
-                "</script>");
+                "</script>"));
     }
 
     @Override

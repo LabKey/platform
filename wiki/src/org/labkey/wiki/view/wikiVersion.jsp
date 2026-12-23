@@ -21,10 +21,10 @@
 <%@ page import="org.labkey.api.security.UserManager" %>
 <%@ page import="org.labkey.api.util.HtmlString" %>
 <%@ page import="org.labkey.api.view.ActionURL" %>
+<%@ page import="org.labkey.api.view.HtmlView" %>
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.JspView" %>
 <%@ page import="org.labkey.wiki.WikiController.VersionBean" %>
-<%@ page import="org.labkey.wiki.WikiManager" %>
 <%@ page import="org.labkey.wiki.WikiSelectManager" %>
 <%@ page import="org.labkey.wiki.model.WikiVersion" %>
 <%@ taglib prefix="labkey" uri="http://www.labkey.org/taglib" %>
@@ -41,7 +41,7 @@
 if (!bean.hasReadPermission)
 {
 %>
-    <%=WikiManager.get().getNoPermissionsMessage(user)%>
+    <%=HtmlView.notAuthorizedMessage(user)%>
     </td></tr></table>
 <%
 }

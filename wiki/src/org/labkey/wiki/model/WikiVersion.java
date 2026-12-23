@@ -20,7 +20,6 @@ import org.jetbrains.annotations.Nullable;
 import org.labkey.api.attachments.Attachment;
 import org.labkey.api.data.Container;
 import org.labkey.api.util.HtmlString;
-import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.MemTracker;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.wiki.FormattedHtml;
@@ -133,9 +132,7 @@ public class WikiVersion
         if (null != view)
             view.addClientDependencies(rendered.getClientDependencies());
 
-        return HtmlStringBuilder.of(WikiRenderingService.WIKI_PREFIX)
-            .append(rendered.getHtml())
-            .append(WikiRenderingService.WIKI_SUFFIX).getHtmlString();
+        return WikiRenderingService.wrapWikiHtml(rendered.getHtml());
     }
 
     public String getTitle()
