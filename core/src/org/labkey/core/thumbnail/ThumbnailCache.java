@@ -87,7 +87,7 @@ public class ThumbnailCache
             try
             {
                 CacheableWriter writer = new CacheableWriter();
-                AttachmentService.get().writeDocument(writer, provider, type.getFilename(), false);
+                AttachmentService.get().writeDocument(writer, provider, type.getFilename());
                 return writer;
             }
             catch (Exception e)

@@ -59,7 +59,7 @@ public class PortalBackgroundImageCache
             try
             {
                 CacheableWriter writer = new CacheableWriter();
-                AttachmentService.get().writeDocument(writer, parent, imageName, false);
+                AttachmentService.get().writeDocument(writer, parent, imageName);
                 return writer;
             }
             catch (Exception e)

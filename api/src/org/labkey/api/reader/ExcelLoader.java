@@ -85,7 +85,7 @@ import java.util.regex.Pattern;
 public class ExcelLoader extends DataLoader
 {
     public static FileType FILE_TYPE = new FileType(Arrays.asList(".xlsx", ".xls"), ".xlsx",
-            Arrays.asList("application/" + ExcelFactory.SUB_TYPE_BIFF8, "application/" + ExcelFactory.SUB_TYPE_XSSF, "application/" + ExcelFactory.SUB_TYPE_BIFF5));
+            Arrays.asList("application/" + ExcelFactory.SUB_TYPE_BIFF8, "application/" + ExcelFactory.SUB_TYPE_XSSF, "application/" + ExcelFactory.SUB_TYPE_BIFF5, "application/" + ExcelFactory.SUB_TYPE_OOXML));
     private Boolean _isStartDate1904 = null;
 
     static {
@@ -842,6 +842,13 @@ public class ExcelLoader extends DataLoader
             assertFalse(isExcel(FileUtil.appendName(excelSamplesRoot, "notreallyexcel.xls")));
             assertFalse(isExcel(FileUtil.appendName(excelSamplesRoot, "notreallyexcel.xlsx")));
             assertFalse(isExcel(FileUtil.appendName(excelSamplesRoot, "fruits.tsv")));
+        }
+
+        @Test
+        public void testGenericOoxmlContentType()
+        {
+            // Passes the type directly because what Tika detects for a truncated .xlsx varies with classpath order
+            assertTrue(FILE_TYPE.isType((String) null, "application/" + ExcelFactory.SUB_TYPE_OOXML, null));
         }
 
         @Test

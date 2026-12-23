@@ -20,7 +20,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.jetbrains.annotations.NotNull;
 import org.labkey.api.cache.Throttle;
-import org.labkey.api.data.Container;
 import org.labkey.api.data.PropertyManager;
 import org.labkey.api.data.PropertyManager.WritablePropertyMap;
 import org.labkey.api.module.ModuleLoader;
@@ -30,25 +29,18 @@ import org.labkey.api.security.AuthenticationManager.AuthenticationValidator;
 import org.labkey.api.security.AuthenticationProvider.LoginFormAuthenticationProvider;
 import org.labkey.api.security.ConfigurationSettings;
 import org.labkey.api.security.LoginManager;
-import org.labkey.api.security.LoginUrls;
 import org.labkey.api.security.PasswordRule;
 import org.labkey.api.security.User;
 import org.labkey.api.security.UserManager;
 import org.labkey.api.security.ValidEmail;
 import org.labkey.api.security.ValidEmail.InvalidEmailException;
-import org.labkey.api.settings.AppProps;
 import org.labkey.api.settings.StandardStartupPropertyHandler;
 import org.labkey.api.settings.StartupPropertyEntry;
-import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.URLHelper;
-import org.labkey.api.view.ActionURL;
-import org.labkey.api.view.HttpView;
-import org.labkey.api.view.ViewContext;
 import org.labkey.core.login.DbLoginManager.Key;
 import org.labkey.core.security.PasswordExpiration;
 
 import java.util.Collection;
-import java.util.EmptyStackException;
 import java.util.LinkedList;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -115,7 +107,13 @@ public class DbLoginAuthenticationProvider implements LoginFormAuthenticationPro
         // Check for API key first
         if (API_KEY.equals(id))
         {
-            ApiKeyAuthentication auth = ApiKeyManager.get().authenticateFromApiKey(password);
+            ApiKeyAuthentication auth = ApiKeyManager.get().lookUpApiKeyIncludingExpired(password);
+
+            if (auth != null && auth.isExpired())
+            {
+                return AuthenticationResponse.failure(configuration, FailureReason.expiredApiKey)
+                    .setFailureOwner(UserManager.getUser(auth.createdBy()), auth.description());
+            }
 
             if (auth != null)
             {
@@ -169,7 +167,7 @@ public class DbLoginAuthenticationProvider implements LoginFormAuthenticationPro
 
                 if (!rule.isValidForLogin(password, user, messages))
                 {
-                    return getChangePasswordResponse(configuration, user, returnUrl, FailureReason.complexity);
+                    return AuthenticationResponse.passwordChangeRequired(configuration, FailureReason.complexity, user);
                 }
                 else
                 {
@@ -178,7 +176,7 @@ public class DbLoginAuthenticationProvider implements LoginFormAuthenticationPro
 
                     if (expiration.hasExpired(() -> LoginManager.getPasswordLastChanged(user2)))
                     {
-                        return getChangePasswordResponse(configuration, user, returnUrl, FailureReason.expired);
+                        return AuthenticationResponse.passwordChangeRequired(configuration, FailureReason.expired, user);
                     }
                 }
             }
@@ -221,39 +219,5 @@ public class DbLoginAuthenticationProvider implements LoginFormAuthenticationPro
 
             return c % 100 != 0;
         }
-    }
-
-    // If this appears to be a browser request then return an AuthenticationResponse that will result in redirect to the change password page.
-    private AuthenticationResponse getChangePasswordResponse(DbLoginConfiguration configuration, User user, URLHelper returnUrl, FailureReason failureReason)
-    {
-        ActionURL redirectURL = null;
-
-        try
-        {
-            ViewContext ctx = HttpView.currentContext();
-
-            if (null != ctx)
-            {
-                Container c = ctx.getContainer();
-
-                if (null != c)
-                {
-                    // We have a container, so redirect to password change page
-
-                    // Fall back plan is the home page
-                    if (null == returnUrl)
-                        returnUrl = AppProps.getInstance().getHomePageActionURL();
-
-                    LoginUrls urls = PageFlowUtil.urlProvider(LoginUrls.class);
-                    redirectURL = urls.getChangePasswordURL(c, user, returnUrl, "Your " + failureReason.getMessage() + "; please choose a new password.");
-                }
-            }
-        }
-        catch (EmptyStackException e)
-        {
-            // Basic auth is checked in AuthFilter, so there won't be a ViewContext in that case. #11653
-        }
-
-        return AuthenticationResponse.failure(configuration, failureReason).setRedirectURL(redirectURL);
     }
 }
