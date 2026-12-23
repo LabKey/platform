@@ -35,13 +35,13 @@ import org.labkey.api.reports.ScriptEngineProvider.Description;
 import org.labkey.api.reports.ScriptEngineProviderRegistry;
 import org.labkey.api.reports.report.ExternalScriptEngineReport;
 import org.labkey.api.reports.report.ScriptEngineReport;
+import org.labkey.api.reports.report.python.PythonScriptEngine;
 import org.labkey.api.reports.report.r.RReport;
 import org.labkey.api.reports.report.r.RScriptEngineFactory;
 import org.labkey.api.reports.report.r.RemoteRNotEnabledException;
 import org.labkey.api.reports.report.r.RserveScriptEngine;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.logging.LogHelper;
-import org.labkey.core.reports.report.python.PythonScriptEngine;
 import org.labkey.core.reports.report.r.RserveScriptEngineFactory;
 import org.springframework.validation.Errors;
 
