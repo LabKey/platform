@@ -30,6 +30,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 import org.labkey.api.audit.AuditLogService;
 import org.labkey.api.audit.AuditTypeEvent;
+import org.labkey.api.cache.Throttle;
 import org.labkey.api.collections.IntHashMap;
 import org.labkey.api.data.Aggregate;
 import org.labkey.api.data.ButtonBar;
@@ -841,11 +842,15 @@ public class UserManager
         return null;
     }
 
-    /** Record that a user logged in */
+    private static final Throttle<Integer> LAST_LOGIN_THROTTLE = new Throttle<>(Integer.class, "LastLogin updates", 1000, AuthenticationManager.AUTH_LOGGING_THROTTLE_TTL, userId -> {
+        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(CORE.getTableInfoUsersData()).unsafeAppend(" SET LastLogin = ? WHERE UserId = ?", new Date(), userId);
+        new SqlExecutor(CORE.getSchema()).execute(sql);
+    });
+
+    /** Record that a user logged in, at most once per ten minutes for each user */
     public static void updateLogin(User user)
     {
-        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(CORE.getTableInfoUsersData()).unsafeAppend(" SET LastLogin = ? WHERE UserId = ?", new Date(), user.getUserId());
-        new SqlExecutor(CORE.getSchema()).execute(sql);
+        LAST_LOGIN_THROTTLE.execute(user.getUserId());
     }
 
     /** Clear the ExpirationDate field for the given user */

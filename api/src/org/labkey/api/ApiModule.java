@@ -168,6 +168,7 @@ import org.labkey.api.reports.report.ReportType;
 import org.labkey.api.reports.report.r.RReport;
 import org.labkey.api.search.SearchHitNormalizeHrefTestCase;
 import org.labkey.api.search.SearchScope;
+import org.labkey.api.security.ApiKeyCacheTest;
 import org.labkey.api.security.ApiKeyManager;
 import org.labkey.api.security.ApiKeyManager.ApiKeyMaintenanceTask;
 import org.labkey.api.security.AuthenticationConfiguration;
@@ -331,7 +332,6 @@ public class ApiModule extends CodeOnlyModule
         SystemMaintenance.addTask(new NightlyRecalculatingSuppliers.RecalculationMaintenanceTask());
         AuthenticationManager.registerMetricsProvider();
         ContentSecurityPolicyFilter.registerMetricsProvider();
-        ApiKeyManager.get().handleStartupProperties();
         MailHelper.init();
         MailMetrics.registerMetricsProvider();
         AuditLogService.get().registerAuditType(new SystemUpgradeAuditProvider());
@@ -596,6 +596,7 @@ public class ApiModule extends CodeOnlyModule
             AccumulatingCommitTask.TestCase.class,
             ActionURL.TestCase.class,
             AliasManager.TestCase.class,
+            ApiKeyCacheTest.class,
             ApiKeyManager.TestCase.class,
             ApiQueryResponse.TestCase.class,
             AppPropsTestCase.class,

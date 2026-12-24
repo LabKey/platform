@@ -25,6 +25,8 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.audit.AuditLogService;
+import org.labkey.api.cache.BlockingCache;
+import org.labkey.api.cache.CacheManager;
 import org.labkey.api.data.CompareType;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.CoreSchema;
@@ -38,7 +40,6 @@ import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
-import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.AuthenticationManager.AuthenticationStatus;
 import org.labkey.api.security.AuthenticationManager.PrimaryAuthenticationResult;
@@ -54,11 +55,8 @@ import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.settings.AppProps;
-import org.labkey.api.settings.LenientStartupPropertyHandler;
-import org.labkey.api.settings.StartupProperty;
-import org.labkey.api.settings.StartupPropertyEntry;
-import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.GUID;
+import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.SystemMaintenance.MaintenanceTask;
 import org.labkey.api.util.TestContext;
@@ -70,7 +68,6 @@ import org.springframework.mock.web.MockHttpSession;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -87,6 +84,16 @@ public class ApiKeyManager
     private static final Logger LOG = LogHelper.getLogger(ApiKeyManager.class, "API key bookkeeping");
     private static final ApiKeyManager INSTANCE = new ApiKeyManager();
     private static final TransactionKind TRANSACTION_KIND = () -> "APIKEY";
+
+    // Keyed on the API key's hash. Not a DatabaseCache, since API key transactions commit even if the caller's rolls back.
+    private static final BlockingCache<String, ApiKeyAuthentication> CACHE = CacheManager.getBlockingCache(String.class, 1000, CacheManager.HOUR, "API keys", (crypt, _) -> {
+        try (Transaction t = CoreSchema.getInstance().getScope().beginTransaction(TRANSACTION_KIND))
+        {
+            ApiKeyAuthentication ret = new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), Set.of("CreatedBy", "RowId", "RestrictionRole", "Description", "Expiration"), new SimpleFilter(FieldKey.fromParts("Crypt"), crypt), null).getObject(ApiKeyAuthentication.class);
+            t.commit();
+            return ret;
+        }
+    });
 
     public static final String API_KEY_ROW_ID = "apiKeyRowID";
     public static final int EXPIRED_KEY_RETENTION_DAYS = 30;
@@ -116,6 +123,8 @@ public class ApiKeyManager
      * @param expirationSeconds Number of seconds until expiration. -1 means no expiration.
      * @return An API key that expires after the specified number of seconds
      */
+    // TODO: When we add and populate a core.ApiKeyDescriptions table, annotate description as @CompileTimeConstant
+    // and adjust tests to pass constant strings. This will keep the ApiKeyDescriptions row count manageable.
     public @NotNull String createKey(@NotNull User user, int expirationSeconds, @Nullable String description)
     {
         return createKey(user, expirationSeconds, description, null);
@@ -128,7 +137,7 @@ public class ApiKeyManager
      * @param restrictionRole Role class that limits this API key's permissions. null means no restrictions.
      * @return An API key that expires after the specified number of seconds
      */
-    public @NotNull String createKey(@NotNull User user, int expirationSeconds, @Nullable String description, @Nullable Class<? extends Role> restrictionRole)
+    private @NotNull String createKey(@NotNull User user, int expirationSeconds, @Nullable String description, @Nullable Class<? extends Role> restrictionRole)
     {
         return createKeyWithRowId(user, expirationSeconds, description, restrictionRole).apiKey();
     }
@@ -190,21 +199,22 @@ public class ApiKeyManager
     // Delete all API keys that match the filter and clear all active sessions that were established using them
     public void deleteKeys(Filter filter)
     {
-        Set<Integer> deleted = new HashSet<>();
+        TableInfo table = CoreSchema.getInstance().getTableAPIKeys();
+        Map<Integer, String> deleted;
 
         try (Transaction t = CoreSchema.getInstance().getScope().beginTransaction(TRANSACTION_KIND))
         {
-            new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), Collections.singleton("RowId"), filter, null)
-                .forEach(Integer.class, rowId -> {
-                    Table.delete(CoreSchema.getInstance().getTableAPIKeys(), rowId);
-                    deleted.add(rowId);
-                });
+            deleted = new TableSelector(table, PageFlowUtil.set("RowId", "Crypt"), filter, null).getValueMap(Integer.class);
+            deleted.keySet().forEach(rowId -> Table.delete(table, rowId));
             t.commit();
         }
 
+        // After the commit, so a concurrent lookup can't re-cache a deleted key; before the sweep, so later requests can't start sessions from a cached key
+        deleted.values().forEach(CACHE::remove);
+
         // Matched by key, not owner: a key's user is null when its restriction role no longer exists
         if (!deleted.isEmpty())
-            UserManager.handleAllSessions(sessionInvalidator(deleted));
+            UserManager.handleAllSessions(sessionInvalidator(deleted.keySet()));
     }
 
     // Expired keys stay listed for EXPIRED_KEY_RETENTION_DAYS so their owners can see what expired, but their sessions end at the first run after expiry
@@ -303,68 +313,17 @@ public class ApiKeyManager
         return null == ret || ret.isExpired() ? null : ret;
     }
 
-    /**
-     * Callers must check {@link ApiKeyAuthentication#isExpired()}; checking it here, after the lookup, keeps expired and
-     * unknown keys equally slow to reject.
-     */
+    /** Callers must check {@link ApiKeyAuthentication#isExpired()} on every lookup, since a key can expire while cached. */
     public @Nullable ApiKeyAuthentication lookUpApiKeyIncludingExpired(@NotNull String apiKey)
     {
-        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("Crypt"), crypt(apiKey));
+        String crypt = crypt(apiKey);
+        ApiKeyAuthentication ret = CACHE.get(crypt);
 
-        ApiKeyAuthentication ret;
-
-        try (Transaction t = CoreSchema.getInstance().getScope().beginTransaction(TRANSACTION_KIND))
-        {
-            ret = new TableSelector(CoreSchema.getInstance().getTableAPIKeys(), Set.of("CreatedBy", "RowId", "RestrictionRole", "Description", "Expiration"), filter, null).getObject(ApiKeyAuthentication.class);
-            t.commit();
-        }
+        // Don't let guessed keys fill the cache
+        if (null == ret)
+            CACHE.remove(crypt);
 
         return ret;
-    }
-
-    private static final String API_KEY_SCOPE = "ApiKey";
-
-    private static final class ApiKeyStartupProperty implements StartupProperty
-    {
-        @Override
-        public String getPropertyName()
-        {
-            return "<user email address>";
-        }
-
-        @Override
-        public String getDescription()
-        {
-            return "Assigns the specified API key to the specified user. User must already exist.";
-        }
-    }
-
-    public void handleStartupProperties()
-    {
-        ModuleLoader.getInstance().handleStartupProperties(new LenientStartupPropertyHandler<>(API_KEY_SCOPE, new ApiKeyStartupProperty())
-        {
-            @Override
-            public void handle(Collection<StartupPropertyEntry> entries)
-            {
-                entries.forEach(prop -> {
-                    try
-                    {
-                        User user = UserManager.getUser(new ValidEmail(prop.getName()));
-
-                        if (null == user)
-                            throw new ConfigurationException("Unrecognized user specified in ApiKey startup property: " + prop.getName());
-
-                        String apiKey = prop.getValue();
-
-                        createKey(user, -1, apiKey);
-                    }
-                    catch (InvalidEmailException e)
-                    {
-                        throw new ConfigurationException("Invalid email address specified in ApiKey startup property: " + prop.getName(), e);
-                    }
-                });
-            }
-        });
     }
 
     private static @NotNull String crypt(@NotNull String apiKey)
