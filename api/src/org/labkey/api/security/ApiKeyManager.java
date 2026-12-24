@@ -123,6 +123,8 @@ public class ApiKeyManager
      * @param expirationSeconds Number of seconds until expiration. -1 means no expiration.
      * @return An API key that expires after the specified number of seconds
      */
+    // TODO: When we add and populate a core.ApiKeyDescriptions table, annotate description as @CompileTimeConstant
+    // and adjust tests to pass constant strings. This will keep the ApiKeyDescriptions row count manageable.
     public @NotNull String createKey(@NotNull User user, int expirationSeconds, @Nullable String description)
     {
         return createKey(user, expirationSeconds, description, null);
@@ -135,7 +137,7 @@ public class ApiKeyManager
      * @param restrictionRole Role class that limits this API key's permissions. null means no restrictions.
      * @return An API key that expires after the specified number of seconds
      */
-    public @NotNull String createKey(@NotNull User user, int expirationSeconds, @Nullable String description, @Nullable Class<? extends Role> restrictionRole)
+    private @NotNull String createKey(@NotNull User user, int expirationSeconds, @Nullable String description, @Nullable Class<? extends Role> restrictionRole)
     {
         return createKeyWithRowId(user, expirationSeconds, description, restrictionRole).apiKey();
     }
