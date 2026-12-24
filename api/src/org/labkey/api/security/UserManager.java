@@ -842,12 +842,12 @@ public class UserManager
         return null;
     }
 
-    private static final Throttle<Integer> LAST_LOGIN_THROTTLE = new Throttle<>(Integer.class, "LastLogin updates", 1000, TimeUnit.MINUTES.toMillis(5), userId -> {
+    private static final Throttle<Integer> LAST_LOGIN_THROTTLE = new Throttle<>(Integer.class, "LastLogin updates", 1000, AuthenticationManager.AUTH_LOGGING_THROTTLE_TTL, userId -> {
         SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(CORE.getTableInfoUsersData()).unsafeAppend(" SET LastLogin = ? WHERE UserId = ?", new Date(), userId);
         new SqlExecutor(CORE.getSchema()).execute(sql);
     });
 
-    /** Record that a user logged in, at most once per five minutes for each user */
+    /** Record that a user logged in, at most once per ten minutes for each user */
     public static void updateLogin(User user)
     {
         LAST_LOGIN_THROTTLE.execute(user.getUserId());
