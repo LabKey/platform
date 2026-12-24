@@ -1183,7 +1183,7 @@ public class DataRegion extends DisplayElement
         }
 
         renderHeaderScript(ctx, out, messages, showRecordSelectors);
-        renderAnalyticsProvidersScripts(ctx, out);
+        renderAnalyticsProvidersScripts(ctx, out, renderers);
 
         renderFormEnd(ctx, out);
     }
@@ -1333,7 +1333,7 @@ public class DataRegion extends DisplayElement
         return out;
     }
 
-    private void renderAnalyticsProvidersScripts(RenderContext ctx, HtmlWriter out)
+    private void renderAnalyticsProvidersScripts(RenderContext ctx, HtmlWriter out, List<DisplayColumn> renderers)
     {
         AnalyticsProviderRegistry registry = AnalyticsProviderRegistry.get();
         boolean disableAnalytics = BooleanUtils.toBoolean(ctx.getViewContext().getActionURL().getParameter(ctx.getCurrentRegion().getName() + ".disableAnalytics"));
@@ -1346,7 +1346,8 @@ public class DataRegion extends DisplayElement
                 ColumnAnalyticsProvider analyticsProvider = registry.getColumnAnalyticsProvider(analyticsProviderItem.getName());
                 ColumnInfo colInfo = ctx.getFieldMap().get(analyticsProviderItem.getFieldKey());
 
-                if (colInfo != null && analyticsProvider != null && !analyticsProvider.requiresPageReload())
+                // Only a rendered column's own providers load their client dependencies, so a script for any other would fail
+                if (colInfo != null && analyticsProvider != null && !analyticsProvider.requiresPageReload() && isRendered(renderers, colInfo, analyticsProvider))
                 {
                     scripts.add(analyticsProvider.getScript(ctx, getSettings(), colInfo));
                 }
@@ -1360,6 +1361,11 @@ public class DataRegion extends DisplayElement
                 }).appendTo(out);
             }
         }
+    }
+
+    private static boolean isRendered(List<DisplayColumn> renderers, ColumnInfo col, ColumnAnalyticsProvider analyticsProvider)
+    {
+        return renderers.stream().anyMatch(dc -> dc.getColumnInfo() != null && col.getFieldKey().equals(dc.getColumnInfo().getFieldKey()) && dc.getAnalyticsProviders().contains(analyticsProvider));
     }
 
     @Nullable

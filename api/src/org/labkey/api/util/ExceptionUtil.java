@@ -46,6 +46,7 @@ import org.labkey.api.data.RequestTestUtil;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.RequestCancellation;
 import org.labkey.api.data.RuntimeSQLException;
+import org.labkey.api.data.SQLGenerationException;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.miniprofiler.MiniProfiler;
 import org.labkey.api.module.ModuleLoader;
@@ -75,6 +76,7 @@ import org.labkey.api.webdav.DavException;
 import org.labkey.api.writer.PrintWriters;
 import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
@@ -117,6 +119,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.WeakHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -208,6 +211,17 @@ public class ExceptionUtil
         }
 
         return ex;
+    }
+
+    private static @Nullable SQLGenerationException getSqlParameterException(Throwable ex)
+    {
+        for (Throwable t = ex; t != null; t = getCause(t))
+        {
+            // SQLParameterException lives in the query module; other SQLGenerationExceptions can come from saved views or code bugs
+            if (t instanceof SQLGenerationException sge && t instanceof SkipMothershipLogging)
+                return sge;
+        }
+        return null;
     }
 
     public static HtmlString renderException(Throwable e)
@@ -1133,6 +1147,13 @@ public class ExceptionUtil
 
             unhandledException = null;
         }
+        else if (getSqlParameterException(ex) instanceof SQLGenerationException sge)
+        {
+            responseStatus = HttpServletResponse.SC_BAD_REQUEST;
+            errorType = ErrorRenderer.ErrorType.notFound;
+            message = sge.getMessage();
+            unhandledException = null;
+        }
         else if (ex instanceof SQLException)
         {
             responseStatus = HttpServletResponse.SC_INTERNAL_SERVER_ERROR;
@@ -1674,6 +1695,30 @@ public class ExceptionUtil
             assertEquals(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, answer.response.status);
             assertFalse(answer.response.headers.containsKey("Logger.error"));
             assertTrue(isIgnorable(tooLarge));
+        }
+
+        @Test
+        public void testUnconvertibleParameterValue()
+        {
+            User guest = UserManager.getGuestUser();
+            String message = "Could not convert value 'abc' (String) for Integer field 'userId'";
+            class ParameterException extends SQLGenerationException implements SkipMothershipLogging
+            {
+                ParameterException() { super(message); }
+            }
+            SQLGenerationException parameterException = new ParameterException();
+
+            for (Exception ex : List.of(new UncategorizedSQLException("ExecutingSelector", null, parameterException), new RuntimeSQLException(parameterException), new ExecutionException(new RuntimeSQLException(parameterException))))
+            {
+                ExceptionResponse answer = handleIt(guest, ex);
+                assertEquals(HttpServletResponse.SC_BAD_REQUEST, answer.response.status);
+                assertFalse(answer.response.headers.containsKey("Logger.error"));
+                assertTrue(answer.body.contains("Could not convert value"));
+            }
+
+            // A bad filter value that got past SimpleFilter came from saved config or code, so it stays a server error
+            ExceptionResponse answer = handleIt(guest, new RuntimeSQLException(new SQLGenerationException(message)));
+            assertEquals(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, answer.response.status);
         }
 
         @Test
