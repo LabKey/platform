@@ -29,6 +29,7 @@ import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 import org.labkey.api.action.Action;
 import org.labkey.api.action.ActionType;
@@ -48,8 +49,7 @@ import org.labkey.api.attachments.DocumentConversionService;
 import org.labkey.api.attachments.SvgSource;
 import org.labkey.api.cache.Cache;
 import org.labkey.api.cache.CacheManager;
-import org.labkey.api.data.Activity;
-import org.labkey.api.data.ActivityService;
+import org.labkey.api.compliance.ComplianceService;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.DataRegion;
@@ -80,6 +80,7 @@ import org.labkey.api.reports.model.ReportPropsManager;
 import org.labkey.api.reports.report.ReportDescriptor;
 import org.labkey.api.reports.report.ReportIdentifier;
 import org.labkey.api.reports.report.view.ReportUtil;
+import org.labkey.api.security.ElevatedUser;
 import org.labkey.api.security.RequiresLogin;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.RequiresSiteAdmin;
@@ -90,6 +91,9 @@ import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.AuthorRole;
 import org.labkey.api.security.roles.EditorRole;
 import org.labkey.api.security.roles.PlatformDeveloperRole;
+import org.labkey.api.security.roles.ReaderRole;
+import org.labkey.api.security.roles.Role;
+import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.study.ParticipantCategory;
 import org.labkey.api.study.Study;
 import org.labkey.api.study.StudyService;
@@ -278,8 +282,8 @@ public class VisualizationController extends SpringActionController
 
     /**
      * This is exactly the same as getMeasures(), but will return the same result over-and-over for all users
-     * until clear caches is called (or this particular cache is cleared). Only apps with fixed schemas should use this
-     * action.
+     * with the same maximum allowed PHI level until clear caches is called (or this particular cache is cleared). Only
+     * apps with fixed schemas should use this action.
      */
 
     private static final Cache<String, Object> _getMeasuresCache = CacheManager.getCache(String.class, CacheManager.UNLIMITED, CacheManager.UNLIMITED, "Static measures");
@@ -291,15 +295,7 @@ public class VisualizationController extends SpringActionController
         @Override
         public ApiResponse execute(Form measureRequest, BindException errors)
         {
-            String key = getContainer().getId() + ":" + measureRequest.getCacheKey();
-            ActivityService activityService = ActivityService.get();
-            if (activityService != null)
-            {
-                Activity activity = activityService.getCurrentActivity(getViewContext());
-                if (activity != null && activity.getPHI() != null)
-                    key += ":" + activity.getPHI();
-            }
-
+            String key = getMeasuresCacheKey(getContainer(), getUser(), measureRequest);
             List<Map<String,Object>> json = (List<Map<String,Object>>)_getMeasuresCache.get(key);
             if (json == null)
             {
@@ -313,6 +309,12 @@ public class VisualizationController extends SpringActionController
             resp.put("measures", json);
             return resp;
         }
+    }
+
+    // getMaxAllowedPhi() reflects both the user's PHI roles and the session's current activity
+    private static String getMeasuresCacheKey(Container c, User user, MeasureSetRequest measureRequest)
+    {
+        return c.getId() + ":" + ComplianceService.get().getMaxAllowedPhi(c, user) + ":" + measureRequest.getCacheKey();
     }
 
 
@@ -1728,6 +1730,27 @@ public class VisualizationController extends SpringActionController
             assertEquals(1,vs.getGroupBys().size());
         }
     } /* TestCase */
+
+    public static class MeasuresCacheKeyTestCase extends AbstractContainerScopingTest
+    {
+        @Test
+        public void testKeySplitsOnPhiRole() throws Exception
+        {
+            Assume.assumeTrue("This test requires the compliance module", ComplianceService.get().isComplianceSupported());
+            Role phiRole = RoleManager.getRole("org.labkey.compliance.security.RestrictedPHIRole");
+            assertNotNull(phiRole);
+
+            Container folder = getSharedContainer("Measures");
+            User reader = createUserInRole(folder, ReaderRole.class);
+            User otherReader = createUserInRole(folder, ReaderRole.class);
+            MeasureSetRequest request = new MeasureSetRequest();
+            assertEquals(getMeasuresCacheKey(folder, reader, request), getMeasuresCacheKey(folder, otherReader, request));
+
+            // PHI roles can't be assigned in a folder whose compliance settings don't require them, so elevate instead
+            User phiReader = ElevatedUser.getElevatedUser(otherReader, phiRole.getClass());
+            assertNotEquals(getMeasuresCacheKey(folder, reader, request), getMeasuresCacheKey(folder, phiReader, request));
+        }
+    }
 
     // GH Issue 1649
     public static class PointClickFnTestCase extends AbstractContainerScopingTest
