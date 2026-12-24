@@ -2259,7 +2259,7 @@ Ext4.define('File.panel.Browser', {
                     }
                     if (!foundMatch && !noSelection)
                     {
-                        Ext4.Msg.alert("Execute Action", "The file '" + selections[i].data.name + "' is not a valid input for " + action.data.groupLabel);
+                        Ext4.Msg.alert("Execute Action", "The file '" + Ext4.htmlEncode(selections[i].data.name) + "' is not a valid input for " + action.data.groupLabel);
                         return false;
                     }
                 }
@@ -2992,7 +2992,7 @@ Ext4.define('File.panel.Browser', {
         var deleted = 0;
         if (recs && recs.length > 0) {
 
-            var msg = recs.length === 1 ? 'Are you sure that you want to delete the ' + (recs[0].data.collection ? 'folder' : 'file') +' \'' + recs[0].data.name + '\'?'
+            var msg = recs.length === 1 ? 'Are you sure that you want to delete the ' + (recs[0].data.collection ? 'folder' : 'file') +' \'' + Ext4.htmlEncode(recs[0].data.name) + '\'?'
                     : 'Are you sure you want to delete the ' + recs.length + ' selected files?';
             Ext4.Msg.show({
                 title : 'Delete Files',
@@ -3031,9 +3031,9 @@ Ext4.define('File.panel.Browser', {
                                     var message = '';
                                     if (extraErrorInfo && extraErrorInfo.message) {
                                         if (extraErrorInfo.resourceName) {
-                                            message = extraErrorInfo.resourceName + ': ';
+                                            message = Ext4.htmlEncode(extraErrorInfo.resourceName) + ': ';
                                         }
-                                        message += extraErrorInfo.message;
+                                        message += Ext4.htmlEncode(extraErrorInfo.message);
                                     }
                                     else {
                                         message = 'Failed to delete.';
@@ -3224,8 +3224,8 @@ Ext4.define('File.panel.Browser', {
                     else if (extraErrorInfo && extraErrorInfo.message)
                     {
                         if (extraErrorInfo.resourceName)
-                            message = extraErrorInfo.resourceName + ": ";
-                        message += extraErrorInfo.message;
+                            message = Ext4.htmlEncode(extraErrorInfo.resourceName) + ": ";
+                        message += Ext4.htmlEncode(extraErrorInfo.message);
                     }
                     else if (response.status === 500)
                         message = 'Failed to move file on server. This may be a server configuration problem. Please contact the site administrator.';

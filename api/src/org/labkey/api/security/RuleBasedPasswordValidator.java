@@ -29,7 +29,7 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 abstract class RuleBasedPasswordValidator implements PasswordValidator
 {
@@ -87,7 +87,7 @@ abstract class RuleBasedPasswordValidator implements PasswordValidator
                 _patternRequirement != null ? DOM.LI("Must " + _patternRequirement) : null,
                 DOM.LI(getPersonalInfoRule()),
                 isPreviousPasswordForbidden() ? PREVIOUS_PASSWORD_BULLET : null,
-                isDeprecated() ? DOM.LI(cl("labkey-error"), "This password strength is not appropriate for production deployments and will be removed in the next major release.") : null
+                isDeprecated() ? DOM.LI(errorClass(), "This password strength is not appropriate for production deployments and will be removed in the next major release.") : null
             )
         );
     }

@@ -23,15 +23,19 @@ import org.jetbrains.annotations.Nullable;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.roles.Role;
+import org.labkey.api.stats.ColumnAnalyticsProvider;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.StringExpression;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.ViewContext;
+import org.labkey.api.view.template.ClientDependency;
 import org.labkey.api.writer.HtmlWriter;
 
 import java.io.IOException;
 import java.io.Writer;
 import java.text.Format;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -179,6 +183,21 @@ public class DisplayColumnDecorator extends DisplayColumn
     public ColumnInfo getDisplayColumnInfo()
     {
         return _column.getDisplayColumnInfo();
+    }
+
+    // The wrapped column renders the header menu, so its providers and their scripts belong to this column
+    @Override
+    public @NotNull List<ColumnAnalyticsProvider> getAnalyticsProviders()
+    {
+        return _column.getAnalyticsProviders();
+    }
+
+    @Override
+    public @NotNull Set<ClientDependency> getClientDependencies()
+    {
+        Set<ClientDependency> deps = new LinkedHashSet<>(super.getClientDependencies());
+        deps.addAll(_column.getClientDependencies());
+        return deps;
     }
 
     @Override

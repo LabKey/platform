@@ -18,7 +18,6 @@ package org.labkey.core.wiki;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.attachments.Attachment;
 import org.labkey.api.util.HtmlString;
-import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.wiki.MacroProvider;
 import org.labkey.api.wiki.WikiRenderer;
 import org.labkey.api.wiki.WikiRendererType;
@@ -45,9 +44,7 @@ public class WikiRenderingServiceImpl implements WikiRenderingService
                                        String attachPrefix,
                                        Collection<? extends Attachment> attachments)
     {
-        return HtmlStringBuilder.of(WIKI_PREFIX)
-            .append(getRenderer(rendererType, substitutionMode, null, attachPrefix, null, attachments, sourceDescription).format(source).getHtml())
-            .append(WIKI_SUFFIX).getHtmlString();
+        return WikiRenderingService.wrapWikiHtml(getRenderer(rendererType, substitutionMode, null, attachPrefix, null, attachments, sourceDescription).format(source).getHtml());
     }
 
     @Override

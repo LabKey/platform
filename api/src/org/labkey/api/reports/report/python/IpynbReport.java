@@ -84,7 +84,7 @@ import java.util.List;
 
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.labkey.api.util.DOM.DIV;
-import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 public class IpynbReport extends DockerScriptReport
 {
@@ -220,11 +220,11 @@ public class IpynbReport extends DockerScriptReport
 
             if (exitCode != 0)
             {
-                vbox.addView(new HtmlView(DIV(cl("labkey-error"), "Process exited with non-zero code: " + exitCode + ".")));
+                vbox.addView(new HtmlView(DIV(errorClass(), "Process exited with non-zero code: " + exitCode + ".")));
             }
             if (outputFile == null)
             {
-                vbox.addView(new HtmlView(DIV(cl("labkey-error"), "No document was generated.")));
+                vbox.addView(new HtmlView(DIV(errorClass(), "No document was generated.")));
             }
             else
             {
@@ -235,7 +235,7 @@ public class IpynbReport extends DockerScriptReport
                 }
                 else
                 {
-                    vbox.addView(new HtmlView(DIV(cl("labkey-error"), "Unable to process report output.")));
+                    vbox.addView(new HtmlView(DIV(errorClass(), "Unable to process report output.")));
                 }
             }
 

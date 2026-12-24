@@ -467,6 +467,7 @@ import static org.labkey.api.view.FolderManagement.NOT_ROOT;
 import static org.labkey.api.view.FolderManagement.PROJECTS_ONLY;
 import static org.labkey.api.view.FolderManagement.ROOT;
 import static org.labkey.api.view.FolderManagement.addTab;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 public class AdminController extends SpringActionController
 {
@@ -2479,7 +2480,7 @@ public class AdminController extends SpringActionController
         @Override
         public ModelAndView getSuccessView(Object o)
         {
-            return new HtmlView(HtmlString.of("Heap dumped to " + _destination.getAbsolutePath()));
+            return HtmlView.of("Heap dumped to " + _destination.getAbsolutePath());
         }
 
         @Override
@@ -3049,7 +3050,7 @@ public class AdminController extends SpringActionController
                 SPAN(at(style, "display:none; margin-left:8px;").id("cacheSpinner"),
                     SPAN(at(style, "display:inline-block; width:14px; height:14px; border:2px solid #ccc; border-top-color:#333; border-radius:50%; animation:lk-spin 0.7s linear infinite; vertical-align:middle;"))),
                 STYLE("@keyframes lk-spin { to { transform: rotate(360deg); } }"),
-                DIV(cl("labkey-error").at(style, "display:none;").id("cacheError"))
+                DIV(errorClass().at(style, "display:none;").id("cacheError"))
             ));
 
             html.append(createHtmlFragment(BR(), BR()));
@@ -3144,7 +3145,7 @@ public class AdminController extends SpringActionController
                             longCells(limit, maxSize, stat.getSize(), stat.getGets(), stat.getMisses(), stat.getPuts(), stat.getExpirations(), stat.getEvictions(), stat.getRemoves(), stat.getClears()),
                             doubleCell(stat.getMissRatio()),
                             TD(A(cl("labkey-text-link").at(href, "#").id(clearId), "Clear")),
-                            null != limit && maxSize >= limit ? TD(SPAN(cl("labkey-error"), "This cache has been limited")) : null
+                            null != limit && maxSize >= limit ? TD(SPAN(errorClass(), "This cache has been limited")) : null
                         );
                     }),
                     TR(cl("labkey-row"),
@@ -3340,7 +3341,7 @@ public class AdminController extends SpringActionController
                             TD(status.description()),
                             status.isSet()
                                     ? TD(status.source())
-                                    : TD(SPAN(cl("labkey-error"), "Not configured"))
+                                    : TD(SPAN(errorClass(), "Not configured"))
                         )));
             return new HtmlView(table);
         }
@@ -4549,114 +4550,66 @@ public class AdminController extends SpringActionController
         {
             try (var ignore=SpringActionController.ignoreSqlUpdates())
             {
-                ActionURL currentUrl = getViewContext().cloneActionURL();
-                String fixRequested = currentUrl.getParameter("_fix");
-                HtmlStringBuilder contentBuilder = HtmlStringBuilder.of(HtmlString.unsafe("<table class=\"DataRegion\"><tr><td>"));
+                String fixRequested = getViewContext().getActionURL().getParameter("_fix");
+                List<Object> content = new ArrayList<>();
 
                 if (null != fixRequested)
                 {
-                    HtmlString sqlCheck = HtmlString.EMPTY_STRING;
                     if (fixRequested.equalsIgnoreCase("container"))
-                        sqlCheck = DbSchema.checkAllContainerCols(getUser(), true);
+                        content.add(DbSchema.checkAllContainerCols(getUser(), true));
                     else if (fixRequested.equalsIgnoreCase("descriptor"))
-                        sqlCheck = OntologyManager.doProjectColumnCheck(true);
-                    contentBuilder.append(sqlCheck);
+                        content.add(OntologyManager.doProjectColumnCheck(true));
                 }
                 else
                 {
                     LOG.info("Starting database check"); // Debugging test timeout
                     LOG.info("Checking container column references"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Checking Container Column References...");
-                    HtmlString strTemp = DbSchema.checkAllContainerCols(getUser(), false);
-                    if (!strTemp.isEmpty())
-                    {
-                        contentBuilder.append(strTemp);
-                        currentUrl = getViewContext().cloneActionURL();
-                        currentUrl.addParameter("_fix", "container");
-                        contentBuilder.unsafeAppend("<br/><br/>&nbsp;&nbsp;&nbsp;&nbsp;")
-                            .append(" click ")
-                            .append(LinkBuilder.simpleLink("here", currentUrl))
-                            .append(" to attempt recovery.");
-                    }
+                    Collections.addAll(content, BR(), BR(), "Checking Container Column References...");
+                    addProblems(content, DbSchema.checkAllContainerCols(getUser(), false), "container");
 
                     LOG.info("Checking PropertyDescriptor and DomainDescriptor consistency"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Checking PropertyDescriptor and DomainDescriptor consistency...");
-                    strTemp = OntologyManager.doProjectColumnCheck(false);
-                    if (!strTemp.isEmpty())
-                    {
-                        contentBuilder.append(strTemp);
-                        currentUrl = getViewContext().cloneActionURL();
-                        currentUrl.addParameter("_fix", "descriptor");
-                        contentBuilder.unsafeAppend("<br/><br/>&nbsp;&nbsp;&nbsp;&nbsp;")
-                            .append(" click ")
-                            .append(LinkBuilder.simpleLink("here", currentUrl))
-                            .append(" to attempt recovery.");
-                    }
+                    Collections.addAll(content, BR(), BR(), "Checking PropertyDescriptor and DomainDescriptor consistency...");
+                    addProblems(content, OntologyManager.doProjectColumnCheck(false), "descriptor");
 
                     LOG.info("Checking Schema consistency with tableXML"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Checking Schema consistency with tableXML.")
-                        .unsafeAppend("<br><br>");
-                    Set<DbSchema> schemas = DbSchema.getAllSchemasToTest();
+                    Collections.addAll(content, BR(), BR(), "Checking Schema consistency with tableXML.", BR(), BR());
 
-                    for (DbSchema schema : schemas)
+                    for (DbSchema schema : DbSchema.getAllSchemasToTest())
                     {
                         SiteValidationResultList schemaResult = TableXmlUtils.compareXmlToMetaData(schema, form.getFull(), false, true);
                         List<SiteValidationResult> results = schemaResult.getResults(null);
                         if (results.isEmpty())
                         {
-                            contentBuilder.unsafeAppend("<b>")
-                                .append(schema.getDisplayName())
-                                .append(": OK")
-                                .unsafeAppend("</b><br>");
+                            Collections.addAll(content, B(schema.getDisplayName(), ": OK"), BR());
                         }
                         else
                         {
-                            contentBuilder.unsafeAppend("<b>")
-                                .append(schema.getDisplayName())
-                                .unsafeAppend("</b><br<ul style=\"list-style: none;\">");
-                            for (var r : results)
-                            {
-                                HtmlString item = r.getMessage().isEmpty() ? NBSP : r.getMessage();
-                                contentBuilder.unsafeAppend("<li>")
-                                    .append(item)
-                                    .unsafeAppend("</li>\n");
-                            }
-                            contentBuilder.unsafeAppend("</ul>");
+                            Collections.addAll(content, B(schema.getDisplayName()), BR(),
+                                UL(at(style, "list-style: none;"), results.stream().map(r -> LI(r.getMessage().isEmpty() ? NBSP : r.getMessage()))));
                         }
                     }
 
                     LOG.info("Checking consistency of provisioned storage"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Checking Consistency of Provisioned Storage...\n");
                     StorageProvisioner.ProvisioningReport pr = StorageProvisioner.get().getProvisioningReport();
-                    contentBuilder.append(String.format("%d domains use Storage Provisioner", pr.getProvisionedDomains().size()));
-                    for (StorageProvisioner.ProvisioningReport.DomainReport dr : pr.getProvisionedDomains())
-                    {
-                        for (String error : dr.getErrors())
-                        {
-                            contentBuilder.unsafeAppend("<div class=\"warning\">")
-                                .append(error)
-                                .unsafeAppend("</div>");
-                        }
-                    }
-                    for (String error : pr.getGlobalErrors())
-                    {
-                        contentBuilder.unsafeAppend("<div class=\"warning\">")
-                            .append(error)
-                            .unsafeAppend("</div>");
-                    }
+                    Collections.addAll(content, BR(), BR(), "Checking Consistency of Provisioned Storage...\n",
+                        String.format("%d domains use Storage Provisioner", pr.getProvisionedDomains().size()));
+                    pr.getProvisionedDomains().forEach(dr -> dr.getErrors().forEach(error -> content.add(DIV(cl("warning"), error))));
+                    pr.getGlobalErrors().forEach(error -> content.add(DIV(cl("warning"), error)));
 
                     LOG.info("Database check complete"); // Debugging test timeout
-                    contentBuilder.unsafeAppend("\n<br/><br/>")
-                        .append("Database Consistency checker complete");
+                    Collections.addAll(content, BR(), BR(), "Database Consistency checker complete");
                 }
 
-                contentBuilder.unsafeAppend("</td></tr></table>");
+                return new HtmlView(TABLE(cl("DataRegion"), TR(TD(content))));
+            }
+        }
 
-                return new HtmlView(contentBuilder);
+        private void addProblems(List<Object> content, HtmlString problems, String fix)
+        {
+            if (!problems.isEmpty())
+            {
+                ActionURL fixUrl = getViewContext().cloneActionURL().addParameter("_fix", fix);
+                Collections.addAll(content, problems, BR(), BR(), NBSP, NBSP, NBSP, NBSP, " click ", LinkBuilder.simpleLink("here", fixUrl), " to attempt recovery.");
             }
         }
 
@@ -6699,9 +6652,11 @@ public class AdminController extends SpringActionController
             queryView.setButtonBarPosition(DataRegion.ButtonBarPosition.TOP);
 
             VBox defaultsView = new VBox(
-                HtmlView.unsafe(
-                    "<div class=\"labkey-announcement-title\"><span>Default settings</span></div><div class=\"labkey-title-area-line\"></div>" +
-                        "You can change this folder's default settings for email notifications here.")
+                new HtmlView(DOM.createHtmlFragment(
+                    DOM.DIV(DOM.cl("labkey-announcement-title"), DOM.SPAN("Default settings")),
+                    DOM.DIV(DOM.cl("labkey-title-area-line")),
+                    "You can change this folder's default settings for email notifications here."
+                ))
             );
 
             PanelConfig config = new PanelConfig(getViewContext().getActionURL().clone(), key);
@@ -6714,11 +6669,13 @@ public class AdminController extends SpringActionController
                 new JspView<>("/org/labkey/core/admin/view/folderSettingsHeader.jsp", null, errors),
                 defaultsView,
                 new VBox(
-                    HtmlView.unsafe(
-                        "<div class='labkey-announcement-title'><span>User settings</span></div><div class='labkey-title-area-line'></div>" +
-                            "The list below contains all users with read access to this folder who are able to receive notifications. Each user's current<br/>" +
-                            "notification setting is visible in the appropriately named column.<br/><br/>" +
-                            "To bulk edit individual settings: select one or more users, click the 'Update user settings' menu, and select the notification type."),
+                    new HtmlView(DOM.createHtmlFragment(
+                        DOM.DIV(DOM.cl("labkey-announcement-title"), DOM.SPAN("User settings")),
+                        DOM.DIV(DOM.cl("labkey-title-area-line")),
+                        "The list below contains all users with read access to this folder who are able to receive notifications. Each user's current", DOM.BR(),
+                        "notification setting is visible in the appropriately named column.", DOM.BR(), DOM.BR(),
+                        "To bulk edit individual settings: select one or more users, click the 'Update user settings' menu, and select the notification type."
+                    )),
                     queryView
                 )
             );
@@ -8820,7 +8777,7 @@ public class AdminController extends SpringActionController
         {
             getPageConfig().setShowHeader(false);
             getPageConfig().setTitle("Recreate Views?");
-            return new HtmlView(HtmlString.of("Are you sure you want to drop and recreate all module views?"));
+            return HtmlView.of("Are you sure you want to drop and recreate all module views?");
         }
 
         @Override
@@ -9633,7 +9590,7 @@ public class AdminController extends SpringActionController
         @Override
         public ModelAndView getView(ModuleForm moduleForm, BindException errors) throws Exception
         {
-            return new HtmlView(HtmlString.of("This is a premium feature, please refer to our documentation on www.labkey.org"));
+            return HtmlView.of("This is a premium feature, please refer to our documentation on www.labkey.org");
         }
 
         @Override
@@ -9648,7 +9605,7 @@ public class AdminController extends SpringActionController
         @Override
         public ModelAndView getView(ModuleForm moduleForm, BindException errors) throws Exception
         {
-            return new HtmlView(HtmlString.of("This is a premium feature, please refer to our documentation on www.labkey.org"));
+            return HtmlView.of("This is a premium feature, please refer to our documentation on www.labkey.org");
         }
 
         @Override

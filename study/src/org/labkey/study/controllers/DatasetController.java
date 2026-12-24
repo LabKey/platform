@@ -37,8 +37,8 @@ import org.labkey.api.study.EditDatasetRowForm;
 import org.labkey.api.study.InsertUpdateAction;
 import org.labkey.api.study.Study;
 import org.labkey.api.study.TimepointType;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.GUID;
-import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
@@ -161,7 +161,11 @@ public class DatasetController extends BaseStudyController
                         history.addParameter("view","DatasetAuditEvent");
                         history.addParameter("query.lsid~eq", oldLsid);
 
-                        view.addView(HtmlView.unsafe("Key values were modified.  <a href=\"" + PageFlowUtil.filter(history) + "\">[previous history]</a>"));
+                        view.addView(new HtmlView(DOM.createHtmlFragment(
+                            "Key values were modified. ",
+                            DOM.A(DOM.at(DOM.Attribute.href, history),
+                            "[previous history]"))
+                        ));
                     }
                 }
                 view.addView(new AuditChangesView(comment, oldData, newData));
