@@ -40,7 +40,6 @@ import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
-import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.AuthenticationManager.AuthenticationStatus;
 import org.labkey.api.security.AuthenticationManager.PrimaryAuthenticationResult;
@@ -56,10 +55,6 @@ import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.settings.AppProps;
-import org.labkey.api.settings.LenientStartupPropertyHandler;
-import org.labkey.api.settings.StartupProperty;
-import org.labkey.api.settings.StartupPropertyEntry;
-import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.StringUtilsLabKey;
@@ -73,7 +68,6 @@ import org.springframework.mock.web.MockHttpSession;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -328,51 +322,6 @@ public class ApiKeyManager
             CACHE.remove(crypt);
 
         return ret;
-    }
-
-    private static final String API_KEY_SCOPE = "ApiKey";
-
-    private static final class ApiKeyStartupProperty implements StartupProperty
-    {
-        @Override
-        public String getPropertyName()
-        {
-            return "<user email address>";
-        }
-
-        @Override
-        public String getDescription()
-        {
-            return "Assigns the specified API key to the specified user. User must already exist.";
-        }
-    }
-
-    public void handleStartupProperties()
-    {
-        ModuleLoader.getInstance().handleStartupProperties(new LenientStartupPropertyHandler<>(API_KEY_SCOPE, new ApiKeyStartupProperty())
-        {
-            @Override
-            public void handle(Collection<StartupPropertyEntry> entries)
-            {
-                entries.forEach(prop -> {
-                    try
-                    {
-                        User user = UserManager.getUser(new ValidEmail(prop.getName()));
-
-                        if (null == user)
-                            throw new ConfigurationException("Unrecognized user specified in ApiKey startup property: " + prop.getName());
-
-                        String apiKey = prop.getValue();
-
-                        createKey(user, -1, apiKey);
-                    }
-                    catch (InvalidEmailException e)
-                    {
-                        throw new ConfigurationException("Invalid email address specified in ApiKey startup property: " + prop.getName(), e);
-                    }
-                });
-            }
-        });
     }
 
     private static @NotNull String crypt(@NotNull String apiKey)

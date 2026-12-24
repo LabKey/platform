@@ -332,7 +332,6 @@ public class ApiModule extends CodeOnlyModule
         SystemMaintenance.addTask(new NightlyRecalculatingSuppliers.RecalculationMaintenanceTask());
         AuthenticationManager.registerMetricsProvider();
         ContentSecurityPolicyFilter.registerMetricsProvider();
-        ApiKeyManager.get().handleStartupProperties();
         MailHelper.init();
         MailMetrics.registerMetricsProvider();
         AuditLogService.get().registerAuditType(new SystemUpgradeAuditProvider());
