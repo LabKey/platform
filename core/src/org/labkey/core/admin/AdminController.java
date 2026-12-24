@@ -2836,12 +2836,12 @@ public class AdminController extends SpringActionController
         @Override
         public ModelAndView getView(QueriesForm form, BindException errors)
         {
-            String buttonHTML = "";
+            HtmlStringBuilder buttons = HtmlStringBuilder.of();
             if (getUser().hasRootAdminPermission())
-                buttonHTML += PageFlowUtil.button("Reset All Statistics").href(getResetQueryStatisticsURL()).usePost() + "&nbsp;";
-            buttonHTML += PageFlowUtil.button("Export").href(getExportQueriesURL()) + "<br/><br/>";
+                buttons.append(PageFlowUtil.button("Reset All Statistics").href(getResetQueryStatisticsURL()).usePost()).append(HtmlString.NBSP);
+            buttons.append(PageFlowUtil.button("Export").href(getExportQueriesURL())).append(createHtmlFragment(BR(), BR()));
 
-            return QueryProfiler.getInstance().getReportView(form.getStat(), buttonHTML, AdminController::getQueriesURL,
+            return QueryProfiler.getInstance().getReportView(form.getStat(), buttons.getHtmlString(), AdminController::getQueriesURL,
                     AdminController::getQueryStackTracesURL);
         }
 

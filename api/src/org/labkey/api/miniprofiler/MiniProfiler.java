@@ -19,9 +19,12 @@ import jakarta.servlet.ServletContext;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.ConnectionUsage;
+import org.labkey.api.data.queryprofiler.QueryProfiler;
 import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.util.MemTracker;
 import org.labkey.api.view.ViewServlet;
+
+import java.util.function.UnaryOperator;
 
 /**
  * Does some lightweight data capture about database queries and other potentially expensive work performed in the
@@ -88,20 +91,22 @@ public class MiniProfiler
      */
     public static void addQuery(long elapsed, String sql, @Nullable StackTraceElement[] stackTrace)
     {
+        addCustomTiming("sql", elapsed, sql, MiniProfiler::getQueryDetailsUrl, stackTrace);
+    }
+
+    private static @Nullable String getQueryDetailsUrl(String sql)
+    {
         // Compose URL manually. Creating ActionURL looks up contextPath which can
         // execute a query and log it, resulting in StackOverflowError or deadlock.
-        String url = null;
         ServletContext ctx = ViewServlet.getViewServletContext();
-        if (ctx != null)
-            url = ctx.getContextPath() + "/admin/queryStackTraces.view?sqlHashCode=" + sql.hashCode();
-
-        addCustomTiming("sql", elapsed, sql, url, stackTrace);
+        return ctx == null ? null : ctx.getContextPath() + "/admin/queryStackTraces.view?sqlHash=" + QueryProfiler.getSqlHash(sql);
     }
 
     /**
      * Adds a completed CustomTiming to the current Timing step.
+     * @param detailsUrlFactory creates the details URL from the message, only when the URL is requested
      */
-    public static void addCustomTiming(String category, long elapsed, String msg, @Nullable String detailsUrl, @Nullable StackTraceElement[] stackTrace)
+    public static void addCustomTiming(String category, long elapsed, String msg, @Nullable UnaryOperator<String> detailsUrlFactory, @Nullable StackTraceElement[] stackTrace)
     {
         RequestInfo requestInfo = MemTracker.getInstance().current();
         if (requestInfo == null || requestInfo.isIgnored())
@@ -110,7 +115,7 @@ public class MiniProfiler
         if (!(ModuleLoader.getInstance().isStartupComplete())) // && getSettings().isEnabled()))
             return;
 
-        requestInfo.addCustomTiming(category, elapsed, msg, detailsUrl, stackTrace);
+        requestInfo.addCustomTiming(category, elapsed, msg, detailsUrlFactory, stackTrace);
     }
 
     /** @return true if an admin has opted-in to collecting stack traces to troubleshoot memory leaks, unclosed result sets, or similar problems */

@@ -651,6 +651,7 @@ public class ApiModule extends CodeOnlyModule
             PropertyManager.TestCase.class,
             QueryCounter.TestCase.class,
             QueryDataIteratorBuilder.TestCase.class,
+            QueryProfiler.ColumnTestCase.class,
             QueryProfiler.ExecutionPlanUnavailableTestCase.class,
             QueryView.TestCase.class,
             RecordFactory.TestCase.class,
