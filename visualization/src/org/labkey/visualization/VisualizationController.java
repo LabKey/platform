@@ -284,6 +284,9 @@ public class VisualizationController extends SpringActionController
      * This is exactly the same as getMeasures(), but will return the same result over-and-over for all users
      * with the same maximum allowed PHI level until clear caches is called (or this particular cache is cleared). Only
      * apps with fixed schemas should use this action.
+     * <p>
+     * Known gaps: the cache key ignores dataset-level read permissions, so users can see (or miss) measures based on
+     * another user's access, and the folder's PHI column behavior, so changing that setting requires clearing the cache.
      */
 
     private static final Cache<String, Object> _getMeasuresCache = CacheManager.getCache(String.class, CacheManager.UNLIMITED, CacheManager.UNLIMITED, "Static measures");
