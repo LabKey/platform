@@ -49,6 +49,7 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.BeanWrapper;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.InvalidPropertyException;
+import org.springframework.beans.InvalidPropertyPathException;
 import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.NotReadablePropertyException;
 import org.springframework.beans.NotWritablePropertyException;
@@ -442,7 +443,8 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
             return errors;
         }
         // IllegalStateException: Spring can't create a default value for an indexed parameter like "returnUrl[$eq]"
-        catch (IllegalArgumentException | IllegalStateException x)
+        // InvalidPropertyPathException: more nested levels than WebDataBinder allows, like "thread.a.b.c.d.e.f"
+        catch (IllegalArgumentException | IllegalStateException | InvalidPropertyPathException x)
         {
             // General bean binding problem. #23929
             BindException errors = new BindException(command, commandName);
@@ -854,6 +856,20 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
             MutablePropertyValues params = new MutablePropertyValues();
             params.addPropertyValue("name[$eq]", "x");
             assertTrue(springBindParameters(form, "form", params).hasErrors());
+        }
+
+        @Test
+        public void testNestedPathDepth()
+        {
+            assertFalse("Unknown property within the limit should be ignored", bindNested("nested.a.b.c.d.e").hasErrors());
+            assertTrue("Path beyond the limit should be a binding error", bindNested("nested.a.b.c.d.e.f").hasErrors());
+        }
+
+        private BindException bindNested(String path)
+        {
+            MutablePropertyValues params = new MutablePropertyValues();
+            params.addPropertyValue(path, "x");
+            return springBindParameters(new TestForm(), "form", params);
         }
     }
 }
