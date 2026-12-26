@@ -123,8 +123,10 @@ public class ApiKeyManager
      * @param expirationSeconds Number of seconds until expiration. -1 means no expiration.
      * @return An API key that expires after the specified number of seconds
      */
-    // TODO: When we add and populate a core.ApiKeyDescriptions table, annotate description as @CompileTimeConstant
-    // and adjust tests to pass constant strings. This will keep the ApiKeyDescriptions row count manageable.
+    // Note: https://github.com/LabKey/kanban/issues/1976 will link audit log entries with API key descriptions.
+    // TODO: When we do this work, we'll add and populate a core.ApiKeyDescriptions table. At the same time, we'll
+    // annotate description as @CompileTimeConstant and adjust tests to pass constant strings. This will keep the
+    // ApiKeyDescriptions row count manageable.
     public @NotNull String createKey(@NotNull User user, int expirationSeconds, @Nullable String description)
     {
         return createKey(user, expirationSeconds, description, null);
