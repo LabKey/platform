@@ -1258,6 +1258,34 @@ public class WikiManager implements WikiService
             assertNull(WikiSelectManager.getWikiFromDatabase(c, "pageNA"));
 
             //
+            // UPDATE
+            //
+            for (int expected = 2; expected <= 3; expected++)
+            {
+                assertEquals(expected, WikiSelectManager.getNextVersionNumber(wikiA));
+                WikiVersion update = new WikiVersion(wikiA.getLatestVersion());
+                update.setBody("body " + expected);
+                _m.updateWiki(user, wikiA, update, false);
+                wikiA = WikiSelectManager.getWikiFromDatabase(c, "pageA");
+                assertEquals(expected, wikiA.getLatestVersion().getVersion());
+                assertEquals(expected, WikiSelectManager.getVersionCount(wikiA));
+            }
+
+            assertEquals("[pageA]", WikiSelectManager.getVersion(wikiA, 1).getBody());
+            assertEquals("body 2", WikiSelectManager.getVersion(wikiA, 2).getBody());
+            assertNull(WikiSelectManager.getVersion(wikiA, 4));
+
+            WikiVersion[] summaries = WikiSelectManager.getVersionSummaries(wikiA);
+            assertEquals(3, summaries.length);
+            for (int i = 0; i < summaries.length; i++)
+            {
+                assertEquals(i + 1, summaries[i].getVersion());
+                assertEquals(user.getUserId(), summaries[i].getCreatedBy());
+                assertNotNull(summaries[i].getCreated());
+                assertNull(summaries[i].getBody());
+            }
+
+            //
             // DELETE
             //
             _m.deleteWiki(user, c, wikiA, false);

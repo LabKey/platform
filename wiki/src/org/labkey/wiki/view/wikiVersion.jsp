@@ -78,7 +78,7 @@ else
             <td align="right">
 <%
 
-        WikiVersion[] versions = WikiSelectManager.getAllVersions(bean.wiki);
+        WikiVersion[] versions = WikiSelectManager.getVersionSummaries(bean.wiki);
 
         if (versions.length > 1)
         {

@@ -569,7 +569,7 @@ public class WikiWebdavProvider implements WebdavService.Provider
         @NotNull
         public List<WebdavResolver.History> getHistory()
         {
-            WikiVersion[] versions = WikiSelectManager.getAllVersions(_wiki);
+            WikiVersion[] versions = WikiSelectManager.getVersionSummaries(_wiki);
             List<WebdavResolver.History> list = new ArrayList<>();
             for (WikiVersion v : versions)
                 list.add(new WikiHistory(_wiki, v));
