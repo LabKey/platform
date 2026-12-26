@@ -19,6 +19,7 @@ import org.jetbrains.annotations.NotNull;
 import org.junit.Test;
 import org.labkey.api.attachments.AttachmentParentType;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
@@ -102,15 +103,17 @@ public class ExpDataClassType implements AttachmentParentType
      */
     private static Set<Long> getClassIdsWithAttachmentFields()
     {
+        DbSchema schema = ExperimentService.get().getSchema();
         SQLFragment sql = SQLFragment.unsafe("SELECT dc.RowId, dc.LSID, pd.Name, pd.RangeURI, pd.ConceptURI FROM ")
             .append(ExperimentService.get().getTinfoDataClass(), "dc")
             .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoDomainDescriptor(), "dd").unsafeAppend(" ON dd.DomainURI = dc.LSID")
             .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoPropertyDomain(), "pdm").unsafeAppend(" ON pdm.DomainId = dd.DomainId")
             .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoPropertyDescriptor(), "pd").unsafeAppend(" ON pd.PropertyId = pdm.PropertyId")
-            .unsafeAppend(" WHERE pd.RangeURI = ? OR pd.ConceptURI IS NOT NULL", PropertyType.ATTACHMENT.getTypeUri());
+            .unsafeAppend(" WHERE ").appendInClause(SQLFragment.unsafe("pd.RangeURI"), PropertyType.ATTACHMENT.getRecognizedURIs(), schema.getSqlDialect())
+            .unsafeAppend(" OR pd.ConceptURI IS NOT NULL");
 
         Set<Long> classIds = new TreeSet<>();
-        new SqlSelector(ExperimentService.get().getSchema(), sql).stream(PropertyRow.class)
+        new SqlSelector(schema, sql).stream(PropertyRow.class)
             .filter(row -> row.isAttachment() || hasVocabularyAttachment(row))
             .forEach(row -> classIds.add(row.rowId()));
 
@@ -142,15 +145,17 @@ public class ExpDataClassType implements AttachmentParentType
             GWTPropertyDescriptor smiles = new GWTPropertyDescriptor("Smiles", PropertyType.STRING.getTypeUri());
             smiles.setConceptURI(SMILES_CONCEPT_URI);
             ExpDataClass withAttachment = createDataClass(c, "WithAttachment", new GWTPropertyDescriptor("File", PropertyType.ATTACHMENT.getTypeUri()));
+            ExpDataClass withShortUri = createDataClass(c, "WithShortUri", new GWTPropertyDescriptor("File", "attachment"));
             ExpDataClass plain = createDataClass(c, "Plain", new GWTPropertyDescriptor("Notes", PropertyType.STRING.getTypeUri()));
             ExpDataClass withSmiles = createDataClass(c, "WithSmiles", smiles);
 
             Set<Long> classIds = getClassIdsWithAttachmentFields();
             assertTrue(classIds.contains(withAttachment.getRowId()));
+            assertTrue(classIds.contains(withShortUri.getRowId()));
             assertFalse(classIds.contains(plain.getRowId()));
 
             DataClassUserSchema schema = new DataClassUserSchema(c, getAdmin());
-            for (ExpDataClass dataClass : List.of(withAttachment, plain, withSmiles))
+            for (ExpDataClass dataClass : List.of(withAttachment, withShortUri, plain, withSmiles))
             {
                 boolean expected = Objects.requireNonNull(schema.getTable(dataClass.getName())).getColumns().stream()
                     .anyMatch(col -> col.getPropertyType() == PropertyType.ATTACHMENT);

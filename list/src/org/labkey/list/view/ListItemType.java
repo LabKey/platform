@@ -19,13 +19,13 @@ import org.jetbrains.annotations.NotNull;
 import org.labkey.api.attachments.AttachmentParentType;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.dialect.SqlDialect;
-import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.list.model.ListManager;
 import org.labkey.list.model.ListSchema;
 
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
 
 public class ListItemType implements AttachmentParentType
 {
@@ -53,19 +53,17 @@ public class ListItemType implements AttachmentParentType
         List<SQLFragment> selectStatements = new LinkedList<>();
 
         ListManager.get().getListsWithAttachmentFields().forEach(list -> {
-            Domain domain = list.getDomain();
-            // A ConceptURI can override an attachment RangeURI, so confirm the resolved type
-            if (null != domain && domain.getProperties().stream().anyMatch(p -> p.getPropertyType() == PropertyType.ATTACHMENT))
-                selectStatements.add(SQLFragment.unsafe("\n    SELECT EntityId, Container, ")
-                    .append(dialect.concatenate(
-                        SQLFragment.unsafe("?", domain.getName()),
-                        SQLFragment.unsafe("':'"),
-                        SQLFragment.unsafe("CAST(")
-                            .append(dialect.makeDatabaseIdentifier(domain.getPropertyByName(list.getKeyName()).getPropertyDescriptor().getStorageColumnName().toLowerCase()).getSql()))
-                            .unsafeAppend(" AS VARCHAR)")
-                    )
-                    .unsafeAppend(" AS Description FROM list.").appendIdentifier(domain.getStorageTableName())
-                );
+            Domain domain = Objects.requireNonNull(list.getDomain());
+            selectStatements.add(SQLFragment.unsafe("\n    SELECT EntityId, Container, ")
+                .append(dialect.concatenate(
+                    SQLFragment.unsafe("?", domain.getName()),
+                    SQLFragment.unsafe("':'"),
+                    SQLFragment.unsafe("CAST(")
+                        .append(dialect.makeDatabaseIdentifier(domain.getPropertyByName(list.getKeyName()).getPropertyDescriptor().getStorageColumnName().toLowerCase()).getSql()))
+                        .unsafeAppend(" AS VARCHAR)")
+                )
+                .unsafeAppend(" AS Description FROM list.").appendIdentifier(domain.getStorageTableName())
+            );
         });
 
         return selectStatements.isEmpty() ?

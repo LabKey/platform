@@ -37,6 +37,7 @@ import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.data.*;
 import org.labkey.api.data.Selector.ForEachBlock;
+import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.defaults.DefaultValueService;
 import org.labkey.api.exceptions.OptimisticConflictException;
 import org.labkey.api.exp.DomainNotFoundException;
@@ -226,14 +227,21 @@ public class ListManager implements SearchService.DocumentProvider
      */
     public List<ListDefinition> getListsWithAttachmentFields()
     {
-        String attachmentUri = PropertyType.ATTACHMENT.getTypeUri();
+        Set<String> attachmentUris = PropertyType.ATTACHMENT.getRecognizedURIs();
+        SqlDialect dialect = getListMetadataSchema().getSqlDialect();
         SQLFragment sql = SQLFragment.unsafe("SELECT l.* FROM ").append(getListMetadataTable(), "l")
             .unsafeAppend(" WHERE EXISTS (SELECT 1 FROM ").append(OntologyManager.getTinfoPropertyDomain(), "pdm")
             .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoPropertyDescriptor(), "pd")
-            .unsafeAppend(" ON pd.PropertyId = pdm.PropertyId WHERE pdm.DomainId = l.DomainId AND (pd.RangeURI = ? OR pd.ConceptURI = ?))", attachmentUri, attachmentUri);
+            .unsafeAppend(" ON pd.PropertyId = pdm.PropertyId WHERE pdm.DomainId = l.DomainId AND (")
+            .appendInClause(SQLFragment.unsafe("pd.RangeURI"), attachmentUris, dialect)
+            .unsafeAppend(" OR ")
+            .appendInClause(SQLFragment.unsafe("pd.ConceptURI"), attachmentUris, dialect)
+            .unsafeAppend("))");
 
         return new SqlSelector(getListMetadataSchema(), sql).stream(ListDef.class)
             .<ListDefinition>map(ListDefinitionImpl::new)
+            // A ConceptURI can override an attachment RangeURI, so confirm the resolved type
+            .filter(list -> list.getDomain() != null && list.getDomain().getProperties().stream().anyMatch(p -> p.getPropertyType() == PropertyType.ATTACHMENT))
             .toList();
     }
 
