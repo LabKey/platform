@@ -20,19 +20,12 @@ import org.labkey.api.attachments.AttachmentParentType;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.exp.PropertyType;
-import org.labkey.api.exp.list.ListDefinition;
-import org.labkey.api.exp.list.ListService;
 import org.labkey.api.exp.property.Domain;
-import org.labkey.api.exp.property.PropertyService;
-import org.labkey.list.model.IntegerListDomainKind;
+import org.labkey.list.model.ListManager;
 import org.labkey.list.model.ListSchema;
-import org.labkey.list.model.PicklistDomainKind;
-import org.labkey.list.model.VarcharListDomainKind;
 
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 public class ListItemType implements AttachmentParentType
 {
@@ -56,27 +49,23 @@ public class ListItemType implements AttachmentParentType
     @Override
     public @NotNull SQLFragment getSelectEntityIdContainerAndDescriptionSql()
     {
-        ListService svc = ListService.get();
-        assert null != svc;
         SqlDialect dialect = ListSchema.getInstance().getSchema().getSqlDialect();
         List<SQLFragment> selectStatements = new LinkedList<>();
 
-        PropertyService.get().getContainersWithDomains(Set.of(IntegerListDomainKind.NAMESPACE_PREFIX, VarcharListDomainKind.NAMESPACE_PREFIX, PicklistDomainKind.NAMESPACE_PREFIX)).forEach(c -> {
-            Map<String, ListDefinition> map = svc.getLists(c, null, false);
-            map.forEach((k, v) -> {
-                Domain domain = v.getDomain();
-                if (null != domain && domain.getProperties().stream().anyMatch(p -> p.getPropertyType() == PropertyType.ATTACHMENT))
-                    selectStatements.add(SQLFragment.unsafe("\n    SELECT EntityId, Container, ")
-                        .append(dialect.concatenate(
-                            SQLFragment.unsafe("?", domain.getName()),
-                            SQLFragment.unsafe("':'"),
-                            SQLFragment.unsafe("CAST(")
-                                .append(dialect.makeDatabaseIdentifier(domain.getPropertyByName(v.getKeyName()).getPropertyDescriptor().getStorageColumnName().toLowerCase()).getSql()))
-                                .unsafeAppend(" AS VARCHAR)")
-                        )
-                        .unsafeAppend(" AS Description FROM list.").appendIdentifier(domain.getStorageTableName())
-                    );
-            });
+        ListManager.get().getListsWithAttachmentFields().forEach(list -> {
+            Domain domain = list.getDomain();
+            // A ConceptURI can override an attachment RangeURI, so confirm the resolved type
+            if (null != domain && domain.getProperties().stream().anyMatch(p -> p.getPropertyType() == PropertyType.ATTACHMENT))
+                selectStatements.add(SQLFragment.unsafe("\n    SELECT EntityId, Container, ")
+                    .append(dialect.concatenate(
+                        SQLFragment.unsafe("?", domain.getName()),
+                        SQLFragment.unsafe("':'"),
+                        SQLFragment.unsafe("CAST(")
+                            .append(dialect.makeDatabaseIdentifier(domain.getPropertyByName(list.getKeyName()).getPropertyDescriptor().getStorageColumnName().toLowerCase()).getSql()))
+                            .unsafeAppend(" AS VARCHAR)")
+                    )
+                    .unsafeAppend(" AS Description FROM list.").appendIdentifier(domain.getStorageTableName())
+                );
         });
 
         return selectStatements.isEmpty() ?

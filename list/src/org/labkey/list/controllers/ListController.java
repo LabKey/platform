@@ -59,6 +59,7 @@ import org.labkey.api.data.DataRegionSelection;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.defaults.ClearDefaultValuesAction;
@@ -132,6 +133,7 @@ import org.labkey.list.model.ListSchema;
 import org.labkey.list.model.ListWriter;
 import org.labkey.list.view.ListDefinitionForm;
 import org.labkey.list.view.ListItemAttachmentParent;
+import org.labkey.list.view.ListItemType;
 import org.labkey.list.view.ListQueryForm;
 import org.labkey.list.view.ListQueryView;
 import org.springframework.beans.PropertyValue;
@@ -1343,6 +1345,26 @@ public class ListController extends SpringActionController
                     assertDownload(url.getLocalURIString(), get(url, getAdmin()), name, expectInline(name, param, true));
                 }
             }
+        }
+
+        @Test
+        public void testAttachmentParentSql() throws Exception
+        {
+            Container c = createContainer("B");
+            ListDefinition withAttachments = createList(c);
+            Map<String, String> entityIds = insertRows(c, withAttachments);
+            ListDefinition plain = ListService.get().createList(c, "plain-" + GUID.makeGUID(), ListDefinition.KeyType.AutoIncrementInteger);
+            plain.setKeyName("Key");
+            plain.save(getAdmin());
+
+            SQLFragment parents = ListItemType.get().getSelectEntityIdContainerAndDescriptionSql();
+            String plainTable = Objects.requireNonNull(Objects.requireNonNull(plain.getDomain()).getStorageTableName());
+            assertFalse(parents.getRawSQL().contains(plainTable));
+
+            SQLFragment sql = SQLFragment.unsafe("SELECT EntityId FROM (").append(parents).unsafeAppend(") x WHERE Container = ?", c);
+            List<String> actual = new SqlSelector(ListSchema.getInstance().getSchema(), sql).getArrayList(String.class);
+            assertEquals(entityIds.size(), actual.size());
+            assertEquals(Set.copyOf(entityIds.values()), Set.copyOf(actual));
         }
 
         private ListDefinition createList(Container c) throws Exception
