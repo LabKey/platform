@@ -54,6 +54,7 @@ import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.DataRegion;
 import org.labkey.api.data.DisplayColumn;
+import org.labkey.api.data.PHI;
 import org.labkey.api.data.QueryLogging;
 import org.labkey.api.data.RuntimeSQLException;
 import org.labkey.api.data.SQLFragment;
@@ -99,6 +100,7 @@ import org.labkey.api.study.Study;
 import org.labkey.api.study.StudyService;
 import org.labkey.api.thumbnail.ThumbnailService;
 import org.labkey.api.thumbnail.ThumbnailService.ImageType;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
@@ -280,6 +282,8 @@ public class VisualizationController extends SpringActionController
     }
 
 
+    private record MeasuresCacheKey(GUID containerId, PHI maxAllowedPhi, String requestKey) {}
+
     /**
      * This is exactly the same as getMeasures(), but will return the same result over-and-over for all users
      * with the same maximum allowed PHI level until clear caches is called (or this particular cache is cleared). Only
@@ -289,7 +293,7 @@ public class VisualizationController extends SpringActionController
      * another user's access, and the folder's PHI column behavior, so changing that setting requires clearing the cache.
      */
 
-    private static final Cache<String, Object> _getMeasuresCache = CacheManager.getCache(String.class, CacheManager.UNLIMITED, CacheManager.UNLIMITED, "Static measures");
+    private static final Cache<MeasuresCacheKey, Object> _getMeasuresCache = CacheManager.getCache(MeasuresCacheKey.class, CacheManager.UNLIMITED, CacheManager.UNLIMITED, "Static measures");
 
     @Action(ActionType.SelectMetaData.class)
     @RequiresPermission(ReadPermission.class)
@@ -298,7 +302,7 @@ public class VisualizationController extends SpringActionController
         @Override
         public ApiResponse execute(Form measureRequest, BindException errors)
         {
-            String key = getMeasuresCacheKey(getContainer(), getUser(), measureRequest);
+            MeasuresCacheKey key = getMeasuresCacheKey(getContainer(), getUser(), measureRequest);
             List<Map<String,Object>> json = (List<Map<String,Object>>)_getMeasuresCache.get(key);
             if (json == null)
             {
@@ -315,9 +319,9 @@ public class VisualizationController extends SpringActionController
     }
 
     // getMaxAllowedPhi() reflects both the user's PHI roles and the session's current activity
-    private static String getMeasuresCacheKey(Container c, User user, MeasureSetRequest measureRequest)
+    private static MeasuresCacheKey getMeasuresCacheKey(Container c, User user, MeasureSetRequest measureRequest)
     {
-        return c.getId() + ":" + ComplianceService.get().getMaxAllowedPhi(c, user) + ":" + measureRequest.getCacheKey();
+        return new MeasuresCacheKey(c.getEntityId(), ComplianceService.get().getMaxAllowedPhi(c, user), measureRequest.getCacheKey());
     }
 
 
