@@ -20,7 +20,7 @@ plugins {
     id 'org.labkey.build.module'
 }
 
-// Sync with versions in Tika's parent POM when upgrading tikaVersion
+// Sync with versions in Tika's parent POM (or later) when upgrading tikaVersion
 ext.commonsCsvVersion="1.14.1"
 ext.ddPlistVersion="1.32.0"
 ext.jhighlightVersion="2.0.0"
