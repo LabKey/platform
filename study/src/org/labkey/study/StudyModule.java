@@ -150,6 +150,7 @@ import org.labkey.study.dataset.DataStatesTest;
 import org.labkey.study.dataset.DatasetAuditProvider;
 import org.labkey.study.dataset.DatasetDuplicateKeyValidatorFactory;
 import org.labkey.study.dataset.DatasetNotificationInfoProvider;
+import org.labkey.study.dataset.DatasetNullKeyMetric;
 import org.labkey.study.dataset.DatasetSnapshotProvider;
 import org.labkey.study.dataset.DatasetViewProvider;
 import org.labkey.study.importer.StudyImporterFactory;
@@ -463,6 +464,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 metrics.put("managedThirdKeyCount", () -> new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT COUNT(*) FROM study.Dataset WHERE KeyManagementType <> 'None'").getObject(Long.class), "Datasets whose additional key is server-managed (RowId or GUID)");
                 metrics.put("thirdKeyCount", () -> new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT COUNT(*) FROM study.Dataset WHERE (KeyManagementType = 'None' AND KeyPropertyName IS NOT NULL) OR (UseTimeKeyField = " + dialect.getBooleanTRUE() + ")").getObject(Long.class), "Datasets with a user-managed additional key field or using time as the additional key");
                 metrics.put("thirdKeyDatasetsByType", StudyModule::getThirdKeyDatasetsByType, "Datasets counted by thirdKeyCount, by data type of the additional key field; TimeKey is time from the visit date, Unknown is a missing key field");
+                metrics.put("datasetsWithNullKeyColumns", DatasetNullKeyMetric::getCounts, "Datasets with at least one NULL, by row-identifying column; _key and thirdKey (the key field's own column) cover only datasets with an additional key, notChecked is datasets that failed or ran past the time limit");
 
                 metrics.put("datasetsLinkedFromAssays", () -> new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT COUNT(*) FROM study.Dataset WHERE PublishSourceType = 'Assay'").getObject(Long.class), "Datasets linked from assay results; same value as linkedAssayDatasetCount");
                 metrics.put("datasetsLinkedFromSamples", () -> new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT COUNT(*) FROM study.Dataset WHERE PublishSourceType = 'SampleType'").getObject(Long.class), "Datasets linked from sample types; same value as linkedSampleTypeDatasetCount");
@@ -819,6 +821,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 VisitImpl.TestCase.class,
                 DatasetController.DatasetAuditHistoryScopingTestCase.class,
                 DatasetDuplicateKeyValidatorFactory.TestCase.class,
+                DatasetNullKeyMetric.TestCase.class,
                 DatasetUpdateService.TestCase.class,
                 DatasetLsidImportHelper.TestCase.class,
                 PublishConfirmContainerScopingTest.class,
@@ -895,7 +898,8 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
                 "timepointType",
                 "managedThirdKeyCount",
                 "thirdKeyCount",
-                "thirdKeyDatasetsByType"
+                "thirdKeyDatasetsByType",
+                "datasetsWithNullKeyColumns"
             );
             Map<String, Object> metrics = UsageReportingLevel.MothershipReportTestHelper.getModuleMetrics(UsageReportingLevel.ON, MODULE_NAME);
             assertTrue("Mothership report missing expected metrics", metrics.keySet().containsAll(metricNames));
