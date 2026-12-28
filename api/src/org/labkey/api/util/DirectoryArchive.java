@@ -18,17 +18,22 @@ package org.labkey.api.util;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.archivers.tar.TarConstants;
 import org.apache.commons.io.IOUtils;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.labkey.api.util.logging.LogHelper;
+import org.labkey.vfs.FileLike;
+import org.labkey.vfs.FileSystemLike;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.FileFilter;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -37,66 +42,89 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.LinkOption;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
- * Utility to tar a working directory and untar it again. Equivalent to the archive handling inside DockerServiceImpl.
+ * Utility to tar a working directory and untar it again, for scripts that run in a container or on a remote runner.
  */
 public class DirectoryArchive
 {
+    private static final Logger LOG = LogHelper.getLogger(DirectoryArchive.class, "Archiving of script working directories");
+
+    /** How to treat entries that are links or name something outside the destination. */
+    public enum UnsafeEntries
+    {
+        /** Fail the extraction. */
+        REJECT,
+        /** Log and skip them, so the script's other output survives. Absolute names are written beneath the destination. */
+        SKIP
+    }
+
+    /** The archive exceeds {@link #MAX_EXTRACTED_BYTES} or {@link #MAX_EXTRACTED_ENTRIES}, so the extracted output is incomplete. */
+    public static class LimitExceededException extends IOException
+    {
+        private LimitExceededException(String message)
+        {
+            super(message);
+        }
+    }
+
     private DirectoryArchive()
     {
     }
 
-    /** Tar {@code directory} into {@code target}, with entries named relative to it. */
-    public static void create(File directory, @Nullable FileFilter filter, File target) throws IOException
+    /**
+     * Tar {@code directory} into {@code target}.
+     *
+     * @param filter which files to include, at any depth; null for all
+     * @param prefix directory to name the entries beneath; empty to name them relative to {@code directory}
+     */
+    public static void create(FileLike directory, @Nullable Predicate<FileLike> filter, String prefix, File target) throws IOException
     {
-        try (OutputStream fos = new FileOutputStream(target);
+        try (OutputStream fos = new BufferedOutputStream(new FileOutputStream(target));
              TarArchiveOutputStream tar = new TarArchiveOutputStream(fos))
         {
-            // Long working-directory paths are routine, and the default format silently truncates past 100 chars.
+            // Long working-directory paths are routine, and the default mode throws for names over 100 bytes.
             tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
             // The default mode throws for files of 8 GB and up.
             tar.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX);
-            addDirectory(tar, directory, filter, "");
+            addDirectory(tar, directory, filter, prefix);
             tar.finish();
         }
     }
 
-    private static void addDirectory(TarArchiveOutputStream tar, File dir, @Nullable FileFilter filter, String prefix) throws IOException
+    private static void addDirectory(TarArchiveOutputStream tar, FileLike dir, @Nullable Predicate<FileLike> filter, String prefix) throws IOException
     {
-        File[] children = dir.listFiles();
-        if (children == null)
-            return;
-
-        for (File child : children)
+        for (FileLike child : dir.getChildren())
         {
-            // Top level is unprefixed; joining unconditionally would name it "/script.r", which extract rejects as an
-            // absolute path. The prefix only accumulates as recursion descends into subdirectories.
+            // Joining an empty prefix would name the entry "/script.r", which extract rejects as an absolute path.
             String entryName = prefix.isEmpty() ? child.getName() : prefix + "/" + child.getName();
-            boolean link = Files.isSymbolicLink(child.toPath());
 
             if (child.isDirectory())
             {
-                // File.isDirectory() follows the link, so recursing here would walk out of the working directory --
+                // isDirectory() follows the link, so recursing here would walk out of the working directory --
                 // and a link to any ancestor would recurse until the stack or the disk gave out.
-                if (link)
-                    continue;
-                addDirectory(tar, child, filter, entryName);
+                if (!Files.isSymbolicLink(child.toNioPathForRead()))
+                    addDirectory(tar, child, filter, entryName);
                 continue;
             }
-            // A link to a file is still dereferenced below, which preserves the content the script expects. A broken
-            // one resolves to nothing, and opening it would fail the whole job.
-            if (link && !child.isFile())
+            // A link to a file is dereferenced below, which preserves the content the script expects. A broken one
+            // is not a file, and opening it would fail the whole job.
+            if (!child.isFile())
                 continue;
-            if (filter != null && !filter.accept(child))
+            if (filter != null && !filter.test(child))
                 continue;
 
-            TarArchiveEntry entry = new TarArchiveEntry(child, entryName);
-            // The File constructor records the server account's ids, which mean nothing to the runner.
-            entry.setIds(0, 0);
+            TarArchiveEntry entry = new TarArchiveEntry(entryName);
+            entry.setSize(child.getSize());
+            entry.setModTime(child.getLastModified());
             tar.putArchiveEntry(entry);
-            try (InputStream in = new FileInputStream(child))
+            try (InputStream in = child.openInputStream())
             {
                 IOUtils.copy(in, tar);
             }
@@ -115,15 +143,17 @@ public class DirectoryArchive
     /**
      * Untar {@code in} beneath {@code destination}, reproducing the archived directory.
      *
-     * Entries resolving outside the destination are rejected, absolute names and links included, and the total is
-     * capped. The tar arrives from a remote runner that executed customer script code, so both its entry names and
-     * its size are untrusted input.
+     * The tar arrives from a container that executed customer script code, so both its entry names and its size are
+     * untrusted input: nothing is written outside the destination, and the total is capped.
+     *
+     * @param stripTopLevel when the first entry is a directory, extract its children directly into {@code destination}
      */
-    public static void extract(InputStream in, File destination) throws IOException
+    public static void extract(InputStream in, FileLike destination, boolean stripTopLevel, UnsafeEntries unsafeEntries) throws IOException
     {
-        Path root = destination.toPath().toAbsolutePath().normalize();
+        java.nio.file.Path root = destination.toNioPathForWrite();
         long budget = MAX_EXTRACTED_BYTES;
         int entries = 0;
+        String topLevel = "";
 
         try (TarArchiveInputStream tar = new TarArchiveInputStream(new BufferedInputStream(in)))
         {
@@ -135,29 +165,58 @@ public class DirectoryArchive
                     continue;
 
                 if (++entries > MAX_EXTRACTED_ENTRIES)
-                    throw new IOException("Refusing to extract more than " + MAX_EXTRACTED_ENTRIES + " entries");
+                    throw new LimitExceededException("Refusing to extract more than " + MAX_EXTRACTED_ENTRIES + " entries");
 
-                // A link would let a later entry write through it to anywhere the appserver can reach.
-                if (entry.isSymbolicLink() || entry.isLink())
-                    throw new IOException("Refusing to extract link entry: " + name);
-
-                Path resolved = root.resolve(name).normalize();
-                if (!resolved.startsWith(root))
-                    throw new IOException("Refusing to extract entry outside the destination directory: " + name);
-
-                File target = resolved.toFile();
-                if (entry.isDirectory())
+                if (stripTopLevel && entries == 1 && entry.isDirectory())
                 {
-                    FileUtil.mkdirs(target);
+                    topLevel = name.endsWith("/") ? name : name + "/";
                     continue;
                 }
 
-                FileUtil.mkdirs(target.getParentFile());
-                // normalize() above is lexical, so it cannot see a symlink already sitting in the destination.
-                // Re-checking the created parent's real path closes that, and costs one stat per entry.
-                requireInside(root, target.getParentFile().toPath());
+                // A link would let a later entry write through it to anywhere the appserver can reach.
+                if (entry.isSymbolicLink() || entry.isLink())
+                {
+                    handleUnsafe(unsafeEntries, "link entry: " + name, null);
+                    continue;
+                }
+                if (entry.isFIFO() || entry.isCharacterDevice() || entry.isBlockDevice())
+                {
+                    LOG.warn("Special file not extracted: {}", name);
+                    continue;
+                }
 
-                try (OutputStream out = new FileOutputStream(target))
+                String localName = name.startsWith(topLevel) ? name.substring(topLevel.length()) : name;
+                if (unsafeEntries == UnsafeEntries.REJECT && localName.startsWith("/"))
+                    throw new IOException("Refusing to extract entry outside the destination directory: " + name);
+
+                FileLike target;
+                try
+                {
+                    target = FileUtil.appendPath(destination, Path.parse(localName));
+                }
+                catch (IllegalArgumentException e)
+                {
+                    handleUnsafe(unsafeEntries, "entry outside the destination directory: " + name, e);
+                    continue;
+                }
+
+                if (entry.isDirectory())
+                {
+                    target.mkdirs();
+                    continue;
+                }
+
+                FileLike parent = target.getParent();
+                parent.mkdirs();
+                // appendPath() is lexical, so it cannot see a symlink already sitting in the destination.
+                // Re-checking the created parent's real path closes that, and costs one stat per entry.
+                if (!parent.toNioPathForWrite().toRealPath().startsWith(root.toRealPath()))
+                {
+                    handleUnsafe(unsafeEntries, "entry through a link out of the destination directory: " + name, null);
+                    continue;
+                }
+
+                try (OutputStream out = target.openOutputStream())
                 {
                     budget -= copyBounded(tar, out, budget);
                 }
@@ -165,11 +224,11 @@ public class DirectoryArchive
         }
     }
 
-    private static void requireInside(Path root, Path parent) throws IOException
+    private static void handleUnsafe(UnsafeEntries unsafeEntries, String description, @Nullable Exception cause) throws IOException
     {
-        Path real = parent.toRealPath();
-        if (!real.startsWith(root.toRealPath()))
-            throw new IOException("Refusing to write through a link out of the destination directory: " + parent);
+        if (unsafeEntries == UnsafeEntries.REJECT)
+            throw new IOException("Refusing to extract " + description, cause);
+        LOG.warn("Skipping {}", description);
     }
 
     /** Copies at most {@code budget} bytes, failing rather than truncating so a clipped result is never mistaken for a whole one. */
@@ -182,7 +241,7 @@ public class DirectoryArchive
         {
             written += read;
             if (written > budget)
-                throw new IOException("Refusing to extract more than " + MAX_EXTRACTED_BYTES + " bytes");
+                throw new LimitExceededException("Refusing to extract more than " + MAX_EXTRACTED_BYTES + " bytes");
             out.write(buffer, 0, read);
         }
         return written;
@@ -219,7 +278,7 @@ public class DirectoryArchive
             byte[] binary = new byte[]{0, 1, 2, (byte) 0xFF, 0x7F};
             Files.write(FileUtil.appendName(nested, "plot.png").toPath(), binary);
 
-            create(_src, null, _tar);
+            create(root(_src), null, "", _tar);
             extractTar();
 
             assertEquals("cat(\"hi\")", readExtracted("script.R"));
@@ -232,7 +291,7 @@ public class DirectoryArchive
             writeSource("keep.R", "keep");
             writeSource("drop.tmp", "drop");
 
-            create(_src, f -> f.getName().endsWith(".R"), _tar);
+            create(root(_src), f -> f.getName().endsWith(".R"), "", _tar);
             extractTar();
 
             assertTrue(FileUtil.appendName(_dest, "keep.R").exists());
@@ -244,13 +303,82 @@ public class DirectoryArchive
         public void omitsServerAccountIds() throws IOException
         {
             writeSource("script.R", "content");
-            create(_src, null, _tar);
+            create(root(_src), null, "", _tar);
 
             try (TarArchiveInputStream in = new TarArchiveInputStream(new FileInputStream(_tar)))
             {
                 TarArchiveEntry entry = in.getNextEntry();
                 assertEquals(0, entry.getLongUserId());
                 assertEquals(0, entry.getLongGroupId());
+            }
+        }
+
+        /** Docker unpacks at "/", so the prefix has to carry the whole path to the working directory. */
+        @Test
+        public void prefixesNestedEntriesOverTheDefaultNameLimit() throws IOException
+        {
+            File nested = FileUtil.appendName(_src, "sub");
+            FileUtil.mkdirs(nested);
+            Files.writeString(FileUtil.appendName(nested, "input.tsv").toPath(), "input");
+            writeSource("script.R", "script");
+            String prefix = "work/" + "d".repeat(120);
+
+            create(root(_src), null, prefix, _tar);
+
+            Map<String, String> contents = new HashMap<>();
+            try (TarArchiveInputStream in = new TarArchiveInputStream(new FileInputStream(_tar)))
+            {
+                for (TarArchiveEntry entry = in.getNextEntry(); entry != null; entry = in.getNextEntry())
+                    contents.put(entry.getName(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            }
+            assertEquals(Map.of(prefix + "/script.R", "script", prefix + "/sub/input.tsv", "input"), contents);
+        }
+
+        /** One bad entry from a Docker run must not cost the script its remaining output. */
+        @Test
+        public void skipsUnsafeEntriesAndStripsTopLevel() throws IOException
+        {
+            File wd = FileUtil.appendName(_dest, "wd");
+            FileUtil.mkdirs(wd);
+            try (TarArchiveOutputStream out = new TarArchiveOutputStream(new FileOutputStream(_tar)))
+            {
+                addEntry(out, new TarArchiveEntry("R_Sandbox/"), "");
+                for (String name : List.of(
+                        "R_Sandbox/../escape.txt",
+                        "R_Sandbox/..\\escape.txt",
+                        "R_Sandbox/sub/..\\..\\escape.txt",
+                        "R_Sandbox/C:\\escape.txt",
+                        "R_Sandbox/a\\b.txt",
+                        "/abs.txt",
+                        "R_Sandbox//sub/abs.txt"))
+                {
+                    addEntry(out, new TarArchiveEntry(name, true), name);
+                }
+                addEntry(out, linkEntry("R_Sandbox/symlink", TarConstants.LF_SYMLINK), "");
+                addEntry(out, linkEntry("R_Sandbox/hardlink", TarConstants.LF_LINK), "");
+                addEntry(out, new TarArchiveEntry("R_Sandbox/fifo", TarConstants.LF_FIFO), "");
+                addEntry(out, new TarArchiveEntry("R_Sandbox/out.txt"), "out");
+                addEntry(out, new TarArchiveEntry("R_Sandbox/sub/plot.png"), "plot");
+            }
+
+            // a file system rooted above wd, so absolute names resolved from the root would land outside wd
+            try (InputStream in = new FileInputStream(_tar))
+            {
+                extract(in, root(_dest).resolveChild("wd"), true, UnsafeEntries.SKIP);
+            }
+
+            assertEquals("out", readExtracted("wd/out.txt"));
+            assertEquals("plot", readExtracted("wd/sub/plot.png"));
+            assertTrue(Files.isRegularFile(wd.toPath().resolve("abs.txt")));
+            assertTrue(Files.isRegularFile(wd.toPath().resolve("sub/abs.txt")));
+            for (String skipped : List.of("symlink", "hardlink", "fifo"))
+                assertFalse(skipped, Files.exists(wd.toPath().resolve(skipped), LinkOption.NOFOLLOW_LINKS));
+            // TarArchiveEntry rewrites '\' to '/' when built on Windows, so only Linux sees a '\' name here; vfsTestCase covers the Windows rejection
+            if (File.separatorChar == '/')
+                assertTrue(Files.isRegularFile(wd.toPath().resolve("a\\b.txt")));
+            try (Stream<java.nio.file.Path> list = Files.list(_dest.toPath()))
+            {
+                assertEquals("Only the working directory should exist", List.of(wd.toPath()), list.toList());
             }
         }
 
@@ -283,9 +411,7 @@ public class DirectoryArchive
         @Test
         public void rejectsLinkEntry() throws IOException
         {
-            TarArchiveEntry entry = new TarArchiveEntry("escape", TarArchiveEntry.LF_SYMLINK);
-            entry.setLinkName("/etc");
-            assertRejected(entry, "", "link entry");
+            assertRejected(linkEntry("escape", TarConstants.LF_SYMLINK), "", "link entry");
         }
 
         /**
@@ -298,7 +424,7 @@ public class DirectoryArchive
             // MAX_EXTRACTED_BYTES is read into a static at class load, so the budget is exercised directly rather
             // than by building a gigabyte of tar.
             InputStream in = new ByteArrayInputStream("x".repeat(4096).getBytes(StandardCharsets.UTF_8));
-            IOException e = assertThrows(IOException.class, () -> copyBounded(in, OutputStream.nullOutputStream(), 100));
+            LimitExceededException e = assertThrows(LimitExceededException.class, () -> copyBounded(in, OutputStream.nullOutputStream(), 100));
             assertTrue(e.getMessage().contains("Refusing to extract more than"));
         }
 
@@ -316,7 +442,7 @@ public class DirectoryArchive
                 Files.createSymbolicLink(FileUtil.appendName(_src, "loop").toPath(), _src.toPath());
                 Files.createSymbolicLink(FileUtil.appendName(_src, "broken").toPath(), FileUtil.appendName(_src, "gone").toPath());
 
-                create(_src, null, _tar);
+                create(root(_src), null, "", _tar);
                 extractTar();
 
                 assertEquals("content", readExtracted("real.txt"));
@@ -344,14 +470,35 @@ public class DirectoryArchive
 
         private String readExtracted(String name) throws IOException
         {
-            return Files.readString(FileUtil.appendName(_dest, name).toPath());
+            return Files.readString(FileUtil.appendPath(_dest, Path.parse(name)).toPath());
+        }
+
+        private static FileLike root(File dir)
+        {
+            return new FileSystemLike.Builder(dir).readwrite().root();
+        }
+
+        private static TarArchiveEntry linkEntry(String name, byte linkFlag)
+        {
+            TarArchiveEntry entry = new TarArchiveEntry(name, linkFlag);
+            entry.setLinkName("/etc/passwd");
+            return entry;
+        }
+
+        private static void addEntry(TarArchiveOutputStream out, TarArchiveEntry entry, String content) throws IOException
+        {
+            byte[] payload = content.getBytes(StandardCharsets.UTF_8);
+            entry.setSize(payload.length);
+            out.putArchiveEntry(entry);
+            out.write(payload);
+            out.closeArchiveEntry();
         }
 
         private void extractTar() throws IOException
         {
             try (InputStream in = new FileInputStream(_tar))
             {
-                extract(in, _dest);
+                extract(in, root(_dest), false, UnsafeEntries.REJECT);
             }
         }
 
@@ -359,11 +506,7 @@ public class DirectoryArchive
         {
             try (TarArchiveOutputStream out = new TarArchiveOutputStream(new FileOutputStream(_tar)))
             {
-                byte[] payload = content.getBytes(StandardCharsets.UTF_8);
-                entry.setSize(payload.length);
-                out.putArchiveEntry(entry);
-                out.write(payload);
-                out.closeArchiveEntry();
+                addEntry(out, entry, content);
             }
         }
 
