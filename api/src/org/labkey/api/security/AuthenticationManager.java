@@ -1108,7 +1108,7 @@ public class AuthenticationManager
         }
     }
 
-    // Used to throttle audit events and API key LastUsed updates
+    // Used to throttle audit events, API key LastUsed updates, and user LastLogin updates
     public static long AUTH_LOGGING_THROTTLE_TTL = TimeUnit.MINUTES.toMillis(10);
 
     /** avoid spamming the audit log **/

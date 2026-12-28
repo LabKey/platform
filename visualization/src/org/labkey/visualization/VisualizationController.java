@@ -29,6 +29,7 @@ import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 import org.labkey.api.action.Action;
 import org.labkey.api.action.ActionType;
@@ -48,12 +49,12 @@ import org.labkey.api.attachments.DocumentConversionService;
 import org.labkey.api.attachments.SvgSource;
 import org.labkey.api.cache.Cache;
 import org.labkey.api.cache.CacheManager;
-import org.labkey.api.data.Activity;
-import org.labkey.api.data.ActivityService;
+import org.labkey.api.compliance.ComplianceService;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.DataRegion;
 import org.labkey.api.data.DisplayColumn;
+import org.labkey.api.data.PHI;
 import org.labkey.api.data.QueryLogging;
 import org.labkey.api.data.RuntimeSQLException;
 import org.labkey.api.data.SQLFragment;
@@ -80,6 +81,7 @@ import org.labkey.api.reports.model.ReportPropsManager;
 import org.labkey.api.reports.report.ReportDescriptor;
 import org.labkey.api.reports.report.ReportIdentifier;
 import org.labkey.api.reports.report.view.ReportUtil;
+import org.labkey.api.security.ElevatedUser;
 import org.labkey.api.security.RequiresLogin;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.RequiresSiteAdmin;
@@ -90,11 +92,15 @@ import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.AuthorRole;
 import org.labkey.api.security.roles.EditorRole;
 import org.labkey.api.security.roles.PlatformDeveloperRole;
+import org.labkey.api.security.roles.ReaderRole;
+import org.labkey.api.security.roles.Role;
+import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.study.ParticipantCategory;
 import org.labkey.api.study.Study;
 import org.labkey.api.study.StudyService;
 import org.labkey.api.thumbnail.ThumbnailService;
 import org.labkey.api.thumbnail.ThumbnailService.ImageType;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
@@ -276,13 +282,18 @@ public class VisualizationController extends SpringActionController
     }
 
 
+    private record MeasuresCacheKey(GUID containerId, PHI maxAllowedPhi, String requestKey) {}
+
     /**
      * This is exactly the same as getMeasures(), but will return the same result over-and-over for all users
-     * until clear caches is called (or this particular cache is cleared). Only apps with fixed schemas should use this
-     * action.
+     * with the same maximum allowed PHI level until clear caches is called (or this particular cache is cleared). Only
+     * apps with fixed schemas should use this action.
+     * <p>
+     * Known gaps: the cache key ignores dataset-level read permissions, so users can see (or miss) measures based on
+     * another user's access, and the folder's PHI column behavior, so changing that setting requires clearing the cache.
      */
 
-    private static final Cache<String, Object> _getMeasuresCache = CacheManager.getCache(String.class, CacheManager.UNLIMITED, CacheManager.UNLIMITED, "Static measures");
+    private static final Cache<MeasuresCacheKey, Object> _getMeasuresCache = CacheManager.getCache(MeasuresCacheKey.class, CacheManager.UNLIMITED, CacheManager.UNLIMITED, "Static measures");
 
     @Action(ActionType.SelectMetaData.class)
     @RequiresPermission(ReadPermission.class)
@@ -291,15 +302,7 @@ public class VisualizationController extends SpringActionController
         @Override
         public ApiResponse execute(Form measureRequest, BindException errors)
         {
-            String key = getContainer().getId() + ":" + measureRequest.getCacheKey();
-            ActivityService activityService = ActivityService.get();
-            if (activityService != null)
-            {
-                Activity activity = activityService.getCurrentActivity(getViewContext());
-                if (activity != null && activity.getPHI() != null)
-                    key += ":" + activity.getPHI();
-            }
-
+            MeasuresCacheKey key = getMeasuresCacheKey(getContainer(), getUser(), measureRequest);
             List<Map<String,Object>> json = (List<Map<String,Object>>)_getMeasuresCache.get(key);
             if (json == null)
             {
@@ -313,6 +316,12 @@ public class VisualizationController extends SpringActionController
             resp.put("measures", json);
             return resp;
         }
+    }
+
+    // getMaxAllowedPhi() reflects both the user's PHI roles and the session's current activity
+    private static MeasuresCacheKey getMeasuresCacheKey(Container c, User user, MeasureSetRequest measureRequest)
+    {
+        return new MeasuresCacheKey(c.getEntityId(), ComplianceService.get().getMaxAllowedPhi(c, user), measureRequest.getCacheKey());
     }
 
 
@@ -1728,6 +1737,27 @@ public class VisualizationController extends SpringActionController
             assertEquals(1,vs.getGroupBys().size());
         }
     } /* TestCase */
+
+    public static class MeasuresCacheKeyTestCase extends AbstractContainerScopingTest
+    {
+        @Test
+        public void testKeySplitsOnPhiRole() throws Exception
+        {
+            Assume.assumeTrue("This test requires the compliance module", ComplianceService.get().isComplianceSupported());
+            Role phiRole = RoleManager.getRole("org.labkey.compliance.security.RestrictedPHIRole");
+            assertNotNull(phiRole);
+
+            Container folder = getSharedContainer("Measures");
+            User reader = createUserInRole(folder, ReaderRole.class);
+            User otherReader = createUserInRole(folder, ReaderRole.class);
+            MeasureSetRequest request = new MeasureSetRequest();
+            assertEquals(getMeasuresCacheKey(folder, reader, request), getMeasuresCacheKey(folder, otherReader, request));
+
+            // PHI roles can't be assigned in a folder whose compliance settings don't require them, so elevate instead
+            User phiReader = ElevatedUser.getElevatedUser(otherReader, phiRole.getClass());
+            assertNotEquals(getMeasuresCacheKey(folder, reader, request), getMeasuresCacheKey(folder, phiReader, request));
+        }
+    }
 
     // GH Issue 1649
     public static class PointClickFnTestCase extends AbstractContainerScopingTest

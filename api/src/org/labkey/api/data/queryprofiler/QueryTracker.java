@@ -30,10 +30,8 @@ import org.labkey.api.util.DOM;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.Formats;
 import org.labkey.api.util.HtmlString;
-import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.StringUtilsLabKey;
-import org.labkey.api.view.ActionURL;
 
 import java.io.PrintWriter;
 import java.util.LinkedList;
@@ -43,7 +41,21 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 import java.util.zip.DataFormatException;
+
+import static org.labkey.api.util.DOM.A;
+import static org.labkey.api.util.DOM.Attribute.href;
+import static org.labkey.api.util.DOM.Attribute.style;
+import static org.labkey.api.util.DOM.B;
+import static org.labkey.api.util.DOM.DIV;
+import static org.labkey.api.util.DOM.EM;
+import static org.labkey.api.util.DOM.STRONG;
+import static org.labkey.api.util.DOM.TABLE;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TR;
+import static org.labkey.api.util.DOM.at;
+import static org.labkey.api.util.DOM.cl;
 
 /**
  * Information about a specific query that has been issued against the database. Intended to have one instance
@@ -51,6 +63,13 @@ import java.util.zip.DataFormatException;
  */
 class QueryTracker
 {
+    /** Longest SQL, before encoding, that the full grid view shows in its entirety. See #29642. */
+    static final int GRID_SQL_LIMIT = 2_000;
+    /** How much of longer SQL to show from each end. Similar queries often differ only near the end. */
+    static final int GRID_SQL_EXCERPT_LENGTH = 750;
+    /** How far to shorten an excerpt so that it stops at a line break */
+    private static final int LINE_BREAK_SEARCH_LENGTH = 100;
+
     private final @Nullable DbScope _scope;
     private String _sql;
     private boolean _truncated;
@@ -185,11 +204,6 @@ class QueryTracker
         return _count == 0 ? 0 : Math.round((double)_cumulative / _count);
     }
 
-    public int getStackTraceCount()
-    {
-        return _stackTraces.size();
-    }
-
     public DOM.Renderable renderStackTraces()
     {
         // Descending order by occurrences (the value)
@@ -231,7 +245,7 @@ class QueryTracker
             if (-1 != idx)
             {
                 commonLength = idx;
-                formattedCommonPrefix = DOM.STRONG(HtmlString.of(commonPrefix.substring(0, commonLength), true));
+                formattedCommonPrefix = STRONG(HtmlString.of(commonPrefix.substring(0, commonLength), true));
             }
             else
             {
@@ -247,18 +261,18 @@ class QueryTracker
 
         AtomicBoolean alt = new AtomicBoolean();
 
-        return DOM.TABLE(
-                DOM.TR(
-                        DOM.TD(DOM.STRONG("Count")),
-                        DOM.TD(DOM.STRONG(DOM.at(DOM.Attribute.style, "padding-left: 1em;"), "Traces"))
+        return TABLE(
+                TR(
+                        TD(STRONG("Count")),
+                        TD(STRONG(at(style, "padding-left: 1em;"), "Traces"))
                 ),
                 set.stream().map(entry -> {
                     String stackTrace = entry.getKey();
                     int count = entry.getValue().get();
                     alt.set(!alt.get());
-                    return DOM.TR(DOM.cl(alt.get() ? "labkey-alternate-row" : "labkey-row"),
-                            DOM.TD(DOM.at(DOM.Attribute.style, "text-align: right; vertical-align: top"), count),
-                            DOM.TD(DOM.at(DOM.Attribute.style, "padding-left: 1em;"), formattedCommonPrefix, HtmlString.of(stackTrace.substring(commonLength), true))
+                    return TR(cl(alt.get() ? "labkey-alternate-row" : "labkey-row"),
+                            TD(at(style, "text-align: right; vertical-align: top"), count),
+                            TD(at(style, "padding-left: 1em;"), formattedCommonPrefix, HtmlString.of(stackTrace.substring(commonLength), true))
                             );
                 })
         );
@@ -281,88 +295,86 @@ class QueryTracker
         return _sql.hashCode();
     }
 
-    public static void renderRowHeader(PrintWriter out, QueryTrackerSet currentSet, QueryProfiler.ActionURLFactory factory)
+    public static DOM.Renderable renderRowHeader(QueryTrackerSet currentSet, QueryProfiler.ActionURLFactory factory)
     {
-        out.print("  <tr>");
-
-        for (QueryTrackerSet set : QueryProfiler.getInstance().getTrackerSets())
-            if (set.shouldDisplay())
-                renderColumnHeader(set.getCaption(), set == currentSet, out, factory);
-
-        out.print("<td class=\"labkey-column-header\">");
-        out.print("Traces");
-        out.print("</td><td class=\"labkey-column-header\" style=\"padding-left:10;\">");
-        out.print("SQL");
-        out.print("</td>");
-        out.println("</tr>");
+        return TR(
+            QueryProfiler.getInstance().getDisplayedTrackerSets()
+                .map(set -> renderColumnHeader(set.getCaption(), set == currentSet, factory)),
+            TD(cl("labkey-column-header").at(style, "padding-left:10px;"), "Hash"),
+            TD(cl("labkey-column-header").at(style, "padding-left:10px;"), "SQL")
+        );
     }
 
-    private static void renderColumnHeader(String name, boolean highlight, PrintWriter out, QueryProfiler.ActionURLFactory factory)
+    private static DOM.Renderable renderColumnHeader(String name, boolean highlight, QueryProfiler.ActionURLFactory factory)
     {
-        out.print("<td class=\"labkey-column-header\"><a href=\"");
-        out.print(PageFlowUtil.filter(factory.getActionURL(name)));
-        out.print("\">");
-
-        if (highlight)
-            out.print("<b>");
-
-        out.print(name);
-
-        if (highlight)
-            out.print("</b>");
-
-        out.print("</a></td>");
+        return TD(cl("labkey-column-header"),
+            A(at(href, factory.getActionURL(name)), highlight ? B(name) : name));
     }
 
     public static void exportRowHeader(PrintWriter out)
     {
-        String tab = "";
-
-        for (QueryTrackerSet set : QueryProfiler.getInstance().getTrackerSets())
-        {
-            if (set.shouldDisplay())
-            {
-                out.print(tab);
-                out.print(set.getCaption());
-                tab = "\t";
-            }
-        }
-
-        out.print(tab);
-        out.print("SQL\n");
+        QueryProfiler.getInstance().getDisplayedTrackerSets().forEach(set -> out.print(set.getCaption() + "\t"));
+        out.print("Hash\tSQL\n");
     }
 
-    public void renderRow(PrintWriter out, String className, QueryProfiler.ActionURLFactory factory)
+    private Stream<String> getDisplayedStatistics()
     {
-        out.println("  <tr class=\"" + className + "\">");
+        return QueryProfiler.getInstance().getDisplayedTrackerSets()
+            .map(set -> ((QueryTrackerComparator) set.comparator()).getFormattedPrimaryStatistic(this));
+    }
 
-        for (QueryTrackerSet set : QueryProfiler.getInstance().getTrackerSets())
-            if (set.shouldDisplay())
-                out.println("<td style=\"text-align:right;vertical-align:top;\">" + ((QueryTrackerComparator) set.comparator()).getFormattedPrimaryStatistic(this) + "</td>");
+    public DOM.Renderable renderRow(String className, QueryProfiler.ActionURLFactory factory)
+    {
+        return TR(cl(className),
+            getDisplayedStatistics().map(statistic -> TD(at(style, "text-align:right;vertical-align:top;"), statistic)),
+            TD(at(style, "padding-left:10px;vertical-align:top;font-family:monospace;"),
+                A(at(href, factory.getActionURL(getHash())), getHash())),
+            TD(at(style, "padding-left:10px;"), abbreviateSql(getSql(), isTruncated()))
+        );
+    }
 
-        ActionURL url = factory.getActionURL(getHash());
-        out.println("<td style=\"text-align:right;vertical-align:top;\"><a href=\"" + PageFlowUtil.filter(url.getLocalURIString()) + "\">" + Formats.commaf0.format(getStackTraceCount()) + "</a></td>");
-        // In the full grid view, limit SQL to 2,000 characters (before encoding). Individual detail view still shows full SQL with and without parameters. See #29642.
-        out.println("<td style=\"padding-left:10;\">" + PageFlowUtil.filter(StringUtils.abbreviate(getSql(), 2000), true) + "</td>");
-        out.println("</tr>");
+    static HtmlString abbreviateSql(String sql, boolean truncated)
+    {
+        int length = sql.length();
+
+        if (length <= GRID_SQL_LIMIT)
+            return HtmlString.of(sql, true);
+
+        int startEnd = GRID_SQL_EXCERPT_LENGTH;
+        int lineBreak = sql.lastIndexOf('\n', startEnd);
+        if (lineBreak >= startEnd - LINE_BREAK_SEARCH_LENGTH)
+            startEnd = lineBreak;
+
+        int endStart = length - GRID_SQL_EXCERPT_LENGTH;
+        lineBreak = sql.indexOf('\n', endStart);
+        if (lineBreak != -1 && lineBreak < endStart + LINE_BREAK_SEARCH_LENGTH)
+            endStart = lineBreak + 1;
+
+        int omitted = endStart - startEnd;
+        int lines = StringUtils.countMatches(sql.substring(startEnd, endStart), '\n');
+        String marker = Formats.commaf0.format(omitted) + " of " + Formats.commaf0.format(length) + " characters omitted (" +
+            Math.round(100.0 * omitted / length) + "%)" + (lines > 1 ? ", about " + Formats.commaf0.format(lines) + " lines" : "");
+
+        return DOM.createHtmlFragment(
+            HtmlString.of(sql.substring(0, startEnd), true),
+            renderSqlMarker(marker),
+            HtmlString.of(sql.substring(endStart), true),
+            truncated ? renderSqlMarker("SQL truncated at " + Formats.commaf0.format(length) + " characters; the end was not kept") : null
+        );
+    }
+
+    private static DOM.Renderable renderSqlMarker(String text)
+    {
+        return DIV(cl("text-muted"), EM("[ " + text + " ]"));
     }
 
     public void exportRow(TSVWriter tsvWriter)
     {
         PrintWriter out = tsvWriter.getPrintWriter();
 
-        String tab = "";
-
-        for (QueryTrackerSet set : QueryProfiler.getInstance().getTrackerSets())
-        {
-            if (set.shouldDisplay())
-            {
-                out.print(tab + (((QueryTrackerComparator) set.comparator()).getFormattedPrimaryStatistic(this)));
-                tab = "\t";
-            }
-        }
-
-        out.print(tab);
+        getDisplayedStatistics().forEach(statistic -> out.print(statistic + "\t"));
+        out.print(getHash());
+        out.print('\t');
         out.print(tsvWriter.quoteValue(getSql()));
         out.print('\n');
     }
