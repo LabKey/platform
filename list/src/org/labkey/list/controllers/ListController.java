@@ -335,7 +335,7 @@ public class ListController extends SpringActionController
                 boolean isOwnPicklist = listDef.getCreatedBy() == getUser().getUserId() && list.getContainer().hasPermission(getUser(), ManagePicklistsPermission.class);
                 if (listDef.getCategory() == ListDefinition.Category.PublicPicklist)
                     return isOwnPicklist || list.getContainer().hasPermission(getUser(), AdminPermission.class);
-                return isOwnPicklist || getUser().hasSiteAdminPermission();
+                return isOwnPicklist || getUser().hasRootAdminPermission();
             }
 
             return list.getContainer().hasPermission(getUser(), DesignListPermission.class);

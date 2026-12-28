@@ -59,7 +59,7 @@ public class ListManagerSchema extends UserSchema
 {
     private static final Set<String> TABLE_NAMES;
     public static final String LIST_MANAGER = "ListManager";
-    /** Site-admin-only: every picklist, including other users' private ones, which are hidden everywhere else. */
+    /** Root admins only: every picklist, including other users' private ones, which are hidden everywhere else. */
     public static final String ALL_PICKLISTS = "AllPicklists";
     public static final String SCHEMA_NAME = "ListManager";
 
@@ -105,7 +105,7 @@ public class ListManagerSchema extends UserSchema
             table.setName("Available Lists");
             return table;
         }
-        else if (ALL_PICKLISTS.equalsIgnoreCase(name) && getUser().hasSiteAdminPermission())
+        else if (ALL_PICKLISTS.equalsIgnoreCase(name) && getUser().hasRootAdminPermission())
         {
             ListManagerTable table = ListManagerTable.allPicklists(this, getDbSchema().getTable("list"), cf);
             table.setName("All Picklists");
@@ -292,7 +292,6 @@ public class ListManagerSchema extends UserSchema
             qv.setAllowableContainerFilterTypes(
                 ContainerFilter.Type.Current,
                 ContainerFilter.Type.CurrentAndSubfolders,
-                ContainerFilter.Type.CurrentPlusProjectAndShared,
                 ContainerFilter.Type.AllFolders
             );
 
@@ -304,7 +303,7 @@ public class ListManagerSchema extends UserSchema
     @Override
     public Set<String> getTableNames()
     {
-        if (!getUser().hasSiteAdminPermission())
+        if (!getUser().hasRootAdminPermission())
             return TABLE_NAMES;
 
         Set<String> names = new TreeSet<>(TABLE_NAMES);

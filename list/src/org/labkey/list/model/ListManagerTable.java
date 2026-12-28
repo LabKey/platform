@@ -55,7 +55,7 @@ public class ListManagerTable extends FilteredTable<ListManagerSchema>
         this(userSchema, table, cf, ListManagerSchema.LIST_MANAGER);
     }
 
-    /** Site-admin-only variant behind {@link ListManagerSchema#ALL_PICKLISTS}: every picklist, including private ones the admin cannot read, so an orphaned one can be found and deleted. */
+    /** Root-admin-only variant behind {@link ListManagerSchema#ALL_PICKLISTS}: every picklist, including private ones the admin cannot read, so an orphaned one can be found and deleted. */
     static ListManagerTable allPicklists(ListManagerSchema userSchema, TableInfo table, ContainerFilter cf)
     {
         return new ListManagerTable(userSchema, table, cf, ListManagerSchema.ALL_PICKLISTS);
@@ -170,9 +170,10 @@ public class ListManagerTable extends FilteredTable<ListManagerSchema>
                         cf = getContainerFilter();
 
                     TableInfo listTable = list.getTable(user, listContainer, cf);
-                    // Null on the AllPicklists table: a site admin sees someone else's private picklist, but ListQuerySchema still withholds its data, and its size is part of that
+                    // Null on the AllPicklists table: the admin sees someone else's private picklist, but ListQuerySchema withholds its data, and its size is part of that.
+                    // Blank rather than 0, which would read as "empty, so safe to delete".
                     if (listTable == null)
-                        return 0;
+                        return null;
 
                     return new TableSelector(listTable).getRowCount();
                 }
