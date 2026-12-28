@@ -15,7 +15,7 @@
  */
 package org.labkey.study.dataset;
 
-import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.After;
@@ -28,19 +28,25 @@ import org.labkey.api.admin.sitevalidation.SiteValidationResultList;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
+import org.labkey.api.data.DbSchema;
+import org.labkey.api.data.RequestCancellation;
+import org.labkey.api.data.RuntimeSQLException;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.exp.PropertyType;
+import org.labkey.api.exp.property.Domain;
 import org.labkey.api.query.BatchValidationException;
 import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.security.User;
 import org.labkey.api.study.Dataset;
 import org.labkey.api.study.TimepointType;
+import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.TestContext;
+import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
 import org.labkey.study.StudySchema;
 import org.labkey.study.controllers.StudyController;
@@ -50,14 +56,17 @@ import org.labkey.study.model.StudyImpl;
 import org.labkey.study.model.StudyManager;
 import org.labkey.study.model.StudyTestHelper;
 import org.labkey.study.query.StudyQuerySchema;
+import org.springframework.jdbc.UncategorizedSQLException;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * Finds dataset rows that share a participant, visit, and additional key. The unique indexes compare the key's text
@@ -65,6 +74,7 @@ import java.util.Objects;
  */
 public class DatasetDuplicateKeyValidatorFactory implements SiteValidationProviderFactory
 {
+    private static final Logger LOG = LogHelper.getLogger(DatasetDuplicateKeyValidatorFactory.class, "Dataset duplicate key validation");
     private static final int QUERY_TIMEOUT_SECONDS = 60;
 
     @Override
@@ -108,21 +118,22 @@ public class DatasetDuplicateKeyValidatorFactory implements SiteValidationProvid
         SiteValidationResultList results = new SiteValidationResultList();
         for (DatasetDefinition def : StudyManager.getInstance().getDatasetDefinitionsLocal(study))
         {
-            TableInfo table = def.getStorageTableInfo(false);
-            if (null == table)
-                continue;
-
             ActionURL url = new ActionURL(StudyController.DatasetAction.class, study.getContainer()).addParameter(Dataset.DATASET_KEY, def.getDatasetId());
             String prefix = "Dataset \"" + def.getName() + "\" ";
-            List<ColumnInfo> keyColumns = getKeyColumns(def, table);
-            if (null == keyColumns)
-            {
-                results.addWarn(prefix + "was not checked: its additional key field \"" + def.getKeyPropertyName() + "\" does not exist.", url);
-                continue;
-            }
-
+            long start = System.nanoTime();
             try
             {
+                TableInfo table = def.getStorageTableInfo(false);
+                if (null == table)
+                    continue;
+
+                List<ColumnInfo> keyColumns = getKeyColumns(def, table);
+                if (null == keyColumns)
+                {
+                    results.addWarn(prefix + "was not checked: its additional key field \"" + def.getKeyPropertyName() + "\" does not exist.", url);
+                    continue;
+                }
+
                 Duplicates duplicates = findDuplicates(table, keyColumns);
                 if (duplicates.duplicateKeys() > 0)
                 {
@@ -132,9 +143,18 @@ public class DatasetDuplicateKeyValidatorFactory implements SiteValidationProvid
             }
             catch (RuntimeException e)
             {
-                if (!isQueryTimeout(e))
+                Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+                if (isRunStopped(e, elapsed))
                     throw e;
-                results.addWarn(prefix + "was not checked: the query took longer than " + QUERY_TIMEOUT_SECONDS + " seconds.", url);
+                if (hasSQLException(e, SqlDialect::isCancelException))
+                {
+                    results.addWarn(prefix + "was not checked: the query took longer than " + QUERY_TIMEOUT_SECONDS + " seconds.", url);
+                }
+                else
+                {
+                    LOG.warn("Failed to check dataset {} in {} for duplicate keys", def.getDatasetId(), study.getContainer().getPath(), e);
+                    results.addWarn(prefix + "was not checked: an unexpected error occurred. See the server log for details.", url);
+                }
             }
         }
         return results.nullIfEmpty();
@@ -162,6 +182,7 @@ public class DatasetDuplicateKeyValidatorFactory implements SiteValidationProvid
                 ColumnInfo keyColumn = table.getColumn(def.getKeyPropertyName());
                 if (null == keyColumn)
                     return null;
+                // Leaves out the missing-value indicator, so all missing keys collide even though import gives each indicator its own _key and LSID
                 columns.add(keyColumn);
             }
         }
@@ -193,9 +214,24 @@ public class DatasetDuplicateKeyValidatorFactory implements SiteValidationProvid
         return null == def.getKeyPropertyName() ? visit : visit + " and " + def.getKeyPropertyName();
     }
 
-    private static boolean isQueryTimeout(RuntimeException e)
+    /** @return true if the whole validation run is being stopped, rather than one dataset's check failing or timing out */
+    private static boolean isRunStopped(RuntimeException e, Duration elapsed)
     {
-        return ExceptionUtils.getThrowableList(e).stream().anyMatch(t -> t instanceof SQLException se && SqlDialect.isCancelException(se));
+        if (null != RequestCancellation.getSource(Thread.currentThread()) || hasSQLException(e, SqlDialect::isConnectionLostException))
+            return true;
+        // Canceling a pipeline job cancels its queries without setting a RequestCancellation source, so only elapsed time tells it from a timeout
+        return hasSQLException(e, SqlDialect::isCancelException) && elapsed.toSeconds() < QUERY_TIMEOUT_SECONDS;
+    }
+
+    private static boolean hasSQLException(RuntimeException e, Predicate<SQLException> predicate)
+    {
+        // RuntimeSQLException.getCause() skips its SQLException, but ExceptionUtil.getCause() doesn't
+        for (Throwable t = e; t != null; t = ExceptionUtil.getCause(t))
+        {
+            if (t instanceof SQLException se && predicate.test(se))
+                return true;
+        }
+        return false;
     }
 
     public static class TestCase extends Assert
@@ -316,12 +352,77 @@ public class DatasetDuplicateKeyValidatorFactory implements SiteValidationProvid
         }
 
         @Test
+        public void testMissingValuesCollide() throws Exception
+        {
+            StudyImpl study = createStudy(TimepointType.VISIT);
+            DatasetDefinition def = StudyTestHelper.createDataset(study, _user, PropertyType.STRING, builder("MissingValues").setKeyPropertyName(StudyTestHelper.KEY_FIELD));
+            Domain domain = Objects.requireNonNull(def.getDomain(true));
+            domain.getPropertyByName(StudyTestHelper.KEY_FIELD).setMvEnabled(true);
+            domain.save(_user);
+
+            insert(def, "S1", 1, "a");
+            insert(def, "S1", 1, "Q");
+            assertEquals(List.of(), getMessages(study));
+            insert(def, "S1", 1, "N");
+            assertOneDuplicate(def, "SubjectID and visit and " + StudyTestHelper.KEY_FIELD);
+            insert(def, "S1", 1, null);
+            List<String> messages = getMessages(study);
+            assertEquals(1, messages.size());
+            assertTrue(messages.getFirst(), messages.getFirst().contains("1 duplicated key with 2 extra rows"));
+        }
+
+        @Test
         public void testMissingKeyField() throws Exception
         {
             StudyImpl study = createStudy(TimepointType.VISIT);
             StudyTestHelper.createDataset(study, _user, null, builder("MissingKey").setKeyPropertyName(StudyTestHelper.KEY_FIELD));
             assertEquals(List.of(SiteValidationResult.Level.WARN + " Dataset &quot;MissingKey&quot; was not checked: its additional key field &quot;"
                 + StudyTestHelper.KEY_FIELD + "&quot; does not exist."), getMessages(study));
+        }
+
+        private void renameStorageTable(String from, String to)
+        {
+            DbSchema schema = StudySchema.getInstance().getDatasetSchema();
+            new SqlExecutor(schema).execute(SQLFragment.unsafe("ALTER TABLE ").appendDottedIdentifiers(schema.getName(), from).unsafeAppend(" RENAME TO ").appendIdentifier(to));
+            for (String name : List.of(from, to))
+                schema.getScope().invalidateTable(schema.getName(), name, schema.getType());
+        }
+
+        @Test
+        public void testMissingStorageTable() throws Exception
+        {
+            StudyImpl study = createStudy(TimepointType.VISIT);
+            DatasetDefinition broken = StudyTestHelper.createDataset(study, _user, null, builder("Broken"));
+            StudyTestHelper.createDataset(study, _user, null, builder("MissingKey").setKeyPropertyName(StudyTestHelper.KEY_FIELD));
+            String storageName = broken.getStorageTableInfo(false).getName();
+            String movedName = storageName + "_moved";
+            renameStorageTable(storageName, movedName);
+            try
+            {
+                List<String> messages = getMessages(study);
+                assertEquals("Validation should continue past the broken dataset", 2, messages.size());
+                assertTrue(messages.toString(), messages.stream().anyMatch(m -> m.contains("Broken") && m.contains("an unexpected error occurred")));
+            }
+            finally
+            {
+                renameStorageTable(movedName, storageName);
+            }
+        }
+
+        @Test
+        public void testRunStopped()
+        {
+            record Case(String sqlState, int seconds, boolean expected) {}
+            for (Case c : List.of(
+                new Case("57014", 5, true), // Canceled by something other than our timeout
+                new Case("57014", QUERY_TIMEOUT_SECONDS, false),
+                new Case("57P01", 5, true), // Backend terminated
+                new Case("42P01", 5, false))) // Undefined table
+            {
+                SQLException sqlx = new SQLException("test", c.sqlState());
+                for (RuntimeException e : List.of(new RuntimeSQLException(sqlx), new UncategorizedSQLException("test", null, sqlx)))
+                    assertEquals(c + " " + e.getClass().getSimpleName(), c.expected(), isRunStopped(e, Duration.ofSeconds(c.seconds())));
+            }
         }
     }
 }
