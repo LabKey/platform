@@ -18,6 +18,7 @@ package org.labkey.experiment.defaults;
 import org.apache.commons.beanutils.ConversionException;
 import org.apache.commons.collections4.ListUtils;
 import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.After;
@@ -54,6 +55,7 @@ import org.labkey.api.security.UserManager;
 import org.labkey.api.security.ValidEmail;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.util.ReentrantLockWithName;
 import org.labkey.api.util.TestContext;
 
@@ -73,6 +75,8 @@ public class DefaultValueServiceImpl implements DefaultValueService
     private static final String WILDCARD_PLACEHOLDER = "WILDCARD";
     private static final char LIKE_ESCAPE = '!';
     private static final String LIKE_ESCAPE_CLAUSE = " ESCAPE '" + LIKE_ESCAPE + "'";
+
+    private static final Logger LOG = LogHelper.getLogger(DefaultValueServiceImpl.class, "Container- and user-scoped default values");
 
     private final Lock _lock = new ReentrantLockWithName(DefaultValueServiceImpl.class, "_lock");
 
@@ -346,29 +350,12 @@ public class DefaultValueServiceImpl implements DefaultValueService
         clearUserDefaultValues(container, domain);
     }
 
-    private static boolean supportsDefaultValueOptions(Domain domain, DomainKind<?> kind)
-    {
-        // An orphaned domain may have saved defaults while its kind still resolved
-        if (kind == null)
-            return true;
-
-        try
-        {
-            return kind.getDefaultValueOptions(domain).length > 0;
-        }
-        catch (Exception e)
-        {
-            return false;
-        }
-    }
-
     private void clearUserDefaultValues(Container container, Domain domain)
     {
         DomainKind<?> kind = domain.getDomainKind();
-        if (!supportsDefaultValueOptions(domain, kind))
+        if (kind != null && !kind.allowDefaultValues())
             return;
 
-        boolean userCreated = kind != null && kind.isUserCreatedType();
         Lsid domainLsid = new Lsid(domain.getTypeURI());
         String qualifiedPrefix = qualifyByDomainKind(USER_DEFAULT_VALUE_DOMAIN_PARENT, domainLsid);
 
@@ -380,11 +367,10 @@ public class DefaultValueServiceImpl implements DefaultValueService
         for (Integer userId : userIds)
         {
             String suffix = getNamespaceSuffixForUserId(container, String.valueOf(userId));
-            // An unresolved kind may have saved its defaults under either form, so probe both
-            if (userCreated || kind == null)
-                parentLsids.add(new Lsid(qualifiedPrefix, suffix, domainLsid.getObjectId()).toString());
-            if (!userCreated)
-                parentLsids.add(new Lsid(USER_DEFAULT_VALUE_DOMAIN_PARENT, suffix, domain.getName()).toString());
+            // Always both forms: the GH #1569 upgrade re-keyed parents onto the qualified form but skipped rows it
+            // couldn't resolve to one domain, and its join to exp.ObjectProperty missed children with no values
+            parentLsids.add(new Lsid(qualifiedPrefix, suffix, domainLsid.getObjectId()).toString());
+            parentLsids.add(new Lsid(USER_DEFAULT_VALUE_DOMAIN_PARENT, suffix, domain.getName()).toString());
         }
 
         DbSchema schema = ExperimentService.get().getSchema();
@@ -402,6 +388,20 @@ public class DefaultValueServiceImpl implements DefaultValueService
     }
 
     public void clearDefaultValues(User user)
+    {
+        try
+        {
+            clearDefaultValuesForDeletedUser(user);
+        }
+        catch (RuntimeException e)
+        {
+            // UserManager.fireDeleteUser rethrows, and this scans exp.object, so a timeout here would otherwise
+            // block the deletion outright. Leftover rows are recoverable by hand; a blocked delete is not.
+            LOG.warn("Could not clear default values for deleted user {}; its exp.object rows remain", user.getUserId(), e);
+        }
+    }
+
+    private void clearDefaultValuesForDeletedUser(User user)
     {
         // 'UserDefaultValue' also prefixes 'UserDefaultValueParent', so one pattern covers the parents and the
         // scoped children under them. The placeholder is spelled out because the Lsid constructor encodes '%'.
@@ -638,16 +638,34 @@ public class DefaultValueServiceImpl implements DefaultValueService
             assertNull("A deleted user's defaults outlived the user", ontologyObject(lsid));
         }
 
-        /** Guards the premise of the gate in clearUserDefaultValues, which no code path enforces. */
         @Test
-        public void kindsThatSkipTheUserSweepStillOfferNoLastEntered()
+        public void clearRemovesLegacyUnqualifiedParent() throws Exception
+        {
+            // GH #1569 re-keyed user-defaults parents onto the kind-qualified form but skipped rows it couldn't
+            // resolve to one domain, so a user-created kind can still hold defaults under the name-based parent
+            Domain domain = createDomain(vocabularyURI("Legacy"), "Legacy");
+            assertTrue("Test needs a user-created kind", domain.getDomainKind().isUserCreatedType());
+            String legacyParent = new Lsid(USER_DEFAULT_VALUE_DOMAIN_PARENT, getNamespaceSuffix(_container, _user), domain.getName()).toString();
+            String childLsid = _service.getUserDefaultsLSID(_container, _user, domain, SCOPE);
+            OntologyManager.ensureObject(_container, legacyParent);
+            OntologyManager.ensureObject(_container, childLsid, legacyParent);
+
+            DefaultValueService.get().clearDefaultValues(_container, domain);
+
+            assertNull("Legacy unqualified parent left behind", ontologyObject(legacyParent));
+            assertNull(ontologyObject(childLsid));
+        }
+
+        /** allowDefaultValues() is what makes clearUserDefaultValues skip these kinds. */
+        @Test
+        public void skippedKindsStillAllowNoDefaultValues()
         {
             for (String kindName : List.of(SampleTypeDomainKind.NAME, DataClassDomainKind.NAME))
             {
                 DomainKind<?> kind = PropertyService.get().getDomainKindByName(kindName);
                 assertNotNull(kindName, kind);
-                assertEquals(kindName + " now offers a default value option, so clearUserDefaultValues can't skip it",
-                    0, kind.getDefaultValueOptions(null).length);
+                assertFalse(kindName + " now allows default values, so clearUserDefaultValues can't skip it",
+                    kind.allowDefaultValues());
             }
         }
 

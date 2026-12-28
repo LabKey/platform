@@ -50,7 +50,6 @@ import org.labkey.api.exp.query.DataClassUserSchema;
 import org.labkey.api.exp.query.ExpDataClassDataTable;
 import org.labkey.api.exp.query.ExpDataClassTable;
 import org.labkey.api.exp.query.ExpDataTable;
-import org.labkey.api.gwt.client.DefaultValueType;
 import org.labkey.api.gwt.client.model.GWTDomain;
 import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
 import org.labkey.api.query.SimpleValidationError;
@@ -179,15 +178,9 @@ public class DataClassDomainKind extends AbstractDomainKind<DataClassDomainKindP
     }
 
     @Override
-    public DefaultValueType[] getDefaultValueOptions(Domain domain)
+    public boolean allowDefaultValues()
     {
-        return new DefaultValueType[0];
-    }
-
-    @Override
-    public DefaultValueType getDefaultDefaultType(Domain domain)
-    {
-        return null;
+        return false;
     }
 
     private ExpDataClassImpl getDataClass(Domain domain)
