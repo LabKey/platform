@@ -188,6 +188,7 @@ import org.labkey.api.util.StartupListener;
 import org.labkey.api.util.SystemMaintenance;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.UsageReportingLevel;
+import org.labkey.api.util.emailTemplate.EmailTemplateService;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.vcs.VcsService;
 import org.labkey.api.view.ActionURL;
@@ -506,6 +507,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         CoreScriptEngineProviders.register();
         DocumentConversionService.setInstance(new DocumentConversionServiceImpl());
         DbLoginService.setInstance(new DbLoginManager());
+        EmailTemplateService.get().registerTemplate(DbLoginManager.PasswordChangedEmailTemplate.class);
 
         try
         {
@@ -565,6 +567,10 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(SecurityManager.FEATUREFLAG_ALLOW_TRANSFORM_SESSION_ID,
             "Allow script authentication via legacy substitution parameters",
             "Allows pipeline/transform scripts to authenticate via legacy approaches ('LabKeyTransformSessionId', 'rLabkeySessionId', 'httpSessionId', and 'sessionCookieName' substitution parameters) instead of 'apikey' header authentication. This option will be removed in a future release of LabKey Server.",
+            false, false, FeatureType.Deprecated));
+        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX,
+            "Serve files without a sandbox",
+            "Omits the 'Content-Security-Policy: sandbox' header from files opened through '_webdav' and '/files/' URLs, including links in search results. Scripts in these files can then run as the user who opens them, unless the site's Content Security Policy blocks them.",
             false, false, FeatureType.Deprecated));
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(SecurityManager.FEATURE_FLAG_ALLOW_APIKEY_PARAMETER,
             FEATURE_FLAG_ALLOW_APIKEY_PARAMETER_DESCRIPTION,
@@ -1527,6 +1533,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             LoggingTestCase.class,
             LoginAttemptDisableLoginProvider.TestCase.class,
             LoginController.ChangePasswordTestCase.class,
+            LoginController.ResetPasswordTestCase.class,
             LoginController.TestCase.class,
             MarkdownTestCase.class,
             ModuleInfoTestCase.class,

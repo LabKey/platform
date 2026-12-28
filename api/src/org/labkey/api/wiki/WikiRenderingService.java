@@ -19,6 +19,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.attachments.Attachment;
 import org.labkey.api.services.ServiceRegistry;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 
 import java.util.Collection;
@@ -27,8 +28,10 @@ import java.util.Objects;
 
 public interface WikiRenderingService
 {
-    HtmlString WIKI_PREFIX = HtmlString.unsafe("<div class=\"labkey-wiki\">");
-    HtmlString WIKI_SUFFIX = HtmlString.unsafe("</div>");
+    static HtmlString wrapWikiHtml(HtmlString html)
+    {
+        return DOM.createHtml(DOM.DIV(DOM.cl("labkey-wiki"), html));
+    }
 
     // How should substitutions be handled? Substitutions are allowed in HTML wikis only.
     enum SubstitutionMode

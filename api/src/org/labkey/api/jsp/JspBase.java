@@ -538,7 +538,7 @@ public abstract class JspBase extends JspContext implements HasViewContext
 
     public HelpPopupBuilder helpPopup(String title, @NotNull String helpText)
     {
-        return PageFlowUtil.popupHelp(HtmlString.unsafe(filter(helpText,true)), title);
+        return PageFlowUtil.popupHelp(HtmlString.of(helpText, true), title);
     }
 
     public HelpPopupBuilder helpPopup(String title, @NotNull Renderable helpHtml)

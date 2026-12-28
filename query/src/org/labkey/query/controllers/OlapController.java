@@ -67,7 +67,6 @@ import org.labkey.api.query.QueryParseException;
 import org.labkey.api.query.QueryParseExceptionUnresolvedField;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.ActionNames;
-import org.labkey.api.security.RequiresNoPermission;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.AbstractActionPermissionTest;
@@ -80,7 +79,6 @@ import org.labkey.api.util.Compress;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.GUID;
-import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.MemTracker;
 import org.labkey.api.util.ResultSetUtil;
 import org.labkey.api.util.TestContext;
@@ -518,7 +516,7 @@ public class OlapController extends SpringActionController
         @Override
         public ModelAndView getConfirmView(CustomOlapDescriptorForm form, BindException errors)
         {
-            return new HtmlView(HtmlString.of("Are you sure you want do delete the custom olap definition '" + form.getBean().getName() + "'?"));
+            return HtmlView.of("Are you sure you want do delete the custom olap definition '" + form.getBean().getName() + "'?");
         }
 
         @Override

@@ -62,8 +62,8 @@ import org.labkey.api.security.permissions.TroubleshooterPermission;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.util.ButtonBuilder;
 import org.labkey.api.util.CsrfInput;
-import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.DOM;
+import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.LinkBuilder;
@@ -1265,7 +1265,7 @@ public class SqlScriptController extends SpringActionController
                     return new HtmlView(viewBuilder);
                 }
             }
-            return new HtmlView(HtmlString.of("McpService is not ready"));
+            return HtmlView.of("McpService is not ready");
         }
 
         // Stashes the script contents in session and returns an ActionURL to the save action

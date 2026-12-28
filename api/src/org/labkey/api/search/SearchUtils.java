@@ -19,6 +19,7 @@ import jakarta.servlet.jsp.JspWriter;
 import org.labkey.api.data.Container;
 import org.labkey.api.settings.LookAndFeelProperties;
 import org.labkey.api.util.HelpTopic;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.PageFlowUtil;
@@ -109,13 +110,12 @@ public class SearchUtils
     }
 
 
-    public static String getHighlightStyle()
+    // "new blue" from kim... change to "highlight" style once we have one?
+    public static DOM.Renderable highlight(Object... body)
     {
-        return HIGHLIGHT_STYLE.toString();
+        return DOM.SPAN(DOM.at(DOM.Attribute.style, "color: #126495;"), body);
     }
 
-
-    private static final HtmlString HIGHLIGHT_STYLE = HtmlString.unsafe("style=\"color: #126495;\"");  // "new blue" from kim... change to "highlight" style once we have one?
     public static final String SPECIAL_SYMBOLS = "+ - && || ! ( ) { } [ ] ^ \" ~ * ? : \\";
     public static final Set<String> SPECIAL_SYMBOLS_SET = PageFlowUtil.set(SPECIAL_SYMBOLS.split(" "));
 
@@ -146,12 +146,9 @@ public class SearchUtils
                 for (int i = 0; i < queryString.length(); i++)
                 {
                     if (problemLocation == i)
-                        html.unsafeAppend("<span ").append(HIGHLIGHT_STYLE).unsafeAppend(">");
-
-                    html.append(queryString.charAt(i));
-
-                    if (problemLocation == i)
-                        html.unsafeAppend("</span>");
+                        html.append(highlight(String.valueOf(queryString.charAt(i))));
+                    else
+                        html.append(queryString.charAt(i));
                 }
 
                 html.append("': ");

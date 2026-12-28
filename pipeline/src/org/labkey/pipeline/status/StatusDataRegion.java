@@ -42,6 +42,7 @@ import static org.labkey.api.util.DOM.TR;
 import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.DOM.cl;
 import static org.labkey.api.util.DOM.id;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 public class StatusDataRegion extends DataRegion
 {
@@ -132,8 +133,8 @@ public class StatusDataRegion extends DataRegion
         ).appendTo(out);
 
         DIV(
+            errorClass().
             id("statusFailureDiv").
-            cl("labkey-error").
             at(style, "display: none")
         ).appendTo(out);
 

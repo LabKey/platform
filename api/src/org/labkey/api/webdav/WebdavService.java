@@ -21,6 +21,7 @@ import org.jetbrains.annotations.Nullable;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.services.ServiceRegistry;
 import org.labkey.api.settings.AppProps;
+import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.util.Path;
 import org.labkey.api.util.URLHelper;
 
@@ -39,6 +40,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public class WebdavService
 {
+    /** Deprecated: GH Issue 2010, remove once served HTML can move to @views */
+    public static final String FEATURE_FLAG_DISABLE_FILE_SANDBOX = "disableFileSandbox";
+
     private static final List<WebdavResolver> _rootResolvers = new CopyOnWriteArrayList<>();
     private static final WebdavService _instance;
 
@@ -123,6 +127,12 @@ public class WebdavService
     public static Path getPath()
     {
         return _path;
+    }
+
+    /** False when an admin has opted out of sandboxing the files served by _webdav and /files/ */
+    public static boolean isFileSandboxEnabled()
+    {
+        return !OptionalFeatureService.get().isFeatureEnabled(FEATURE_FLAG_DISABLE_FILE_SANDBOX);
     }
 
     public WebdavResource lookupHref(String href) throws URISyntaxException

@@ -49,6 +49,7 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.BeanWrapper;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.InvalidPropertyException;
+import org.springframework.beans.InvalidPropertyPathException;
 import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.NotReadablePropertyException;
 import org.springframework.beans.NotWritablePropertyException;
@@ -441,7 +442,9 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
             errors.reject(ERROR_MSG, "Error binding array property; negative array size (" + x.getMessage() + ")");
             return errors;
         }
-        catch (IllegalArgumentException x)
+        // IllegalStateException: Spring can't create a default value for an indexed parameter like "returnUrl[$eq]"
+        // InvalidPropertyPathException: more nested levels than WebDataBinder allows, like "thread.a.b.c.d.e.f"
+        catch (IllegalArgumentException | IllegalStateException | InvalidPropertyPathException x)
         {
             // General bean binding problem. #23929
             BindException errors = new BindException(command, commandName);
@@ -844,6 +847,29 @@ public abstract class BaseViewAction<FORM> extends PermissionCheckableAction imp
                 if (c.allowed())
                     assertEquals(c.field(), "x", c.field().equals("name") ? form.getName() : form.getNested().getValue());
             }
+        }
+
+        @Test
+        public void testIndexedSimpleProperty()
+        {
+            TestForm form = new TestForm();
+            MutablePropertyValues params = new MutablePropertyValues();
+            params.addPropertyValue("name[$eq]", "x");
+            assertTrue(springBindParameters(form, "form", params).hasErrors());
+        }
+
+        @Test
+        public void testNestedPathDepth()
+        {
+            assertFalse("Unknown property within the limit should be ignored", bindNested("nested.a.b.c.d.e").hasErrors());
+            assertTrue("Path beyond the limit should be a binding error", bindNested("nested.a.b.c.d.e.f").hasErrors());
+        }
+
+        private BindException bindNested(String path)
+        {
+            MutablePropertyValues params = new MutablePropertyValues();
+            params.addPropertyValue(path, "x");
+            return springBindParameters(new TestForm(), "form", params);
         }
     }
 }

@@ -16,6 +16,7 @@
 package org.labkey.api.util;
 
 import org.apache.logging.log4j.Logger;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
@@ -42,15 +43,16 @@ public class SystemMaintenanceJob implements org.quartz.Job, Callable<String>
     private static final Logger LOG = LogHelper.getLogger(SystemMaintenanceJob.class, "System maintenance job scheduling");
 
     private final @Nullable String _taskName;
-    private final @Nullable User _user;
+    private final @NotNull User _user;
 
+    // Quartz uses this constructor for timer-based maintenance
     @SuppressWarnings("unused")
     public SystemMaintenanceJob()
     {
-        this(null, null);
+        this(null, User.getAdminServiceUser());
     }
 
-    public SystemMaintenanceJob(@Nullable String taskName, @Nullable User user)
+    public SystemMaintenanceJob(@Nullable String taskName, @NotNull User user)
     {
         _taskName = taskName;
         _user = user;

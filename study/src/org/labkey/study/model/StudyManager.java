@@ -4728,7 +4728,8 @@ public class StudyManager
             assertEquals(23,db.length());
             assertEquals(iso.substring(0,20), db.substring(0,20));
             String jdbc = (String)JdbcType.VARCHAR.convert(d);
-            assertEquals(jdbc, iso);
+            // VARCHAR conversion omits zero milliseconds
+            assertEquals(DateUtil.toISO(d.getTime(), false), jdbc);
         }
 
         @Test

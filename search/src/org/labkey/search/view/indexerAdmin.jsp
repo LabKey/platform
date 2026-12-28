@@ -64,7 +64,7 @@ else
 
     %><p><labkey:form method="POST" action="<%=urlFor(AdminAction.class)%>">
         <table>
-            <%=getTroubleshooterWarning(hasAdminOpsPerms, HtmlString.unsafe("<br>"))%>
+            <%=getTroubleshooterWarning(hasAdminOpsPerms, HtmlString.BR)%>
             <tr>
                 <td>Path to full-text search index<%=helpPopup("Path to full-text search index", indexPathHelp, 350)%>:&nbsp;</td>
                 <td><input name="indexPath" size="80" value="<%=h(SearchPropertyManager.getUnsubstitutedIndexDirectory())%>"></td>

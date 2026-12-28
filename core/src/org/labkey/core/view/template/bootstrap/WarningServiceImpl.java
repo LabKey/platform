@@ -21,8 +21,8 @@ import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.util.DOM;
+import org.labkey.api.util.DOM.Renderable;
 import org.labkey.api.util.HtmlString;
-import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.JavaScriptFragment;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.view.ViewContext;
@@ -38,6 +38,9 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
+import static org.labkey.api.util.DOM.Attribute.aria_label;
+import static org.labkey.api.util.DOM.Attribute.href;
+import static org.labkey.api.util.DOM.Attribute.title;
 import static org.labkey.api.util.PageFlowUtil.urlProvider;
 
 public class WarningServiceImpl implements WarningService
@@ -172,33 +175,25 @@ public class WarningServiceImpl implements WarningService
     @Override
     public HtmlString getWarningsHtml(Warnings warnings, ViewContext context)
     {
-        HtmlStringBuilder html = HtmlStringBuilder.of(HtmlString.unsafe("<div class=\"alert alert-warning alert-dismissable\">\n<a href=\"#\" class=\"close lk-dismissable-warn-close\" data-dismiss=\"alert\" aria-label=\"dismiss\" title=\"dismiss\">×</a>\n<div class=\"lk-dismissable-warn\">"));
-        appendMessageContent(warnings, html);
-        html.unsafeAppend("</div>\n");
-        CoreUrls coreUrls = urlProvider(CoreUrls.class);
-        String dismissURL = coreUrls.getDismissWarningsActionURL(context).toString();
-        html.append(DOM.createHtml(DOM.SCRIPT(JavaScriptFragment.unsafe(String.format(DISMISSAL_SCRIPT_FORMAT, PageFlowUtil.jsString(dismissURL))))));
-        html.unsafeAppend("</div>");
+        String dismissURL = urlProvider(CoreUrls.class).getDismissWarningsActionURL(context).toString();
 
-        return html.getHtmlString();
+        return DOM.createHtml(
+            DOM.DIV(
+                DOM.cl("alert", "alert-warning", "alert-dismissable"),
+                DOM.A(DOM.at(href, "#", title, "dismiss", aria_label, "dismiss").cl("close", "lk-dismissable-warn-close").data("dismiss", "alert"), "×"),
+                DOM.DIV(DOM.cl("lk-dismissable-warn"), getMessageContent(warnings)),
+                DOM.SCRIPT(JavaScriptFragment.unsafe(String.format(DISMISSAL_SCRIPT_FORMAT, PageFlowUtil.jsString(dismissURL))))
+            )
+        );
     }
 
-    private void appendMessageContent(Warnings warnings, HtmlStringBuilder html)
+    private @Nullable Renderable getMessageContent(Warnings warnings)
     {
-        if (!warnings.isEmpty())
-        {
-            List<HtmlString> messages = warnings.getMessages();
+        if (warnings.isEmpty())
+            return null;
 
-            if (messages.size() == 1)
-                html.append(messages.getFirst());
-            else
-            {
-                html.startTag("ul");
-                for (HtmlString msg : messages)
-                    html.startTag("li").append(msg).endTag("li");
-                html.endTag("ul");
-            }
-        }
+        List<HtmlString> messages = warnings.getMessages();
+        return messages.size() == 1 ? messages.getFirst() : DOM.UL(messages.stream().map(DOM::LI));
     }
 
     @Override

@@ -968,7 +968,8 @@ public class PageFlowUtil
 
     /**
      * Like {@link #prepareResponseForFile(HttpServletResponse, Map, String, boolean)}, but script in the file runs in this origin.
-     * Only for content no user can supply or replace; never for a file under a file or pipeline root.
+     * Only for content no user can supply or replace. For a file under a file or pipeline root, call only when
+     * {@link org.labkey.api.webdav.WebdavService#isFileSandboxEnabled()} is false.
      */
     public static void prepareResponseForFileNoSandbox(HttpServletResponse response, Map<String, String> responseHeaders, @NotNull String filename, boolean asAttachment)
     {
@@ -1453,15 +1454,17 @@ public class PageFlowUtil
             id = HttpView.currentPageConfig().makeId("dropdown_");
         String onclick = "if (this.className.indexOf('labkey-disabled-button') != -1) return false; ";
         HttpView.currentPageConfig().addHandler(id+"PopupLink", "click", onclick);
-        return DOM.createHtmlFragment(
-            A(at(properties).id(id+"PopupLink").cl("labkey-menu-text-link","dropdown-toggle").at(bold, style, "font-weight:bold;").at(DOM.Attribute.href, href),
+        return HtmlString.of(
+            A(
+                at(properties).id(id+"PopupLink").cl("labkey-menu-text-link","dropdown-toggle").at(bold, style, "font-weight:bold;").at(DOM.Attribute.href, href),
                 SPAN(id(id+"PopupText"), text),
                 NBSP,
-                SPAN(cl("fa","fa-caret-down").at(style,"position:relative;color:lightgray;")))
+                SPAN(cl("fa","fa-caret-down").at(style,"position:relative;color:lightgray;"))
+            )
         );
     }
 
-    /* Renders image and a drop down wrapped in an unstyled link */
+    /* Renders image and a drop-down wrapped in an unstyled link */
     public static HtmlString generateDropDownImage(String text, String href, String imageSrc, String imageId,
                                                Integer imageHeight, Integer imageWidth, Map<String, String> properties)
     {
@@ -1470,22 +1473,26 @@ public class PageFlowUtil
         String anchorId = page.makeId("A_");
         String onclick="if (this.className.indexOf('labkey-disabled-button') != -1) return false; ";
         page.addHandler(anchorId, "click", onclick);
-        return DOM.createHtmlFragment(
-            A(at(properties).id(anchorId).at(DOM.Attribute.href,href),
-                IMG(id(imageId).at(title,text, DOM.Attribute.src,imageSrc,height,imageHeight,width,imageWidth)))
+        return HtmlString.of(
+            A(
+                at(properties).id(anchorId).at(DOM.Attribute.href,href),
+                IMG(id(imageId).at(title,text, DOM.Attribute.src,imageSrc,height,imageHeight,width,imageWidth))
+            )
         );
     }
 
-    /* Renders image using font icon and a drop down wrapped in an unstyled link */
+    /* Renders image using font icon and a drop-down wrapped in an unstyled link */
     public static HtmlString generateDropDownFontIconImage(String text, String href, String imageCls,
                                                            String imageId, Map<String, String> properties)
     {
         PageConfig page = HttpView.currentPageConfig();
         String id = page.makeId("a_");
         page.addHandler(id,"click","if (this.className.indexOf('labkey-disabled-button') != -1) return false;");
-        return DOM.createHtmlFragment(
-            A(at(properties).id(id).at(DOM.Attribute.href,href),
-                SPAN(id(imageId).at(title,text).cl(imageCls)))
+        return HtmlString.of(
+            A(
+                at(properties).id(id).at(DOM.Attribute.href, href),
+                SPAN(id(imageId).at(title,text).cl(imageCls))
+            )
         );
     }
 
