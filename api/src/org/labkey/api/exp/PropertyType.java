@@ -47,7 +47,9 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TimeZone;
+import java.util.stream.Collectors;
 
 import static org.labkey.api.util.IntegerUtils.asIntegerElseNull;
 import static org.labkey.api.util.IntegerUtils.asLongElseNull;
@@ -1083,6 +1085,15 @@ public enum PropertyType implements SimpleConvert
         }
 
         uriToProperty = m;
+    }
+
+    /** Every RangeURI or ConceptURI that getFromURI() resolves to this type. Short forms (e.g., "xsd:int") are saved as is. */
+    public Set<String> getRecognizedURIs()
+    {
+        return uriToProperty.entrySet().stream()
+            .filter(e -> e.getValue() == this)
+            .map(Map.Entry::getKey)
+            .collect(Collectors.toUnmodifiableSet());
     }
 
     public static PropertyType getFromURI(@Nullable String concept, String datatype, PropertyType def)
