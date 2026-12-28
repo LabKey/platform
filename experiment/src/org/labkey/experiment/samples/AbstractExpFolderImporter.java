@@ -187,15 +187,8 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
                     xarCtx.getIncompleteTypeLsids().addAll(runsReader.getIncompleteTypeLsids());
                 }
 
-                if (ctx.getImportedFolders() != null)
-                {
-                    xarCtx.setJob(job);
-                    xarCtx.getSampleTypes().addAll(sampleTypes);
-                    xarCtx.getDataClasses().addAll(dataClasses);
-                    if (hasCrossFolderRuns)
-                        xarCtx.getCrossFolderRunDirs().add(xarDir);
-                }
-                else
+                boolean hasFinalStep = ctx.getImportedFolders() != null;
+                if (!hasFinalStep)
                 {
                     if (hasCrossFolderRuns)
                         log.warn("Lineage with parents or children in other folders was not imported: {}", XAR_CROSS_FOLDER_RUNS_NAME);
@@ -218,6 +211,16 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
                 }
 
                 transaction.commit();
+
+                // After the commit, since the final step also runs when a folder's import failed
+                if (hasFinalStep)
+                {
+                    xarCtx.setJob(job);
+                    xarCtx.getSampleTypes().addAll(sampleTypes);
+                    xarCtx.getDataClasses().addAll(dataClasses);
+                    if (hasCrossFolderRuns)
+                        xarCtx.getCrossFolderRunDirs().add(xarDir);
+                }
                 log.info("Finished {}", getDescription());
             }
         }

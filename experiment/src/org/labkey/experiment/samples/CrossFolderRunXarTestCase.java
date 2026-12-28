@@ -24,13 +24,14 @@ import org.junit.Test;
 import org.labkey.api.admin.FolderImportContext;
 import org.labkey.api.admin.StaticLoggerGetter;
 import org.labkey.api.assay.AbstractTsvAssayProvider;
-import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.exp.ExperimentException;
 import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.ObjectProperty;
+import org.labkey.api.exp.PropertyType;
+import org.labkey.api.exp.ProtocolParameter;
 import org.labkey.api.exp.api.ExpData;
 import org.labkey.api.exp.api.ExpDataClass;
 import org.labkey.api.exp.api.ExpMaterial;
@@ -46,9 +47,9 @@ import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.exp.xar.LSIDRelativizer;
 import org.labkey.api.pipeline.PipeRoot;
 import org.labkey.api.pipeline.PipelineService;
-import org.labkey.api.query.QueryUpdateServiceTestUtil;
 import org.labkey.api.security.User;
 import org.labkey.api.test.TestTimeout;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ViewBackgroundInfo;
@@ -56,7 +57,6 @@ import org.labkey.api.writer.MemoryVirtualFile;
 import org.labkey.experiment.CompressedInputStreamXarSource;
 import org.labkey.experiment.XarExporter;
 import org.labkey.experiment.XarReader;
-import org.labkey.experiment.api.ExpProvisionedTableTestHelper;
 import org.labkey.experiment.api.ExperimentServiceImpl;
 import org.labkey.experiment.xar.FolderXarImporterFactory;
 import org.labkey.experiment.xar.XarExportSelection;
@@ -72,6 +72,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static java.util.Collections.emptyList;
+import static org.labkey.experiment.samples.SampleDataTestHelper.insertSample;
+import static org.labkey.experiment.samples.SampleDataTestHelper.insertSource;
+import static org.labkey.experiment.samples.SampleDataTestHelper.names;
 
 /**
  * GH Issue 1754: round trips runs whose outputs are in a sub-project and whose parents and types are in the project.
@@ -114,7 +117,7 @@ public class CrossFolderRunXarTestCase extends Assert
     {
         _user = TestContext.get().getUser();
 
-        deleteTestContainers();
+        JunitUtil.deleteProjects(List.of(SOURCE_PROJECT, TARGET_PROJECT));
         Container sourceProject = ContainerManager.ensureContainer(SOURCE_PROJECT, _user);
         _sourceSub = ContainerManager.ensureContainer(sourceProject, SUB_PROJECT, _user);
         _targetProject = ContainerManager.ensureContainer(TARGET_PROJECT, _user);
@@ -147,17 +150,7 @@ public class CrossFolderRunXarTestCase extends Assert
         _targetSub = null;
         _user = null;
 
-        deleteTestContainers();
-    }
-
-    private static void deleteTestContainers()
-    {
-        for (String path : List.of(SOURCE_PROJECT, TARGET_PROJECT))
-        {
-            Container project = ContainerManager.getForPath(path);
-            if (null != project)
-                ContainerManager.deleteAll(project, TestContext.get().getUser());
-        }
+        JunitUtil.deleteProjects(List.of(SOURCE_PROJECT, TARGET_PROJECT));
     }
 
     private static ExpSampleType createTypesAndParents(Container project) throws Exception
@@ -166,18 +159,9 @@ public class CrossFolderRunXarTestCase extends Assert
         insertSample(project, sampleType, PARENT_SAMPLE, Map.of());
 
         ExperimentServiceImpl.get().createDataClass(project, _user, DATA_CLASS, null, emptyList(), emptyList(), null, null);
-        QueryUpdateServiceTestUtil.insert(
-            QueryUpdateServiceTestUtil.getTable(_user, project, ExpProvisionedTableTestHelper.expDataSchemaKey, DATA_CLASS),
-            _user, project, List.of(CaseInsensitiveHashMap.of("Name", PARENT_SOURCE)));
+        insertSource(project, DATA_CLASS, PARENT_SOURCE, Map.of());
 
         return sampleType;
-    }
-
-    private static void insertSample(Container c, ExpSampleType sampleType, String name, Map<String, Object> lineage) throws Exception
-    {
-        Map<String, Object> row = new CaseInsensitiveHashMap<>(lineage);
-        row.put("Name", name);
-        SampleTypeTestHelper.insert(c, _user, sampleType, List.of(row));
     }
 
     private static @NotNull ExpMaterial getSample(Container c, ExpSampleType sampleType, String name)
@@ -240,11 +224,6 @@ public class CrossFolderRunXarTestCase extends Assert
         return reader;
     }
 
-    private static Set<String> names(Collection<? extends ExpObject> objects)
-    {
-        return objects.stream().map(ExpObject::getName).collect(Collectors.toSet());
-    }
-
     private static Set<Long> rowIds(Collection<? extends ExpObject> objects)
     {
         return objects.stream().map(ExpObject::getRowId).collect(Collectors.toSet());
@@ -303,6 +282,19 @@ public class CrossFolderRunXarTestCase extends Assert
         return ExperimentService.get().getSchema().getScope().ensureTransaction();
     }
 
+    private static void assertLinked(String output, Set<Long> materialParents, Set<Long> dataParents) throws Exception
+    {
+        byte[] xar = exportRuns(output);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+
+            List<String> problems = findTypeProblems();
+            problems.addAll(findLineageProblems(output, materialParents, dataParents));
+            assertNoProblems(problems);
+        }
+    }
+
     /** The reader exactly as folder import calls it for a sub-project */
     @Test
     public void archiveTypesResolveToProject() throws Exception
@@ -323,29 +315,13 @@ public class CrossFolderRunXarTestCase extends Assert
     @Test
     public void sampleParentInProject() throws Exception
     {
-        byte[] xar = exportRuns(CHILD_OF_SAMPLE);
-        try (DbScope.Transaction _ = beginRolledBackImport())
-        {
-            importRuns(xar, true);
-
-            List<String> problems = findTypeProblems();
-            problems.addAll(findLineageProblems(CHILD_OF_SAMPLE, parentSample(), Set.of()));
-            assertNoProblems(problems);
-        }
+        assertLinked(CHILD_OF_SAMPLE, parentSample(), Set.of());
     }
 
     @Test
     public void sourceParentInProject() throws Exception
     {
-        byte[] xar = exportRuns(CHILD_OF_SOURCE);
-        try (DbScope.Transaction _ = beginRolledBackImport())
-        {
-            importRuns(xar, true);
-
-            List<String> problems = findTypeProblems();
-            problems.addAll(findLineageProblems(CHILD_OF_SOURCE, Set.of(), parentSource()));
-            assertNoProblems(problems);
-        }
+        assertLinked(CHILD_OF_SOURCE, Set.of(), parentSource());
     }
 
     @Test
@@ -385,6 +361,39 @@ public class CrossFolderRunXarTestCase extends Assert
 
         byte[] otherPlateXar = export(otherPlate);
         assertThrows(ExperimentException.class, () -> importRuns(otherPlateXar, false));
+    }
+
+    private static ExpProtocol createParameterDesign(Container c, String name, String parameterValue)
+    {
+        ExpProtocol protocol = ExperimentService.get().createExpProtocol(c, ExpProtocol.ApplicationType.ExperimentRun, name,
+                new Lsid(AbstractTsvAssayProvider.GPAT_PROTOCOL_LSID_PREFIX, "Folder-" + c.getRowId(), name).toString());
+        ProtocolParameter parameter = new ProtocolParameter();
+        parameter.setName("Setting");
+        parameter.setOntologyEntryURI("urn:CrossFolderRunXarTest:Setting");
+        parameter.setValue(PropertyType.STRING, parameterValue);
+        protocol.setProtocolParameters(List.of(parameter));
+        protocol.save(_user);
+        return protocol;
+    }
+
+    @Test
+    public void designParametersMustMatch() throws Exception
+    {
+        Container sourceProject = _sourceSub.getProject();
+        assertNotNull("expected a project for " + _sourceSub.getPath(), sourceProject);
+        XarExportSelection same = new XarExportSelection();
+        // The XAR's value is trimmed
+        same.addProtocolIds(createParameterDesign(sourceProject, "SameParameter", "value ").getRowId());
+        XarExportSelection different = new XarExportSelection();
+        different.addProtocolIds(createParameterDesign(sourceProject, "DifferentParameter", "value").getRowId());
+        createParameterDesign(_targetProject, "SameParameter", "value ");
+        createParameterDesign(_targetProject, "DifferentParameter", "other value");
+
+        importRuns(export(same), false);
+        assertNull("design created in the sub-project", ExperimentServiceImpl.get().getExpProtocol(_targetSub, "SameParameter"));
+
+        byte[] differentXar = export(different);
+        assertThrows(ExperimentException.class, () -> importRuns(differentXar, false));
     }
 
     /** The run can't load when one of its outputs already has parents, so the other output's type is reported as incomplete */

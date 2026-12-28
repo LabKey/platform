@@ -42,6 +42,7 @@ import org.labkey.experiment.api.ExpDataClassAttachmentParent;
 import org.labkey.experiment.xar.XarExportSelection;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -108,16 +109,24 @@ public abstract class DataClassFolderWriter extends AbstractExpFolderWriter
             //   since on import, data classes run before sample types.
             Set<Long> dataClassIds = Stream.concat(dataClasses.stream(), projectClasses.stream()).map(ExpDataClass::getRowId).collect(Collectors.toSet());
             ExperimentService service = ExperimentService.get();
-            writeRunsXar(ctx, service.getDerivationRunIdsForDataClassExport(dataClassIds, c, false), xarDir, XAR_RUNS_NAME);
-            writeRunsXar(ctx, service.getDerivationRunIdsForDataClassExport(dataClassIds, c, true), xarDir, XAR_CROSS_FOLDER_RUNS_NAME);
-
-            // write the data class data as .tsv files
-            if (!projectClasses.isEmpty())
+            Set<Long> classIdsWithRows = Set.of();
+            if (!dataClassIds.isEmpty())
             {
                 TableInfo data = service.getTinfoData();
-                Set<Long> classIdsWithRows = new HashSet<>(new SqlSelector(data.getSchema(),
+                classIdsWithRows = new HashSet<>(new SqlSelector(data.getSchema(),
                         new SQLFragment("SELECT DISTINCT ClassId FROM ").append(data).append(" WHERE Container = ?").add(c)).getArrayList(Long.class));
-                projectClasses.stream().filter(dataClass -> classIdsWithRows.contains(dataClass.getRowId())).forEach(dataClasses::add);
+            }
+            if (!Collections.disjoint(dataClassIds, classIdsWithRows))
+            {
+                writeRunsXar(ctx, service.getDerivationRunIdsForDataClassExport(dataClassIds, c, false), xarDir, XAR_RUNS_NAME);
+                writeRunsXar(ctx, service.getDerivationRunIdsForDataClassExport(dataClassIds, c, true), xarDir, XAR_CROSS_FOLDER_RUNS_NAME);
+            }
+
+            // write the data class data as .tsv files
+            for (ExpDataClass projectClass : projectClasses)
+            {
+                if (classIdsWithRows.contains(projectClass.getRowId()))
+                    dataClasses.add(projectClass);
             }
             writeDataClassDataFiles(dataClasses, ctx, xarDir);
         }

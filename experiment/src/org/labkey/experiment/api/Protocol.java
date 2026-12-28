@@ -16,6 +16,7 @@
 package org.labkey.experiment.api;
 
 import org.apache.commons.beanutils.BeanUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.exp.ObjectProperty;
 import org.labkey.api.exp.OntologyManager;
@@ -309,22 +310,19 @@ public class Protocol extends IdentifiableEntity
 
         // Diff the protocol parameters
         Map<String, ProtocolParameter> thisParams = retrieveProtocolParameters();
-        Map<String, ProtocolParameter> otherParams = retrieveProtocolParameters();
-        if (!diff(thisParams.entrySet(), otherParams.entrySet(), "Set of ProtocolParameters", result))
+        Map<String, ProtocolParameter> otherParams = other.retrieveProtocolParameters();
+        if (!diff(thisParams.keySet(), otherParams.keySet(), "Set of ProtocolParameters", result))
         {
             for(ProtocolParameter thisParam : thisParams.values())
             {
                 ProtocolParameter otherParam = otherParams.get(thisParam.getOntologyEntryURI());
-                if (otherParam == null)
-                {
-                    result.add(new Difference("ProtocolParameter " + thisParam.getOntologyEntryURI(), thisParam.getValue(), null));
-                }
-                else
-                {
-                    diff(thisParam.getName(), otherParam.getName(), "ProtocolParameter " + thisParam.getOntologyEntryURI() + " name", result);
-                    diff(thisParam.getValueType(), otherParam.getValueType(), "ProtocolParameter " + thisParam.getOntologyEntryURI() + " type", result);
-                    diff(thisParam.getValue(), otherParam.getValue(), "ProtocolParameter " + thisParam.getOntologyEntryURI() + " value", result);
-                }
+                diff(thisParam.getName(), otherParam.getName(), "ProtocolParameter " + thisParam.getOntologyEntryURI() + " name", result);
+                diff(thisParam.getValueType(), otherParam.getValueType(), "ProtocolParameter " + thisParam.getOntologyEntryURI() + " type", result);
+                // As XAR text, since a XAR's values are trimmed and its dates have no milliseconds
+                String thisValue = StringUtils.trim(thisParam.getXmlBeanValue());
+                // XarExporter rewrites LSID values, so they never match the original
+                if (thisValue == null || !thisValue.startsWith("urn:lsid:"))
+                    diff(thisValue, StringUtils.trim(otherParam.getXmlBeanValue()), "ProtocolParameter " + thisParam.getOntologyEntryURI() + " value", result);
             }
         }
 

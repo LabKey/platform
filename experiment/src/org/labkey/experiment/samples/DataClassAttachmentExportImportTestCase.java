@@ -43,6 +43,7 @@ import org.labkey.api.query.QueryUpdateService;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.User;
 import org.labkey.api.test.TestTimeout;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.writer.MemoryVirtualFile;
@@ -82,7 +83,7 @@ public class DataClassAttachmentExportImportTestCase extends Assert
     {
         _user = TestContext.get().getUser();
 
-        deleteTestContainers();
+        JunitUtil.deleteProjects(List.of(SOURCE_PROJECT, TARGET_PROJECT));
         _source = ContainerManager.ensureContainer(SOURCE_PROJECT, _user);
         _target = ContainerManager.ensureContainer(TARGET_PROJECT, _user);
 
@@ -102,17 +103,7 @@ public class DataClassAttachmentExportImportTestCase extends Assert
         _target = null;
         _user = null;
 
-        deleteTestContainers();
-    }
-
-    private static void deleteTestContainers()
-    {
-        for (String path : List.of(SOURCE_PROJECT, TARGET_PROJECT))
-        {
-            Container project = ContainerManager.getForPath(path);
-            if (null != project)
-                ContainerManager.deleteAll(project, TestContext.get().getUser());
-        }
+        JunitUtil.deleteProjects(List.of(SOURCE_PROJECT, TARGET_PROJECT));
     }
 
     private static QueryUpdateService sourceUpdateService()
