@@ -191,7 +191,6 @@ import org.labkey.api.study.publish.StudyPublishService;
 import org.labkey.api.study.security.permissions.ManageStudyPermission;
 import org.labkey.api.studydesign.StudyDesignManager;
 import org.labkey.api.util.ContainerContext;
-import org.labkey.api.util.CsrfInput;
 import org.labkey.api.util.DOM;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.DemoMode;
@@ -2288,7 +2287,10 @@ public class StudyController extends BaseStudyController
 
             Collection<VisitImpl> visits = getUnusedVisits();
             if (visits.isEmpty())
-                return new HtmlView(DOM.createHtmlFragment("No unused visits found.", BR()));
+                return new HtmlView(DOM.createHtmlFragment(
+                    "No unused visits found.",
+                    BR()
+                ));
 
             // Put them in a table to help with StudyTest verification
             return new HtmlView(TABLE(at(id, "visitsToDelete"),
@@ -2695,7 +2697,7 @@ public class StudyController extends BaseStudyController
 
             // TODO need a shorthand for this check
             if (_def.isShared() && _def.getContainer().equals(_def.getDefinitionContainer()))
-                return new HtmlView("Error", HtmlString.of("Cannot insert dataset data in this folder. Use a sub-study to import data."));
+                return HtmlView.of("Error", "Cannot insert dataset data in this folder. Use a sub-study to import data.");
 
             if (_def.getTypeURI() == null)
                 throw new NotFoundException("Dataset is not yet defined.");
@@ -2998,7 +3000,7 @@ public class StudyController extends BaseStudyController
                 if (!def.canRead(getUser()))
                 {
                     //requiresLogin();
-                    view.addView(new HtmlView(HtmlString.of("User does not have read permission on this dataset.")));
+                    view.addView(HtmlView.of("User does not have read permission on this dataset."));
                 }
                 else
                 {
@@ -3034,7 +3036,7 @@ public class StudyController extends BaseStudyController
                 }
             }
             else
-                view.addView(new HtmlView(HtmlString.of("The Dataset does not exist.")));
+                view.addView(HtmlView.of("The Dataset does not exist."));
             return view;
         }
 
@@ -3819,7 +3821,7 @@ public class StudyController extends BaseStudyController
             if (isPost())
                 lsids = DataRegionSelection.getSelected(getViewContext(), updateQCForm.getDataRegionSelectionKey(), false);
             if (lsids == null || lsids.isEmpty())
-                return HtmlView.unsafe("No data rows selected. " + LinkBuilder.labkeyLink("back").onClick("back()"));
+                return HtmlView.withBackLink("No data rows selected.");
 
             StudyQuerySchema querySchema = StudyQuerySchema.createSchema(study, getUser());
             DatasetQuerySettings qs = new DatasetQuerySettings(getViewContext().getBindPropertyValues(), DatasetQueryView.DATAREGION);
@@ -4225,18 +4227,19 @@ public class StudyController extends BaseStudyController
         {
             if (reshow)
             {
-                return HtmlView.unsafe(
-                        "<div>" + _count + " rows were updated.<p/>" +
-                                PageFlowUtil.button("Done").href(new ActionURL(ManageVisitsAction.class, getContainer())) +
-                                "</div>");
+                return new HtmlView(DOM.DIV(
+                        _count + " rows were updated.",
+                        DOM.P(),
+                        PageFlowUtil.button("Done").href(new ActionURL(ManageVisitsAction.class, getContainer()))
+                ));
             }
             else
             {
-                return HtmlView.unsafe(
-                        "<form method=POST>Click the button below to recalculate visit dates for all participants in this study.<p/>" +
-                        PageFlowUtil.button("Recalculate Visit Dates").href(new ActionURL(UpdateParticipantVisitsAction.class, getContainer())).submit(true) +
-                        new CsrfInput(getViewContext()) +
-                        "</form>");
+                return new HtmlView(DOM.LK.FORM(DOM.at(DOM.Attribute.method, "POST"),
+                        "Click the button below to recalculate visit dates for all participants in this study.",
+                        DOM.P(),
+                        PageFlowUtil.button("Recalculate Visit Dates").href(new ActionURL(UpdateParticipantVisitsAction.class, getContainer())).submit(true)
+                ));
             }
         }
 

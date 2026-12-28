@@ -568,6 +568,10 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             "Allow script authentication via legacy substitution parameters",
             "Allows pipeline/transform scripts to authenticate via legacy approaches ('LabKeyTransformSessionId', 'rLabkeySessionId', 'httpSessionId', and 'sessionCookieName' substitution parameters) instead of 'apikey' header authentication. This option will be removed in a future release of LabKey Server.",
             false, false, FeatureType.Deprecated));
+        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX,
+            "Serve files without a sandbox",
+            "Omits the 'Content-Security-Policy: sandbox' header from files opened through '_webdav' and '/files/' URLs, including links in search results. Scripts in these files can then run as the user who opens them, unless the site's Content Security Policy blocks them.",
+            false, false, FeatureType.Deprecated));
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(SecurityManager.FEATURE_FLAG_ALLOW_APIKEY_PARAMETER,
             FEATURE_FLAG_ALLOW_APIKEY_PARAMETER_DESCRIPTION,
             "Allows tools such as SSRS to authenticate by providing an API key via an 'apikey' parameter. Providing " +

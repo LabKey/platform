@@ -27,6 +27,7 @@ import java.util.Date;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
 
 /**
  * Captures basic profiling data for a single HTTP request.
@@ -112,11 +113,11 @@ public class RequestInfo implements AutoCloseable
     }
 
     /** Create a completed CustomTiming and add it to the current Timing step. */
-    protected void addCustomTiming(String category, long duration, String message, @Nullable String detailsUrl, @Nullable StackTraceElement[] stackTrace)
+    protected void addCustomTiming(String category, long duration, String message, @Nullable UnaryOperator<String> detailsUrlFactory, @Nullable StackTraceElement[] stackTrace)
     {
         if (!_ignored && _current != null)
         {
-            CustomTiming custom = new CustomTiming(_current, category, duration, message, detailsUrl, stackTrace);
+            CustomTiming custom = new CustomTiming(_current, category, duration, message, detailsUrlFactory, stackTrace);
             _current.addCustomTiming(category, custom);
         }
     }

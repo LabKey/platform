@@ -17,6 +17,7 @@ package org.labkey.api.reports.report;
 
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.labkey.api.assay.transform.DataTransformService;
 import org.labkey.api.attachments.AttachmentParent;
@@ -40,11 +41,13 @@ import org.labkey.api.security.SecurityManager.TransformSession;
 import org.labkey.api.thumbnail.Thumbnail;
 import org.labkey.api.usageMetrics.ApiMetricArea;
 import org.labkey.api.usageMetrics.SimpleMetricsService;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
@@ -82,6 +85,8 @@ import java.util.regex.Pattern;
  */
 public class ExternalScriptEngineReport extends ScriptEngineReport implements AttachmentParent, Report.ScriptExecutor
 {
+    private static final Logger LOG = LogHelper.getLogger(ExternalScriptEngineReport.class, "External script engine report errors");
+
     public static final String TYPE = "ReportService.externalScriptEngineReport";
     public static final String CACHE_DIR = "cached";
     private static final Map<ReportIdentifier, ActionURL> _cachedReportURLMap = new HashMap<>();
@@ -274,7 +279,11 @@ public class ExternalScriptEngineReport extends ScriptEngineReport implements At
 
     private HttpView<?> handleException(Exception e)
     {
-        return HtmlView.unsafe(ReportUtil.makeExceptionString(e, "<font class=\"labkey-error\">%s</font><pre>%s</pre>"));
+        LOG.warn("Error executing script", e);
+        return new HtmlView(DOM.createHtmlFragment(
+            DOM.SPAN(DOM.LK.errorClass(), "Error executing command"),
+            DOM.PRE(e.getMessage())
+        ));
     }
 
     @Override

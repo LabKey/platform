@@ -17,6 +17,7 @@
 %>
 <%@ page import="org.labkey.api.security.User" %>
 <%@ page import="org.labkey.api.view.ActionURL" %>
+<%@ page import="org.labkey.api.view.HtmlView" %>
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.JspView" %>
 <%@ page import="org.labkey.issue.IssuesController" %>
@@ -69,13 +70,7 @@
     else
     {
 %>
-<span>
-  <% if (user.isGuest()) { %>
-     Please log in to see this data.
-  <% } else { %>
-     You do not have permission to see this data.
-  <% } %>
-</span>
+<span><%=HtmlView.notAuthorizedMessage(user)%></span>
 <% } %>
 <%!
     public ActionURL getBaseListURL(String issueDefName)

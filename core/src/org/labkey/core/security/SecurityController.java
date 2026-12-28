@@ -2007,18 +2007,16 @@ public class SecurityController extends SpringActionController
             User affectedUser = form.getUser(true);
             ActionURL actionURL = new ActionURL(ShowResetEmailAction.class, getContainer()).addParameter("userId", affectedUser.getUserId());
 
-            String page = String.format(
-                "<p>%1$s: Password %2$s.</p><p>Email sent. Click <a href=\"%3$s\" target=\"_blank\">here</a> to see the email.</p>%4$s",
-                h(affectedUser.getEmail()),
-                _loginExists ? "reset" : "created",
-                h(actionURL.getLocalURIString()),
+            HtmlView page = new HtmlView(DOM.createHtmlFragment(
+                DOM.P(affectedUser.getEmail() + ": Password " + (_loginExists ? "reset" : "created") + "."),
+                DOM.P("Email sent. Click ", DOM.A(DOM.at(DOM.Attribute.href, actionURL.getLocalURIString(), DOM.Attribute.target, "_blank"), "here"), " to see the email."),
                 PageFlowUtil.button("Done").href(form.getReturnUrlHelper(AppProps.getInstance().getHomePageActionURL()))
-            );
+            ));
 
             getPageConfig().setTemplate(PageConfig.Template.Dialog);
             setTitle("Password Reset Success");
 
-            return HtmlView.unsafe(page);
+            return page;
         }
 
         @Override

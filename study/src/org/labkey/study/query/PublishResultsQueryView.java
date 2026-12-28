@@ -706,7 +706,7 @@ public class PublishResultsQueryView extends QueryView
                 // If we found a specimen based on the Specimen ID
                 if (userInputMatchesTargetSpecimen != null)
                 {
-                    sb.append("The Participant ID, ");
+                    sb.append("<p>The Participant ID, ");
                     sb.append(timepointType == TimepointType.VISIT ? "Visit ID" : "Date");
                     sb.append(", and Specimen ID in this row ");
                     if (userInputMatchesTargetSpecimen.booleanValue())

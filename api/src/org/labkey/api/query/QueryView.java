@@ -140,7 +140,7 @@ import java.util.stream.Collectors;
 
 import static org.labkey.api.action.SpringActionController.ERROR_MSG;
 import static org.labkey.api.util.DOM.P;
-import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 /**
  * View that generates the majority of standard data grids/tables in the LabKey Server UI.
@@ -371,7 +371,7 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
     {
         boolean isEditable = getQueryDef() != null && getQueryDef().canEdit(getUser()) && getQueryDef().isSqlEditable();
         P(
-            cl("labkey-error"),
+            errorClass(),
             message,
             isEditable ? HtmlString.NBSP : null,
             isEditable ? LinkBuilder.simpleLink("Edit Query", Objects.requireNonNull(getSchema().urlFor(QueryAction.sourceQuery, getQueryDef()))) : null

@@ -23,6 +23,7 @@ import org.labkey.api.util.ExceptionUtil;
 
 import java.lang.ref.SoftReference;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 
 /**
  * User: kevink
@@ -34,7 +35,8 @@ public class CustomTiming implements AutoCloseable
     private final String _category;
     // almost final except when we share with a previously reported CustomTiming in shareTrace()
     private String _message;
-    private final @Nullable String _url;
+    // Applied to _message on demand, since most URLs are never requested
+    private final @Nullable UnaryOperator<String> _urlFactory;
     // almost final except when we share with a previously reported CustomTiming in shareTrace()
     private @Nullable SoftReference<String> _stackTrace;
 
@@ -43,13 +45,13 @@ public class CustomTiming implements AutoCloseable
     private long _duration;
 
     /** Create a CustomTiming that has been completed (no CPUTimer is started). */
-    public CustomTiming(Timing parent, String category, long duration, String message, @Nullable String url, @Nullable StackTraceElement[] stackTrace)
+    public CustomTiming(Timing parent, String category, long duration, String message, @Nullable UnaryOperator<String> urlFactory, @Nullable StackTraceElement[] stackTrace)
     {
         _parent = parent;
         _duration = duration;
         _category = category;
         _message = message;
-        _url = url;
+        _urlFactory = urlFactory;
         _stackTrace = stackTrace == null ? null : new SoftReference<>(ExceptionUtil.renderStackTrace(stackTrace));
 
         if (parent != null)
@@ -65,18 +67,18 @@ public class CustomTiming implements AutoCloseable
     }
 
     /** Create a CustomTiming that starts a new CPUTimer. */
-    public CustomTiming(Timing parent, String category, String message, @Nullable String url)
+    public CustomTiming(Timing parent, String category, String message, @Nullable UnaryOperator<String> urlFactory)
     {
-        this(parent, category, message, url, MiniProfiler.getTroubleshootingStackTrace());
+        this(parent, category, message, urlFactory, MiniProfiler.getTroubleshootingStackTrace());
     }
 
     /** Create a CustomTiming that starts a new CPUTimer. */
-    public CustomTiming(Timing parent, String category, String message, @Nullable String url, @Nullable StackTraceElement[] stackTrace)
+    public CustomTiming(Timing parent, String category, String message, @Nullable UnaryOperator<String> urlFactory, @Nullable StackTraceElement[] stackTrace)
     {
         _parent = parent;
         _category = category;
         _message = message;
-        _url = url;
+        _urlFactory = urlFactory;
         _stackTrace = stackTrace == null ? null : new SoftReference<>(ExceptionUtil.renderStackTrace(stackTrace));
 
         if (parent != null)
@@ -128,9 +130,9 @@ public class CustomTiming implements AutoCloseable
         return _message;
     }
 
-    public String getDetailsURL()
+    public @Nullable String getDetailsURL()
     {
-        return _url;
+        return _urlFactory == null ? null : _urlFactory.apply(_message);
     }
 
     public String getStackTrace()

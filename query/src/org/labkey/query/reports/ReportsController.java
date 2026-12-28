@@ -239,6 +239,7 @@ import static org.labkey.api.util.DOM.TH;
 import static org.labkey.api.util.DOM.TR;
 import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 public class ReportsController extends SpringActionController
 {
@@ -435,13 +436,13 @@ public class ReportsController extends SpringActionController
                 DIV(checked + " Folder admins renaming or importing reports also appear here, so review each one."),
                 H3("Audit log (starting in 24.11)"),
                 flaggedSaves.isEmpty() ? DIV("No script report saves by users who do not currently have the Platform Developer or Trusted Analyst role.") : DIV(
-                    DIV(cl("labkey-error"), StringUtilsLabKey.pluralize(flaggedSaves.size(), "script report save") + " by users without the Platform Developer or Trusted Analyst role."),
+                    DIV(errorClass(), StringUtilsLabKey.pluralize(flaggedSaves.size(), "script report save") + " by users without the Platform Developer or Trusted Analyst role."),
                     TABLE(cl("table", "table-condensed", "table-bordered", "table-striped"),
                         headerRow("Date", "Folder", "User", "Impersonated By", "Report", "Report Type", "Event", "Report Status"),
                         flaggedSaves.stream().map(this::renderSave))),
                 H3("Existing script reports"),
                 flaggedReports.isEmpty() ? DIV("No existing script reports created or last modified by users currently without the Platform Developer or Trusted Analyst role.") : DIV(
-                    DIV(cl("labkey-error"), StringUtilsLabKey.pluralize(flaggedReports.size(), "existing script report") + " created or last modified by users without the Platform Developer or Trusted Analyst role."),
+                    DIV(errorClass(), StringUtilsLabKey.pluralize(flaggedReports.size(), "existing script report") + " created or last modified by users without the Platform Developer or Trusted Analyst role."),
                     TABLE(cl("table", "table-condensed", "table-bordered", "table-striped"),
                         headerRow("Folder", "Report", "Report Type", "Created", "Created By", "Modified", "Modified By"),
                         flaggedReports.stream().map(this::renderReport)))));
@@ -959,12 +960,12 @@ public class ReportsController extends SpringActionController
                 return new AjaxScriptReportView(null, form, Mode.create);
             else
             {
-                HtmlStringBuilder sb = HtmlStringBuilder.of();
+                HtmlStringBuilder builder = HtmlStringBuilder.of();
 
                 for (ValidationError error : reportErrors)
-                    sb.append(error.getMessage()).unsafeAppend("<br>");
+                    builder.append(error.getMessage()).unsafeAppend("<br>");
 
-                return new HtmlView(sb.getHtmlString());
+                return new HtmlView(builder);
             }
         }
 
@@ -1016,7 +1017,7 @@ public class ReportsController extends SpringActionController
                     if (report instanceof RReport rReport)
                         resultsView.addView(new RenderBackgroundRReportView(rReport));
                     else
-                        resultsView.addView(new HtmlView(DIV(cl("labkey-error"), "Report type not support background execution: " + report.getClass().getSimpleName())));
+                        resultsView.addView(new HtmlView(DIV(errorClass(), "Report type not support background execution: " + report.getClass().getSimpleName())));
                 }
                 else
                 {
@@ -1147,7 +1148,7 @@ public class ReportsController extends SpringActionController
                 html.append("<tr><td class=\"labkey-form-label\">Status</td><td>Not Run</td></tr>");
             }
 
-            html.append("<table>\n");
+            html.append("</table>\n");
             vbox.addView(new HtmlView(HtmlString.unsafe(html.toString())));
 
             if (statusFile != null &&
@@ -1223,7 +1224,7 @@ public class ReportsController extends SpringActionController
                 return new JspView<>("/org/labkey/query/reports/view/reportDetails.jsp", form);
             }
             else
-                return new HtmlView(HtmlString.of("Specified report not found"));
+                return HtmlView.of("Specified report not found");
         }
 
         @Override
@@ -1532,7 +1533,7 @@ public class ReportsController extends SpringActionController
                     return null;
                 }
             }
-            return new HtmlView(HtmlString.of("Requested resource not found"));
+            return HtmlView.of("Requested resource not found");
         }
 
         @Override
