@@ -132,6 +132,12 @@ public class PlateBasedAssaySampleTypeDomainKind extends SampleTypeDomainKind
     }
 
     @Override
+    public boolean allowDefaultValues()
+    {
+        return true;
+    }
+
+    @Override
     public boolean allowUniqueConstraintProperties()
     {
         return false;
