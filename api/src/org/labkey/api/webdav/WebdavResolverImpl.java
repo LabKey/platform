@@ -256,6 +256,7 @@ public class WebdavResolverImpl extends AbstractWebdavResolver
             WebdavResource folder = WebdavResolverImpl.get().lookup(WebdavResolverImpl.get().getRootPath().append(testContainer.getParsedPath()));
             assertNotNull(folder);
             assertTrue(folder.isCollection());
+            assertFalse(folder.listNames().isEmpty()); // Populates the folder's cached child names
 
             deleteContainer(testContainer.getParsedPath());
 
