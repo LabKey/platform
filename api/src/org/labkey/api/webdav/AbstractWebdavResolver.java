@@ -219,7 +219,11 @@ public abstract class AbstractWebdavResolver implements WebdavResolver
         {
             if (null == _children)
             {
-                List<Container> list = ContainerManager.getChildren(getContainer());
+                Container c = getContainer();
+                if (null == c)
+                    return List.of();
+
+                List<Container> list = ContainerManager.getChildren(c);
                 ArrayList<String> children = new ArrayList<>(list.size() + 2);
                 for (Container aList : list)
                     children.add(aList.getName());
