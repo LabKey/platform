@@ -1173,8 +1173,8 @@ public class AdminController extends SpringActionController
         }
     }
 
-    // No security checks... anyone (even guests) can view the credits page
-    @RequiresNoPermission
+    // Lists exact library versions, so not for guests
+    @RequiresLogin
     public class CreditsAction extends SimpleViewAction<Object>
     {
         @Override
