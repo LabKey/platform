@@ -22,33 +22,46 @@ import org.apache.logging.log4j.LogManager;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.data.RequestCancellation;
 import org.labkey.api.data.TransactionFilter;
 import org.labkey.api.security.User;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.MemTracker;
 import org.labkey.api.util.QuietCloser;
+import org.labkey.api.util.TestContext;
+import org.labkey.api.util.URLHelper;
 import org.labkey.api.security.SecurityManager;
 import org.labkey.api.websocket.SameOriginEndpoint;
 import org.labkey.api.websocket.WebSocketTracker;
 import org.labkey.core.metrics.WebSocketConnectionManager;
 
 import jakarta.servlet.http.HttpSession;
+import jakarta.websocket.ClientEndpointConfig;
 import jakarta.websocket.CloseReason;
+import jakarta.websocket.ContainerProvider;
+import jakarta.websocket.Endpoint;
 import jakarta.websocket.EndpointConfig;
 import jakarta.websocket.HandshakeResponse;
 import jakarta.websocket.MessageHandler;
+import jakarta.websocket.PongMessage;
 import jakarta.websocket.Session;
 import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpoint;
 import jakarta.websocket.server.ServerEndpointConfig;
 import java.io.IOException;
+import java.net.URI;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 
 import static org.labkey.api.util.IntegerUtils.asInteger;
@@ -339,5 +352,83 @@ public class NotificationEndpoint extends SameOriginEndpoint
                 set.addAll(endpointsMap.values());
             }
         });
+    }
+
+    // GH Issue 1846: opens real connections, so it covers the handshake as well as SameOriginEndpoint's matching logic
+    public static class TestCase extends Assert
+    {
+        private static final int TIMEOUT_SECONDS = 10;
+
+        @Test
+        public void testForeignOriginRejected() throws Exception
+        {
+            for (String origin : List.of("https://evil.example.net", "null"))
+            {
+                CompletableFuture<CloseReason> closed = new CompletableFuture<>();
+                try (Session _ = connect(origin, closed))
+                {
+                    CloseReason reason = closed.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    assertEquals("Origin: " + origin, CloseReason.CloseCodes.VIOLATED_POLICY, reason.getCloseCode());
+                }
+            }
+        }
+
+        @Test
+        public void testAllowedOrigin() throws Exception
+        {
+            // A null origin sends no Origin header, like a non-browser client
+            for (String origin : Arrays.asList(getServerOrigin(), null))
+            {
+                CompletableFuture<CloseReason> closed = new CompletableFuture<>();
+                CompletableFuture<Boolean> answered = new CompletableFuture<>();
+                closed.thenAccept(reason -> answered.completeExceptionally(new AssertionError("Origin: " + origin + " closed with " + reason)));
+                try (Session session = connect(origin, closed))
+                {
+                    session.addMessageHandler(PongMessage.class, _ -> answered.complete(true));
+                    session.getBasicRemote().sendPing(ByteBuffer.allocate(0));
+                    assertTrue("Origin: " + origin, answered.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                }
+            }
+        }
+
+        // The test runs on the server, so localhost reaches it
+        private static String getServerOrigin()
+        {
+            URLHelper url = new URLHelper(TestContext.get().getRequest());
+            return URLHelper.getBaseServer(url.getScheme(), "localhost", url.getPort()).toString();
+        }
+
+        private static Session connect(String origin, CompletableFuture<CloseReason> closed) throws Exception
+        {
+            ClientEndpointConfig config = ClientEndpointConfig.Builder.create().configurator(new ClientEndpointConfig.Configurator()
+            {
+                @Override
+                public void beforeRequest(Map<String, List<String>> headers)
+                {
+                    if (null != origin)
+                        headers.put("Origin", List.of(origin));
+                }
+            }).build();
+
+            Endpoint client = new Endpoint()
+            {
+                @Override
+                public void onOpen(Session session, EndpointConfig endpointConfig)
+                {
+                }
+
+                @Override
+                public void onClose(Session session, CloseReason reason)
+                {
+                    closed.complete(reason);
+                }
+            };
+
+            // "http" -> "ws" and "https" -> "wss"
+            String server = getServerOrigin().replaceFirst("^http", "ws");
+            String path = NotificationEndpoint.class.getAnnotation(ServerEndpoint.class).value();
+            return ContainerProvider.getWebSocketContainer().connectToServer(client, config,
+                new URI(server + TestContext.get().getRequest().getContextPath() + path));
+        }
     }
 }
