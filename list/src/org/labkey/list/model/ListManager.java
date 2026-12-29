@@ -37,11 +37,13 @@ import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.data.*;
 import org.labkey.api.data.Selector.ForEachBlock;
+import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.defaults.DefaultValueService;
 import org.labkey.api.exceptions.OptimisticConflictException;
 import org.labkey.api.exp.DomainNotFoundException;
 import org.labkey.api.exp.DomainURIFactory;
 import org.labkey.api.exp.ImportTypesHelper;
+import org.labkey.api.exp.OntologyManager;
 import org.labkey.api.exp.OntologyManager.ImportPropertyDescriptor;
 import org.labkey.api.exp.OntologyManager.ImportPropertyDescriptorsList;
 import org.labkey.api.exp.PropertyType;
@@ -217,6 +219,30 @@ public class ListManager implements SearchService.DocumentProvider
             listDefMap.put(ownList.getName(), ownList);
 
         return listDefMap.values();
+    }
+
+    /**
+     * Returns every list on the server with an attachment field. Queries the database because loading each list's Domain
+     * issues a query per list once a server has more domains than the domain descriptor cache holds.
+     */
+    public List<ListDefinition> getListsWithAttachmentFields()
+    {
+        Set<String> attachmentUris = PropertyType.ATTACHMENT.getRecognizedURIs();
+        SqlDialect dialect = getListMetadataSchema().getSqlDialect();
+        SQLFragment sql = SQLFragment.unsafe("SELECT l.* FROM ").append(getListMetadataTable(), "l")
+            .unsafeAppend(" WHERE EXISTS (SELECT 1 FROM ").append(OntologyManager.getTinfoPropertyDomain(), "pdm")
+            .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoPropertyDescriptor(), "pd")
+            .unsafeAppend(" ON pd.PropertyId = pdm.PropertyId WHERE pdm.DomainId = l.DomainId AND (")
+            .appendInClause(SQLFragment.unsafe("pd.RangeURI"), attachmentUris, dialect)
+            .unsafeAppend(" OR ")
+            .appendInClause(SQLFragment.unsafe("pd.ConceptURI"), attachmentUris, dialect)
+            .unsafeAppend("))");
+
+        return new SqlSelector(getListMetadataSchema(), sql).stream(ListDef.class)
+            .<ListDefinition>map(ListDefinitionImpl::new)
+            // A ConceptURI can override an attachment RangeURI, so confirm the resolved type
+            .filter(list -> list.getDomain() != null && list.getDomain().getProperties().stream().anyMatch(p -> p.getPropertyType() == PropertyType.ATTACHMENT))
+            .toList();
     }
 
     /**
