@@ -212,6 +212,17 @@ public abstract class AbstractActionPermissionTest extends Assert
         }
     }
 
+    public void assertForRequiresLogin(User user, PermissionCheckableAction... actions)
+    {
+        for (PermissionCheckableAction action : actions)
+        {
+            assertPermission(_c, action, user);
+            assertPermission(_c, action, _users.values().toArray(User[]::new));
+
+            assertNoPermission(_c, action, UserManager.getGuestUser());
+        }
+    }
+
     public void assertForReadPermission(User user, PermissionCheckableAction... actions)
     {
         assertForReadPermission(user, false, actions);
