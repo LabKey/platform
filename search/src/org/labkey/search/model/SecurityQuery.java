@@ -99,7 +99,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 
 public class SecurityQuery extends Query
 {
@@ -150,6 +149,34 @@ public class SecurityQuery extends Query
             for (SearchCategory category : categories)
                 _categoryContainers.put(category.getName(), permittedContainerIds);
         });
+    }
+
+    /**
+     * What determines who can find a document. Indexed with each one as containerId|category[|resourceId], so changing
+     * the format requires a reindex. SecurityQuery checks a single category; a list of them would need only base Read.
+     */
+    record SecurityContext(String containerId, @Nullable String category, @Nullable String resourceId)
+    {
+        SecurityContext
+        {
+            category = StringUtils.trimToNull(category);
+            resourceId = StringUtils.trimToNull(resourceId);
+
+            // The container's own ID adds nothing to the container check
+            if (containerId.equals(resourceId))
+                resourceId = null;
+        }
+
+        static SecurityContext parse(String encoded)
+        {
+            String[] parts = StringUtils.splitPreserveAllTokens(encoded.trim(), '|');
+            return new SecurityContext(parts[0], parts.length > 1 ? parts[1] : null, parts.length > 2 ? parts[2] : null);
+        }
+
+        String encode()
+        {
+            return containerId + "|" + StringUtils.defaultString(category) + (null != resourceId ? "|" + resourceId : "");
+        }
     }
 
     record CategoryPermissions(Map<Class<? extends Permission>, Collection<SearchCategory>> categoriesByPermission, Set<String> baseReadCategoryNames){}
@@ -251,7 +278,7 @@ public class SecurityQuery extends Query
             try
             {
                 _iTimer.setPhase(SearchService.SEARCH_PHASE.applySecurityFilter);
-                readable = isReadable(securityContext.utf8ToString());
+                readable = isReadable(SecurityContext.parse(securityContext.utf8ToString()));
             }
             finally
             {
@@ -266,24 +293,18 @@ public class SecurityQuery extends Query
         return readable;
     }
 
-    private boolean isReadable(String securityContext)
+    private boolean isReadable(SecurityContext context)
     {
-        // SecurityContext is usually just a container ID and a string of categories, but in some cases it adds a resource ID.
-        String[] parts = StringUtils.split(securityContext.trim(), "|");
-        String containerId = parts[0];
-        String categories = parts.length > 1 ? parts[1] : null;
-        String resourceId = parts.length > 2 ? parts[2] : null;
-
         // Must have read permission on the container (always). Must also have read permissions on resource ID, if non-null.
-        return isReadable(containerId, categories) && (null == resourceId || canReadResource(resourceId, containerId));
+        return isReadable(context.containerId(), context.category()) && (null == context.resourceId() || canReadResource(context.resourceId(), context.containerId()));
     }
 
-    private boolean isReadable(String containerId, @Nullable String categories)
+    private boolean isReadable(String containerId, @Nullable String category)
     {
-        if (StringUtils.isEmpty(categories) || !_categoryContainers.containsKey(categories))
+        if (null == category || !_categoryContainers.containsKey(category))
             return _containerIds.containsKey(containerId);
         else
-            return _categoryContainers.get(categories).contains(containerId);
+            return _categoryContainers.get(category).contains(containerId);
     }
 
     private boolean canReadResource(String resourceId, String containerId)
@@ -450,6 +471,23 @@ public class SecurityQuery extends Query
                 assertEquals(c.name(), c.byPermission(), byPermission);
             }
         }
+
+        /** Existing indexes hold these strings, so a change to them requires a reindex */
+        @Test
+        public void testSecurityContextFormat()
+        {
+            Map.of(
+                new SecurityContext("c", "wiki", null), "c|wiki",
+                new SecurityContext("c", "wiki", "r"), "c|wiki|r",
+                new SecurityContext("c", null, null), "c|",
+                new SecurityContext("c", null, "r"), "c||r"
+            ).forEach((context, encoded) -> {
+                assertEquals(encoded, context.encode());
+                assertEquals(encoded, context, SecurityContext.parse(encoded));
+            });
+            assertEquals("Redundant resource ID", "c|wiki", new SecurityContext("c", "wiki", "c").encode());
+            assertEquals("No category", new SecurityContext("c", null, null), SecurityContext.parse("c"));
+        }
     }
 
     public static class FilterTestCase extends Assert
@@ -465,16 +503,16 @@ public class SecurityQuery extends Query
         /** One document of each kind is indexed in every test folder */
         private enum DocKind
         {
-            BASE(c -> c.getId() + "|" + BASE_CATEGORY.getName()),
-            INSERT(c -> c.getId() + "|" + INSERT_CATEGORY.getName()),
-            UNKNOWN_CATEGORY(c -> c.getId() + "|notARegisteredCategory"),
-            NO_CATEGORY(Container::getId);
+            BASE(BASE_CATEGORY.getName()),
+            INSERT(INSERT_CATEGORY.getName()),
+            UNKNOWN_CATEGORY("notARegisteredCategory"),
+            NO_CATEGORY(null);
 
-            private final Function<Container, String> _securityContext;
+            private final String _category;
 
-            DocKind(Function<Container, String> securityContext)
+            DocKind(@Nullable String category)
             {
-                _securityContext = securityContext;
+                _category = category;
             }
 
             String getId(Container c)
@@ -534,7 +572,7 @@ public class SecurityQuery extends Query
                 {
                     for (Container c : getAllFolders())
                         for (DocKind kind : DocKind.values())
-                            addDocument(writer, kind.getId(c), kind._securityContext.apply(c));
+                            addDocument(writer, kind.getId(c), new SecurityContext(c.getId(), kind._category, null));
 
                     for (ResourceDoc doc : ResourceDoc.values())
                     {
@@ -544,7 +582,7 @@ public class SecurityQuery extends Query
                             case RESTRICTED_FOLDER_RESOURCE -> _restricted.getId();
                             case NON_CONTAINER_RESOURCE -> GUID.makeGUID();
                         };
-                        addDocument(writer, doc.name(), DocKind.BASE._securityContext.apply(_project) + "|" + resourceId);
+                        addDocument(writer, doc.name(), new SecurityContext(_project.getId(), DocKind.BASE._category, resourceId));
                     }
 
                     writer.commit();
@@ -559,11 +597,11 @@ public class SecurityQuery extends Query
             return List.of(_project, _inherited, _editable, _restricted);
         }
 
-        private static void addDocument(IndexWriter writer, String id, String securityContext) throws IOException
+        private static void addDocument(IndexWriter writer, String id, SecurityContext securityContext) throws IOException
         {
             Document doc = new Document();
             doc.add(new StringField(ID_FIELD, id, Field.Store.YES));
-            doc.add(new BinaryDocValuesField(FIELD_NAME.securityContext.name(), new BytesRef(securityContext)));
+            doc.add(new BinaryDocValuesField(FIELD_NAME.securityContext.name(), new BytesRef(securityContext.encode())));
             writer.addDocument(doc);
         }
 

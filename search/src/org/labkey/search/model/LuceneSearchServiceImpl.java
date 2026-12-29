@@ -235,7 +235,7 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
         summary,
         url,
         container,        // Used as stored field in documents (used for low volume purposes, delete and results display). See securityContext below.
-        securityContext,  // Stored in DocValues and used in SecurityQuery, which filters every search query. Format is <containerId>(|<resourceId>), where resourceId is optional (and rarely used)
+        securityContext,  // Stored in DocValues and used in SecurityQuery, which filters every search query. See SecurityQuery.SecurityContext for the format.
         uniqueId,
         navtrail,
         jsonData,
@@ -907,10 +907,8 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
 
             // === Store security context in DocValues field ===
             String resourceId = (String)props.get(PROPERTY.securableResourceId.toString());
-            String securityContext = r.getContainerId()
-                    + "|" + props.get(PROPERTY.categories.toString()) // multiple categories are separated by spaces, but we shouldn't need to distinguish here
-                    + (null != resourceId && !resourceId.equals(r.getContainerId().toString()) ? "|" + resourceId : "");
-            doc.add(new BinaryDocValuesField(FIELD_NAME.securityContext.toString(), new BytesRef(securityContext)));
+            SecurityQuery.SecurityContext securityContext = new SecurityQuery.SecurityContext(r.getContainerId().toString(), (String)props.get(PROPERTY.categories.toString()), resourceId);
+            doc.add(new BinaryDocValuesField(FIELD_NAME.securityContext.toString(), new BytesRef(securityContext.encode())));
 
             // === Custom properties: Index and analyze, but don't store
             for (Map.Entry<String, ?> entry : props.entrySet())
