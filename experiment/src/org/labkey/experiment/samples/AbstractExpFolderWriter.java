@@ -19,8 +19,6 @@ import org.labkey.api.admin.BaseFolderWriter;
 import org.labkey.api.admin.FolderExportContext;
 import org.labkey.api.admin.LoggerGetter;
 import org.labkey.api.assay.TsvDataHandler;
-import org.labkey.api.attachments.AttachmentParent;
-import org.labkey.api.attachments.AttachmentService;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.data.ColumnHeaderType;
 import org.labkey.api.data.ColumnInfo;
@@ -45,8 +43,6 @@ import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.api.ColumnExporter;
 import org.labkey.api.exp.api.ExperimentService;
-import org.labkey.api.exp.property.DomainProperty;
-import org.labkey.api.exp.query.ExpDataClassDataTable;
 import org.labkey.api.exp.query.ExpMaterialTable;
 import org.labkey.api.exp.query.SamplesSchema;
 import org.labkey.api.exp.xar.LSIDRelativizer;
@@ -55,24 +51,15 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.security.User;
 import org.labkey.api.util.ExceptionUtil;
-import org.labkey.api.util.FileNameUniquifier;
-import org.labkey.api.util.FileUtil;
 import org.labkey.api.writer.VirtualFile;
 import org.labkey.experiment.api.AliasInsertHelper;
-import org.labkey.experiment.api.ExpDataClassAttachmentParent;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.PrintWriter;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -240,62 +227,6 @@ public abstract class AbstractExpFolderWriter extends BaseFolderWriter implement
     protected boolean isExportable(ColumnInfo col)
     {
         return col.getPHI().isExportLevelAllowed(_exportPhiLevel);
-    }
-
-    protected void writeAttachments(Container c, TableInfo tinfo, VirtualFile dir) throws SQLException, IOException
-    {
-        List<ColumnInfo> attachmentCols = new ArrayList<>();
-        for (DomainProperty prop : tinfo.getDomain().getProperties())
-        {
-            if (prop.getPropertyDescriptor().getPropertyType() == PropertyType.ATTACHMENT)
-            {
-                ColumnInfo col = tinfo.getColumn(prop.getName());
-
-                if (isExportable(col))
-                    attachmentCols.add(col);
-            }
-        }
-
-        if (!attachmentCols.isEmpty())
-        {
-            VirtualFile tableDir = dir.getDir(tinfo.getName());
-            Map<String, FileNameUniquifier> uniquifiers = new HashMap<>();
-            List<ColumnInfo> selectColumns = new ArrayList<>();
-
-            selectColumns.add(tinfo.getColumn(FieldKey.fromParts(ExpDataClassDataTable.Column.LSID)));
-            selectColumns.addAll(attachmentCols);
-
-            for (ColumnInfo col : attachmentCols)
-                uniquifiers.put(col.getName(), new FileNameUniquifier());
-
-            try (ResultSet rs = QueryService.get().getSelectBuilder(tinfo).columns(selectColumns).select())
-            {
-                while (rs.next())
-                {
-                    Lsid lsid = Lsid.parse(rs.getString(1));
-                    AttachmentParent attachmentParent = new ExpDataClassAttachmentParent(c, lsid);
-                    int attachmentCol = 2;
-
-                    for (ColumnInfo col : attachmentCols)
-                    {
-                        String filename = rs.getString(attachmentCol++);
-
-                        // Item might not have an attachment in this column
-                        if (filename == null)
-                            continue;
-
-                        String columnName = col.getName();
-                        VirtualFile columnDir = tableDir.getDir(columnName);
-                        FileNameUniquifier uniquifier = uniquifiers.get(columnName);
-
-                        try (InputStream is = AttachmentService.get().getInputStream(attachmentParent, filename); OutputStream os = columnDir.getOutputStream(uniquifier.uniquify(filename)))
-                        {
-                            FileUtil.copyData(is, os);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private static class SampleTypeAliasColumnFactory extends AbstractAliasColumnFactory

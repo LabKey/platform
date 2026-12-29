@@ -16,6 +16,7 @@
 
 package org.labkey.api.data;
 
+import org.apache.commons.beanutils.ConversionException;
 import org.apache.commons.collections4.MultiValuedMap;
 import org.apache.commons.collections4.multimap.ArrayListValuedHashMap;
 import org.apache.commons.lang3.StringUtils;
@@ -74,6 +75,7 @@ import org.labkey.api.util.Pair;
 import org.labkey.api.util.SimpleNamedObject;
 import org.labkey.api.util.StringExpression;
 import org.labkey.api.util.StringExpressionFactory;
+import org.labkey.api.util.ValueUtil;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.ViewContext;
@@ -465,40 +467,55 @@ abstract public class AbstractTableInfo implements TableInfo, AuditConfigurable,
             titleColumnInfo = getColumn(titleColumn);
         }
 
-        if (columnName == null)
+        // The single-PK default ignores the filters
+        return getSelectList(getSelectListKeyColumn(columnName), columnName == null ? Collections.emptyList() : filters, maxRows, titleColumnInfo);
+    }
+
+    /** Select list entries for just these keys, unsorted; keys that don't convert to the key column's type are skipped */
+    public @NotNull NamedObjectList getSelectList(@Nullable String columnName, @Nullable String titleColumn, @NotNull Collection<?> keys)
+    {
+        ColumnInfo keyColumn = getSelectListKeyColumn(columnName);
+        ColumnInfo title = getSelectListTitleColumn(titleColumn != null ? getColumn(titleColumn) : null);
+        if (keyColumn == null || title == null)
+            return new NamedObjectList();
+
+        Set<Object> converted = new HashSet<>();
+        for (Object key : keys)
         {
-            List<ColumnInfo> pkColumns = getPkColumns();
-            if (pkColumns.size() != 1)
-                return new NamedObjectList();
-
-            return getSelectList(pkColumns.getFirst(), Collections.emptyList(), maxRows, titleColumnInfo);
+            try
+            {
+                converted.add(keyColumn.getJdbcType().convert(key));
+            }
+            catch (ConversionException ignored)
+            {
+            }
         }
+        if (converted.isEmpty())
+            return new NamedObjectList();
 
-        ColumnInfo column = getColumn(columnName);
-        return getSelectList(column, filters, maxRows, titleColumnInfo);
+        return selectList(keyColumn, title, new SimpleFilter(keyColumn.getFieldKey(), converted, CompareType.IN), null, MAX_SELECT_LIST);
+    }
+
+    private @Nullable ColumnInfo getSelectListKeyColumn(@Nullable String columnName)
+    {
+        if (columnName != null)
+            return getColumn(columnName);
+        List<ColumnInfo> pkColumns = getPkColumns();
+        return pkColumns.size() == 1 ? pkColumns.getFirst() : null;
+    }
+
+    private @Nullable ColumnInfo getSelectListTitleColumn(@Nullable ColumnInfo titleColumnInfo)
+    {
+        return titleColumnInfo != null ? titleColumnInfo : getColumn(getTitleColumn());
     }
 
     private @NotNull NamedObjectList getSelectList(ColumnInfo firstColumn, List<FilterType> filters, Integer maxRows, ColumnInfo titleColumnInfo)
     {
-        final NamedObjectList ret = new NamedObjectList();
         if (firstColumn == null)
-            return ret;
-        ColumnInfo titleColumn = titleColumnInfo != null ? titleColumnInfo : getColumn(getTitleColumn());
+            return new NamedObjectList();
+        ColumnInfo titleColumn = getSelectListTitleColumn(titleColumnInfo);
         if (titleColumn == null)
-            return ret;
-
-        List<ColumnInfo> cols;
-        final int titleIndex;
-        if (!(firstColumn.equals(titleColumn)))
-        {
-            cols = List.of(firstColumn, titleColumn);
-            titleIndex = 2;
-        }
-        else
-        {
-            cols = List.of(firstColumn);
-            titleIndex = 1;
-        }
+            return new NamedObjectList();
 
         SimpleFilter filter = null;
         try
@@ -513,8 +530,14 @@ abstract public class AbstractTableInfo implements TableInfo, AuditConfigurable,
         sort.insertSortColumn(titleColumn.getFieldKey(), titleColumn.getSortDirection());
 
         // If no maxRows is specified, use the default MAX_SELECT_LIST
-        if (maxRows == null)
-            maxRows = MAX_SELECT_LIST;
+        return selectList(firstColumn, titleColumn, filter, sort, maxRows != null ? maxRows : MAX_SELECT_LIST);
+    }
+
+    private @NotNull NamedObjectList selectList(ColumnInfo firstColumn, ColumnInfo titleColumn, @Nullable SimpleFilter filter, @Nullable Sort sort, int maxRows)
+    {
+        final NamedObjectList ret = new NamedObjectList();
+        List<ColumnInfo> cols = firstColumn.equals(titleColumn) ? List.of(firstColumn) : List.of(firstColumn, titleColumn);
+        final int titleIndex = cols.size();
 
         TableSelector ts = new TableSelector(this, cols, filter, sort).setMaxRows(maxRows);
         try (TableResultSet rs = ts.getResultSet(true))
@@ -1934,9 +1957,19 @@ abstract public class AbstractTableInfo implements TableInfo, AuditConfigurable,
                 columns.addAll(managedColumns.update());
             else
                 columns.addAll(managedColumns.insert());
+
+            // A routed MERGE batch mixes insert and update rows
+            if (insertOption.mergeRows && trigger.isMergeRoutedByExistingRecord())
+                columns.addAll(managedColumns.update());
         }
 
         return columns.isEmpty() ? null : columns;
+    }
+
+    /** True when a MERGE into this table fires update hooks for rows that already exist. */
+    public boolean isMergeRoutedByExistingRecord(@Nullable Container c)
+    {
+        return getTriggers(c).stream().anyMatch(Trigger::isMergeRoutedByExistingRecord);
     }
 
     private Collection<Trigger> _triggers = null;
@@ -2025,6 +2058,7 @@ abstract public class AbstractTableInfo implements TableInfo, AuditConfigurable,
         errors.setRowNumber(rowNumber);
 
         Collection<Trigger> triggers = getTriggers(c);
+        Map<String, Object> storedRow = existingRecord == null || existingRecord.isEmpty() ? null : new CaseInsensitiveHashMap<>(existingRecord);
 
         // Wrap the row once before the loop
         DeltaTrackingMap<Object> trackedRow = null;
@@ -2050,7 +2084,7 @@ abstract public class AbstractTableInfo implements TableInfo, AuditConfigurable,
             if (trackedRow != null && script.isManagedColumnsEnabled())
             {
                 var managed = script.getManagedColumns();
-                var managedCols = managed != null ? managed.getColumns(type) : null;
+                var managedCols = managed != null ? managed.getColumns(script.getRowEvent(type, insertOption, existingRecord)) : null;
 
                 // Verify the trigger did not add or remove columns that are not managed
                 if (trackedRow.hasStructuralChanges())
@@ -2067,6 +2101,13 @@ abstract public class AbstractTableInfo implements TableInfo, AuditConfigurable,
                             added.removeAll(managed.ignored());
                             removed.removeAll(managed.ignored());
                         }
+                    }
+
+                    // Copying a stored value into the row, e.g. oldRow into a MERGE row, changes nothing the write would lose
+                    if (storedRow != null)
+                    {
+                        DeltaTrackingMap<Object> row = trackedRow;
+                        added.removeIf(col -> storedRow.containsKey(col) && ValueUtil.valuesEqual(storedRow.get(col), row.get(col)));
                     }
 
                     if (!added.isEmpty() || !removed.isEmpty())

@@ -298,15 +298,26 @@ public class Table
         }
     }
 
-    // Careful: Caller must track and clean up parameters (e.g., close InputStreams) after execution is complete
+    /** Careful: Caller must track and clean up parameters (e.g., close InputStreams) after execution is complete
+     * @deprecated use batchExecute(DbSchema, SQLFragment, Iterable&lt;? extends Collection<?>>)
+     */
+    @Deprecated
     public static void batchExecute(DbSchema schema, String sql, Iterable<? extends Collection<?>> paramList) throws SQLException
+    {
+        SQLFragment sqlf = new SQLFragment();
+        sqlf.setSqlUnsafe(sql);
+        batchExecute(schema, sqlf, paramList);
+    }
+
+    // Careful: Caller must track and clean up parameters (e.g., close InputStreams) after execution is complete
+    public static void batchExecute(DbSchema schema, SQLFragment sql, Iterable<? extends Collection<?>> paramList) throws SQLException
     {
         Connection conn = schema.getScope().getConnection();
         PreparedStatement stmt = null;
 
         try (Parameter.ParameterList jdbcParameters = new Parameter.ParameterList())
         {
-            stmt = conn.prepareStatement(sql);
+            stmt = conn.prepareStatement(sql.getSQL());
             int paramCounter = 0;
             for (Collection<?> params : paramList)
             {
@@ -340,14 +351,14 @@ public class Table
         }
     }
 
-    static void batchExecute1String(DbSchema schema, String sql, Iterable<String> paramList) throws SQLException
+    static void batchExecute1String(DbSchema schema, SQLFragment sql, Iterable<String> paramList) throws SQLException
     {
         Connection conn = schema.getScope().getConnection();
         PreparedStatement stmt = null;
 
         try
         {
-            stmt = conn.prepareStatement(sql);
+            stmt = conn.prepareStatement(sql.getRawSQL());
             int paramCounter = 0;
             for (String s : paramList)
             {
@@ -370,7 +381,7 @@ public class Table
                     e = e.getNextException();
             }
 
-            logException(new SQLFragment(sql), conn, e, Level.WARN);
+            logException(sql, conn, e, Level.WARN);
             throw(e);
         }
         finally
@@ -379,17 +390,17 @@ public class Table
         }
     }
 
-    public static void batchExecute1Integer(DbSchema schema, @NotNull String sql1, @Nullable String sql100, List<Integer> paramList) throws SQLException
+    public static void batchExecute1Integer(DbSchema schema, @NotNull SQLFragment sql1, @Nullable SQLFragment sql100, List<Integer> paramList) throws SQLException
     {
         _batchExecute1Integer(Integer.class, schema, sql1, sql100, paramList);
     }
 
-    public static void batchExecute1Long(DbSchema schema, @NotNull String sql1, @Nullable String sql100, List<Long> paramList) throws SQLException
+    public static void batchExecute1Long(DbSchema schema, @NotNull SQLFragment sql1, @Nullable SQLFragment sql100, List<Long> paramList) throws SQLException
     {
         _batchExecute1Integer(Long.class, schema, sql1, sql100, paramList);
     }
 
-    public static <T> void _batchExecute1Integer(Class<T> clazz, DbSchema schema, @NotNull String sql1, @Nullable String sql100, List<T> paramList) throws SQLException
+    public static <T> void _batchExecute1Integer(Class<T> clazz, DbSchema schema, @NotNull SQLFragment sql1, @Nullable SQLFragment sql100, List<T> paramList) throws SQLException
     {
         boolean useInteger = clazz == Integer.class;
 
@@ -403,7 +414,7 @@ public class Table
                 int outerIndex = 0;
                 if (null != sql100 && paramList.size() >= 100)
                 {
-                    try (PreparedStatement stmt100 = conn.prepareStatement(sql100))
+                    try (PreparedStatement stmt100 = conn.prepareStatement(sql100.getRawSQL()))
                     {
                         for (; outerIndex < paramList.size() - 100; outerIndex += 100)
                         {
@@ -434,7 +445,7 @@ public class Table
                 }
 
                 // insert by 1's
-                try (PreparedStatement stmt1 = conn.prepareStatement(sql1))
+                try (PreparedStatement stmt1 = conn.prepareStatement(sql1.getRawSQL()))
                 {
                     for (int index = outerIndex; index < paramList.size(); index++)
                     {
@@ -466,7 +477,7 @@ public class Table
                         e = e.getNextException();
                 }
 
-                logException(new SQLFragment(sql1), conn, e, Level.WARN);
+                logException(sql1, conn, e, Level.WARN);
                 throw (e);
             }
         }
@@ -833,7 +844,7 @@ public class Table
         SQLFragment columnSQL = new SQLFragment();
         SQLFragment valueSQL = new SQLFragment();
         ColumnInfo autoIncColumn = null;
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ", ");
 
         //noinspection unchecked
         Map<String, Object> fields = fieldsIn instanceof Map ?
@@ -868,7 +879,7 @@ public class Table
                 throw new RuntimeValidationException("A value is required for field '" + column.getName() + "'", column.getName());
             }
 
-            columnSQL.append(comma);
+            columnSQL.append(comma.next());
             columnSQL.appendIdentifier(column.getSelectIdentifier());
             valueSQL.append(comma);
             if (null == value || value instanceof String s && s.isEmpty())
@@ -892,10 +903,9 @@ public class Table
                 else
                     valueSQL.add(new Parameter.TypedValue(value, column.getJdbcType()));
             }
-            comma = ", ";
         }
 
-        if (comma.isEmpty())
+        if (columnSQL.isEmpty())
         {
             // NO COLUMNS TO INSERT
             throw new IllegalArgumentException("Table.insert called with no column data. table=" + table + " object=" + fieldsIn);
@@ -980,7 +990,7 @@ public class Table
 
         SQLFragment setSQL = new SQLFragment();
         SQLFragment whereSQL = new SQLFragment();
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ", ");
 
         // UNDONE -- rowVersion
         List<ColumnInfo> columnPK;
@@ -1016,22 +1026,21 @@ public class Table
             }
         }
 
-        String whereAND = "WHERE ";
+        SQLFragment.SqlSeparator whereAND = SQLFragment.sep("WHERE ", " AND ");
 
         if (null != filter)
         {
             SQLFragment fragment = filter.getSQLFragment(table.getSqlDialect(), null, createMetaDataNameMap(table));
             whereSQL.append(fragment);
-            whereAND = " AND ";
+            whereAND.next();
         }
 
         for (ColumnInfo col : columnPK)
         {
-            whereSQL.append(whereAND);
+            whereSQL.append(whereAND.next());
             whereSQL.appendIdentifier(col.getSelectIdentifier());
             whereSQL.unsafeAppend("=?");
             whereSQL.add(keys.get(col.getName()), col.getJdbcType());
-            whereAND = " AND ";
         }
 
         //noinspection unchecked
@@ -1052,11 +1061,10 @@ public class Table
                 SQLFragment expr = column.getVersionUpdateExpression();
                 if (null != expr)
                 {
-                    setSQL.append(comma);
+                    setSQL.append(comma.next());
                     setSQL.appendIdentifier(column.getSelectIdentifier());
                     setSQL.unsafeAppend("=");
                     setSQL.append(expr);
-                    comma = ", ";
                     hasFieldsToSet = true;
                     continue;
                 }
@@ -1067,16 +1075,15 @@ public class Table
                 // CONSIDER column.isImportHash()
                 if (DataIntegrationService.Columns.TransformImportHash.getColumnName().equals(column.getName()))
                 {
-                    setSQL.append(comma);
+                    setSQL.append(comma.next());
                     setSQL.appendIdentifier(column.getSelectIdentifier());
                     setSQL.unsafeAppend("=NULL");
-                    comma = ", ";
                 }
                 continue;
             }
 
             Object value = fields.get(column.getName());
-            setSQL.append(comma);
+            setSQL.append(comma.next());
             setSQL.appendIdentifier(column.getSelectIdentifier());
             setSQL.unsafeAppend("=");
 
@@ -1102,7 +1109,6 @@ public class Table
                     setSQL.add(new Parameter.TypedValue(value, column.getJdbcType()));
             }
 
-            comma = ", ";
             hasFieldsToSet = true;
         }
 
@@ -1232,7 +1238,7 @@ public class Table
         assert assertInDb(table);
         SqlExecutor sqlExecutor = new SqlExecutor(table.getSchema());
 
-        return sqlExecutor.execute("DELETE FROM " + table.getSelectName());
+        return sqlExecutor.execute(SQLFragment.unsafe("DELETE FROM ").append(table));
     }
 
     public static int delete(TableInfo table, Filter filter)
@@ -1247,8 +1253,9 @@ public class Table
     public static void truncate(TableInfo table)
     {
         assert assertInDb(table);
-        SqlExecutor sqlExecutor = new SqlExecutor(table.getSchema());
-        sqlExecutor.execute(table.getSqlDialect().getTruncateSql(table.getSelectName()));
+        SQLFragment sql = new SQLFragment();
+        sql.setSqlUnsafe(table.getSqlDialect().getTruncateSql(table.getSelectName()));
+        new SqlExecutor(table.getSchema()).execute(sql);
     }
 
     public static SQLFragment getSelectSQL(TableInfo table, @Nullable Collection<ColumnInfo> columns, @Nullable Filter filter, @Nullable Sort sort)
@@ -1295,7 +1302,7 @@ public class Table
     {
         SQLFragment sqlSelect = getSelectSQL(tinfo, null, null, null);
         SQLFragment sqlSelectInto = new SQLFragment();
-        sqlSelectInto.unsafeAppend("SELECT * INTO ").append(tableName).unsafeAppend(" FROM (");
+        sqlSelectInto.unsafeAppend("SELECT * INTO ").appendIdentifier(tableName).unsafeAppend(" FROM (");
         sqlSelectInto.append(sqlSelect);
         sqlSelectInto.unsafeAppend(") _from_");
 
@@ -1552,7 +1559,7 @@ public class Table
 
             aggregateMap = new TableSelector(tinfo, Collections.emptyList(), null, null).getAggregates(aggregates);
 
-            String sql =
+            SQLFragment sql = SQLFragment.unsafe(
                 """
                 SELECT CAST(COUNT(*) AS BIGINT) AS CountStar,
                 CAST(COUNT(C.RowId) AS BIGINT) AS CountRowId,
@@ -1570,7 +1577,7 @@ public class Table
                 MIN(C.Name) AS MinName
                 FROM core.Containers C
                 LEFT OUTER JOIN core.Containers P ON C.parent = P.entityid
-                """;
+                """);
             Map<String, Object> expected = new SqlSelector(tinfo.getSchema(), sql).getMap();
 
             verifyAggregates(expected, aggregateMap);
@@ -1729,18 +1736,18 @@ public class Table
 
         SQLFragment sqlfWhere = new SQLFragment();
         sqlfWhere.unsafeAppend("\nWHERE " );
-        String and = "";
+        SQLFragment.SqlSeparator and = SQLFragment.sep("", " AND ");
         for (int i=0 ; i<columnPK.size() ; i++)
         {
             ColumnInfo pk = columnPK.get(i);
             Parameter p = paramPK.get(i);
-            sqlfWhere.append(and); and = " AND ";
+            sqlfWhere.append(and.next());
             sqlfWhere.appendIdentifier(pk.getSelectIdentifier()).unsafeAppend("=?");
             sqlfWhere.add(p);
         }
         if (null != table.getColumn("container"))
         {
-            sqlfWhere.append(and);
+            sqlfWhere.append(and.next());
             sqlfWhere.unsafeAppend("container=?");
             sqlfWhere.add(paramContainer);
         }
@@ -1900,7 +1907,7 @@ public class Table
 
             assertFalse(dic.getErrors().hasErrors());
 
-            new SqlExecutor(testTable.getSchema()).execute("DELETE FROM test.testtable WHERE EntityId = '" + extract.guid + "'");
+            new SqlExecutor(testTable.getSchema()).execute(SQLFragment.unsafe("DELETE FROM test.testtable WHERE EntityId = ").appendValue(extract.guid, testTable.getSqlDialect()));
         }
     }
 

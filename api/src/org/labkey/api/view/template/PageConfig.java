@@ -135,7 +135,7 @@ public class PageConfig
 
     private final HttpServletRequest _request;
     private final AtomicInteger _uid;       // request counter
-    private final String _sid;              // session counter value
+    private String _sid;                    // session counter value, assigned on first use
 
     private final LinkedHashSet<ClientDependency> _resources = new LinkedHashSet<>();
     private final MultiValuedMap<String, String> _meta = new ArrayListValuedHashMap<>();
@@ -169,8 +169,6 @@ public class PageConfig
         UniqueID.initializeRequestScopedUID(_request);
 
         _uid = (AtomicInteger)_request.getAttribute(ViewServlet.REQUEST_UID_COUNTER);
-        // kinda random looking hex value, but takes a while to repeat
-        _sid = String.format("%04x", UniqueID.getSessionScopedUID(_request));
     }
 
     public PageConfig(HttpServletRequest request, String title)
@@ -593,6 +591,9 @@ public class PageConfig
     {
         if (!ID_PREFIX_PATTERN.matcher(prefix).matches())
             throw new IllegalArgumentException("Invalid element id prefix: " + prefix);
+        // kinda random looking hex value, but takes a while to repeat. Not assigned in the constructor, since serving static content must not create a session.
+        if (null == _sid)
+            _sid = String.format("%04x", UniqueID.getSessionScopedUID(_request));
         return prefix + _sid + _uid.incrementAndGet(); // we can concatenate without a separator because _sid is fixed width
     }
 

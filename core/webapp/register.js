@@ -9,6 +9,20 @@
     function onReady() {
         // on document ready
         $('.register-btn').click(registerUser);
+        // Enter submits the form natively, which would reload the page
+        $('form[name="register"]').submit(function (e) {
+            e.preventDefault();
+            registerUser();
+        });
+        $('#reload').click(function (e) {
+            e.preventDefault();
+            reloadKaptcha();
+        });
+    }
+
+    // The server issues new text only for a query string it has not just served.
+    function reloadKaptcha() {
+        $('#kaptcha-img').attr('src', LABKEY.contextPath + '/kaptcha.jpg?ts=' + Date.now());
     }
 
     function registerUser() {
@@ -36,12 +50,16 @@
                 else
                 {
                     document.getElementById('errors').innerHTML = "Unknown error in creating account or sending email.  Please contact your administrator.";
+                    reloadKaptcha();
+                    $('#kaptchaText').val('');
                 }
             }, this),
             failure: LABKEY.Utils.getCallbackWrapper(function (response) {
                 if(document.getElementById('errors') && response && response.exception) {
                     document.getElementById('errors').innerHTML = response.exception;
                 }
+                reloadKaptcha();
+                $('#kaptchaText').val('');
             }, this)
         });
     }

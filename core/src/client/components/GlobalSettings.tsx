@@ -21,6 +21,11 @@ const LOGIN_ATTEMPT_RESET_TIME_OPTIONS = ['5', '10', '30', '60'];
 
 const FIELD_DATA: GlobalSettingFieldData[] = [
     {
+        name: 'AllowGuestAccess',
+        text: 'Allow guest access',
+        tip: 'Users who have not signed in can access the server with the permissions granted to the Guests group. When unchecked, users must sign in or provide an API key.',
+    },
+    {
         name: 'SelfRegistration',
         text: 'Allow self sign up',
         tip: 'Users are able to register for accounts when using database authentication. Use caution when enabling this if you have enabled sending email to non-users.',

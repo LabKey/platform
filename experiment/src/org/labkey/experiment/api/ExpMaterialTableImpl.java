@@ -19,6 +19,7 @@ package org.labkey.experiment.api;
 import org.apache.commons.collections4.ListUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.math3.util.Precision;
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
@@ -52,6 +53,7 @@ import org.labkey.api.data.ForeignKey;
 import org.labkey.api.data.ImportAliasable;
 import org.labkey.api.data.JdbcType;
 import org.labkey.api.data.MaterializedQueryHelper;
+import org.labkey.api.data.MaterializedQueryHelper.Index;
 import org.labkey.api.data.MutableColumnInfo;
 import org.labkey.api.data.PHI;
 import org.labkey.api.data.PropertyStorageSpec;
@@ -175,6 +177,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -1469,7 +1472,9 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
         }
     }
 
-    static final BlockingCache<String,_MaterializedQueryHelper> _materializedQueries = CacheManager.getBlockingCache(String.class, CacheManager.UNLIMITED, 8 * CacheManager.DAY, "materialized sample types", null);
+    public static final String MATERIALIZE_AT_STARTUP_FLAG = "materializeSampleTypesAtStartup";
+
+    static final BlockingCache<String,_MaterializedQueryHelper> _materializedQueries = CacheManager.getBlockingCache(String.class, CacheManager.UNLIMITED, 15 * CacheManager.DAY, "materialized sample types", null);
     static final Map<String, InvalidationCounters> _invalidationCounters = Collections.synchronizedMap(new HashMap<>());
     static final AtomicBoolean initializedListeners = new AtomicBoolean(false);
 
@@ -1674,7 +1679,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
     }
 
     /** Look up (or build and cache) the {@link _MaterializedQueryHelper} for this table's sample type. Caller must ensure {@code _ss != null}. */
-    private _MaterializedQueryHelper getOrCreateMQH()
+    _MaterializedQueryHelper getOrCreateMQH()
     {
         return _materializedQueries.get(_ss.getLSID(), null, (_, _) ->
         {
@@ -1692,13 +1697,14 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 .unlogged(true)
                 // RowId and Container are used in many places so ensure they're created before use. Other indices can
                 // be added as a followup step
-                .addIndex("CREATE UNIQUE INDEX uq_${NAME}_rowid ON temp.${NAME} (rowid)")
-                .addIndex("CREATE INDEX idx_${NAME}_container ON temp.${NAME} (container)")
-                .addDeferredIndex("CREATE INDEX idx_${NAME}_root ON temp.${NAME} (rootmaterialrowid)")
+                .addIndex(Index.uniqueOn("rowid"))
+                .addIndex(Index.on("container"))
+                .addDeferredIndex(Index.on("rootmaterialrowid"))
                 // Deferred despite being UNIQUE. Source data guarantees uniqueness, and this is very expensive to build
-                .addDeferredIndex("CREATE UNIQUE INDEX uq_${NAME}_lsid ON temp.${NAME} (lsid)");
+                .addDeferredIndex(Index.uniqueOn("lsid"))
+                .addDeferredIndex(Index.on("name"));
 
-            getDomainIndexDdl().forEach(builder::addDeferredIndex);
+            getDomainIndexes().forEach(builder::addDeferredIndex);
 
             if (isIncrementalUpdateDisabled())
                 builder.addInvalidCheck(() -> String.valueOf(getInvalidateCounters(_ss.getLSID()).update.get()));
@@ -1708,14 +1714,14 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
     }
 
     /**
-     * DDL mirroring the sample type domain's admin-defined indices onto the materialized table. Read from the
+     * Indexes mirroring the sample type domain's admin-defined indices onto the materialized table. Read from the
      * provisioned table's own indices, not {@link Domain#getPropertyIndices()} -- that set is only ever populated by
      * the caller that is saving a domain, so it is empty on a domain read back from the database. Never unique:
      * {@link #getJoinSQL} selects root-scoped columns from the root sample's row, so a value that is unique in the
      * provisioned table repeats across every aliquot sharing that root. PostgreSQL only: SQL Server refuses an index
      * over a column as wide as a default string property, so a mirrored index there would fail the materialization.
      */
-    private List<String> getDomainIndexDdl()
+    private List<Index> getDomainIndexes()
     {
         if (!getExpSchema().getDbSchema().getSqlDialect().isPostgreSQL())
             return List.of();
@@ -1729,7 +1735,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
         if (null == kind)
             return List.of();
 
-        List<String> ddl = new ArrayList<>();
+        List<Index> indexes = new ArrayList<>();
         Set<String> distinctColumnLists = new HashSet<>();
 
         // Seeded with the provisioned columns the builder already indexes above: the kind's own indices (rowid, name)
@@ -1744,7 +1750,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 continue;
 
             List<String> names = new ArrayList<>();
-            List<String> identifiers = new ArrayList<>();
+            List<SQLFragment> identifiers = new ArrayList<>();
 
             for (ColumnInfo indexColumn : index.columns())
             {
@@ -1758,17 +1764,16 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 }
 
                 names.add(column.getName());
-                identifiers.add(column.getSelectIdentifier().getSql().getSQL());
+                identifiers.add(new SQLFragment().appendIdentifier(column.getSelectIdentifier()));
             }
 
             if (names.isEmpty() || !distinctColumnLists.add(indexKey(names)))
                 continue;
 
-            // Ordinal names because ${NAME} is already 33 of the 63 chars Postgres allows before it silently truncates and collides.
-            ddl.add("CREATE INDEX idx_${NAME}_d" + ddl.size() + " ON temp.${NAME} (" + String.join(", ", identifiers) + ")");
+            indexes.add(new Index(false, identifiers));
         }
 
-        return ddl;
+        return indexes;
     }
 
     private static String indexKey(List<String> columnNames)
@@ -1796,6 +1801,40 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
         }
 
         return SQLFragment.unsafe("SELECT * FROM ").append(tempRef);
+    }
+
+    /**
+     * Queue a background build of every sample type's materialized table.
+     * @return the LSIDs of every sample type
+     */
+    public static List<String> materializeAllAsync()
+    {
+        List<String> lsids = new TableSelector(ExperimentService.get().getTinfoSampleType(), Collections.singleton("LSID"), null, null).getArrayList(String.class);
+        _log.info("Queueing materialization of {} sample types", lsids.size());
+
+        for (String lsid : lsids)
+        {
+            if (ContextListener.isShuttingDown())
+                break;
+
+            try
+            {
+                ExpSampleType st = SampleTypeService.get().getSampleType(lsid);
+                if (null == st)
+                    continue;
+
+                TableInfo table = new SamplesSchema(User.getAdminServiceUser(), st.getContainer()).getTable(st, null);
+                if (table instanceof ExpMaterialTableImpl materialTable)
+                    materialTable.getOrCreateMQH().materializeAsync();
+            }
+            // Table construction asserts on some malformed domains; one bad sample type mustn't stop the rest
+            catch (Exception | AssertionError e)
+            {
+                _log.warn("Failed to queue materialization of sample type {}", lsid, e);
+            }
+        }
+
+        return lsids;
     }
 
     /**
@@ -1848,7 +1887,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             @Override
             public _MaterializedQueryHelper build()
             {
-                return new _MaterializedQueryHelper(_lsid, _updateColumns, _prefix, _scope, _select, _uptodate, _supplier, _indexes, _deferredIndexes, _max, _isSelectInto, _unlogged, _traceLabel);
+                return new _MaterializedQueryHelper(_lsid, _updateColumns, _prefix, _scope, _select, _uptodate, _supplier, _indexes, _deferredIndexes, _max, _unlogged, _traceLabel);
             }
         }
 
@@ -1860,17 +1899,28 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             SQLFragment select,
             @Nullable SQLFragment uptodate,
             Supplier<String> supplier,
-            @Nullable Collection<String> indexes,
-            @Nullable Collection<String> deferredIndexes,
+            @Nullable Collection<Index> indexes,
+            @Nullable Collection<Index> deferredIndexes,
             long maxTimeToCache,
-            boolean isSelectIntoSql,
             boolean unlogged,
             @Nullable TraceLabel traceLabel
         )
         {
-            super(prefix, scope, select, uptodate, supplier, indexes, deferredIndexes, maxTimeToCache, isSelectIntoSql, unlogged, traceLabel);
+            super(prefix, scope, select, uptodate, supplier, indexes, deferredIndexes, maxTimeToCache, unlogged, traceLabel);
             this._lsid = lsid;
             this._updateColumns = updateColumns;
+        }
+
+        @Override
+        protected boolean isObsolete()
+        {
+            return _materializedQueries.peek(_lsid) != this;
+        }
+
+        @Override
+        protected boolean isSourceDropped()
+        {
+            return !new TableSelector(ExperimentService.get().getTinfoSampleType(), new SimpleFilter(FieldKey.fromParts("LSID"), _lsid), null).exists();
         }
 
         @Override
@@ -1951,13 +2001,13 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             return StringUtils.defaultIfEmpty(Lsid.parse(_lsid).getObjectId(), _lsid);
         }
 
-        void upsertWithRetry(SQLFragment sql)
+        void upsertWithRetry(Function<SQLFragment, SQLFragment> sql)
         {
             // not actually read-only, but we don't want to start an explicit transaction
             _scope.executeWithRetryReadOnly((_) -> upsert(sql));
         }
 
-        void upsertWithRetry(Materialized m, SQLFragment sql)
+        void upsertWithRetry(Materialized m, Function<SQLFragment, SQLFragment> sql)
         {
             _scope.executeWithRetryReadOnly((_) -> upsert(m, sql));
         }
@@ -1967,8 +2017,8 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
         {
             // Bound by the view's max rowid as a value: given a subquery instead, the planner can't estimate the range
             // and scans the whole provisioned table. The caller's lock keeps the max stable across both statements, so
-            // all three must target that locked view rather than whichever one upsert(SQLFragment) would look up.
-            SQLFragment maxSql = resolveTableName(materialized, new SQLFragment().unsafeAppend("SELECT COALESCE(MAX(rowid), 0) FROM temp.${NAME}"));
+            // all three must target that locked view rather than whichever one upsert(Function) would look up.
+            SQLFragment maxSql = SQLFragment.unsafe("SELECT COALESCE(MAX(rowid), 0) FROM ").append(materialized.getTableSql());
             long maxRowId = new SqlSelector(_scope, maxSql).getObject(Long.class);
 
             // Anti-join only up to the max: against a view analyzed while empty, the planner rescans it per new row,
@@ -1977,21 +2027,19 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             if (maxRowId > 0)
             {
                 var d = CoreSchema.getInstance().getSchema().getSqlDialect();
-                SQLFragment lateCommits = new SQLFragment()
+                upsertWithRetry(materialized, table -> new SQLFragment()
                         .unsafeAppend("WITH added AS (SELECT rowid FROM exp.material em WHERE em.cpastype = ").appendValue(_lsid, d)
                         .unsafeAppend(" AND em.rowid <= ?").add(maxRowId)
-                        .unsafeAppend(" AND NOT EXISTS (SELECT 1 FROM temp.${NAME} t WHERE t.rowid = em.rowid))\n")
-                        .unsafeAppend("INSERT INTO temp.${NAME}\n")
+                        .unsafeAppend(" AND NOT EXISTS (SELECT 1 FROM ").append(table).unsafeAppend(" t WHERE t.rowid = em.rowid))\n")
+                        .unsafeAppend("INSERT INTO ").append(table).unsafeAppend("\n")
                         .append(getViewSourceSql())
-                        .unsafeAppend(" AND m.rowId IN (SELECT rowid FROM added)");
-                upsertWithRetry(materialized, lateCommits);
+                        .unsafeAppend(" AND m.rowId IN (SELECT rowid FROM added)"));
             }
 
-            SQLFragment newRows = new SQLFragment()
-                    .unsafeAppend("INSERT INTO temp.${NAME}\n")
+            upsertWithRetry(materialized, table -> new SQLFragment()
+                    .unsafeAppend("INSERT INTO ").append(table).unsafeAppend("\n")
                     .append(getViewSourceSql())
-                    .unsafeAppend(" AND m.rowId > ?").add(maxRowId);
-            upsertWithRetry(materialized, newRows);
+                    .unsafeAppend(" AND m.rowId > ?").add(maxRowId));
         }
 
         /** Delete the rows removed between two delete-counter tokens, falling back to a full pass if they weren't all logged. */
@@ -2005,27 +2053,27 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 if (!deleted.isEmpty())
                 {
                     // The default generator binds an array (= ANY), which probes the rowid index; a temp-table IN can seq scan.
-                    SQLFragment targeted = SQLFragment.unsafe("DELETE FROM temp.${NAME} WHERE rowid");
-                    d.appendInClauseSqlWithCustomInClauseGenerator(targeted, deleted, null);
-                    upsertWithRetry(targeted);
+                    upsertWithRetry(table -> {
+                        SQLFragment targeted = SQLFragment.unsafe("DELETE FROM ").append(table).unsafeAppend(" WHERE rowid");
+                        d.appendInClauseSqlWithCustomInClauseGenerator(targeted, deleted, null);
+                        return targeted;
+                    });
                 }
                 counters.forgetDeletesThrough(throughSeq);
                 return;
             }
 
             // POSTGRES bug??? the obvious query is _very_ slow O(n^2)
-            // DELETE FROM temp.${NAME} WHERE rowid NOT IN (SELECT rowid FROM exp.material WHERE cpastype = <<_lsid>>)
-            SQLFragment incremental = new SQLFragment()
-                    .unsafeAppend("WITH deleted AS (SELECT rowid FROM temp.${NAME} EXCEPT SELECT rowid FROM exp.material WHERE cpastype = ").appendValue(_lsid,d).unsafeAppend(")\n")
-                    .unsafeAppend("DELETE FROM temp.${NAME} WHERE rowid IN (SELECT rowid from deleted)\n");
-            upsertWithRetry(incremental);
+            // DELETE FROM <table> WHERE rowid NOT IN (SELECT rowid FROM exp.material WHERE cpastype = <<_lsid>>)
+            upsertWithRetry(table -> new SQLFragment()
+                    .unsafeAppend("WITH deleted AS (SELECT rowid FROM ").append(table).unsafeAppend(" EXCEPT SELECT rowid FROM exp.material WHERE cpastype = ").appendValue(_lsid,d).unsafeAppend(")\n")
+                    .unsafeAppend("DELETE FROM ").append(table).unsafeAppend(" WHERE rowid IN (SELECT rowid from deleted)\n"));
             counters.forgetDeletesThrough(throughSeq);
         }
 
         /** Refresh rollup columns for the roots recomputed between two rollup-counter tokens, or every row if they weren't all logged. */
         void executeIncrementalRollup(InvalidationCounters counters, @Nullable String after, String through)
         {
-            var d = CoreSchema.getInstance().getSchema().getSqlDialect();
             long throughSeq = Long.parseLong(through);
             Set<Long> roots = null == after ? null : counters.getRolledUpRowIds(Long.parseLong(after), throughSeq);
             if (null != roots && roots.isEmpty())
@@ -2034,9 +2082,16 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 return;
             }
 
+            upsertWithRetry(table -> buildIncrementalRollupSql(table, roots));
+            counters.forgetRollupsThrough(throughSeq);
+        }
+
+        private SQLFragment buildIncrementalRollupSql(SQLFragment table, @Nullable Set<Long> roots)
+        {
+            var d = CoreSchema.getInstance().getSchema().getSqlDialect();
             SQLFragment incremental = new SQLFragment();
             incremental
-                    .unsafeAppend("UPDATE temp.${NAME} AS st\n")
+                    .unsafeAppend("UPDATE ").append(table).unsafeAppend(" AS st\n")
                     .unsafeAppend("SET aliquotcount = expm.aliquotcount, availablealiquotcount = expm.availablealiquotcount, aliquotvolume = expm.aliquotvolume, availablealiquotvolume = expm.availablealiquotvolume, aliquotunit = expm.aliquotunit\n")
                     .unsafeAppend("FROM exp.Material AS expm\n")
                     .unsafeAppend("WHERE expm.rowid = st.rowid AND expm.cpastype = ").appendValue(_lsid,d).unsafeAppend(" AND (\n")
@@ -2052,8 +2107,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 incremental.unsafeAppend(" AND st.rowid");
                 d.appendInClauseSqlWithCustomInClauseGenerator(incremental, roots, null);
             }
-            upsertWithRetry(incremental);
-            counters.forgetRollupsThrough(throughSeq);
+            return incremental;
         }
 
         void executeIncrementalUpdate(InvalidationCounters counters)
@@ -2064,7 +2118,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
 
             try
             {
-                upsertWithRetry(buildIncrementalUpdateSql(since));
+                upsertWithRetry(table -> buildIncrementalUpdateSql(table, since));
             }
             catch (RuntimeException ex)
             {
@@ -2074,7 +2128,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             }
         }
 
-        SQLFragment buildIncrementalUpdateSql(@NotNull Timestamp changedSince)
+        SQLFragment buildIncrementalUpdateSql(SQLFragment table, @NotNull Timestamp changedSince)
         {
             SQLFragment sql = SQLFragment.unsafe("WITH wModified AS (\n")
                     .unsafeAppend("SELECT rowId FROM exp.material expm WHERE expm.modified >= ?\n").add(changedSince)
@@ -2085,7 +2139,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                     .unsafeAppend("UNION\n")
                     .append(getViewSourceSql()).unsafeAppend(" AND m.rootmaterialrowid IN (SELECT rowId FROM wModified)\n");
 
-            sql.unsafeAppend("UPDATE temp.${NAME} AS st\nSET ");
+            sql.unsafeAppend("UPDATE ").append(table).unsafeAppend(" AS st\nSET ");
             appendSetFromSrc(sql);
             sql.unsafeAppend("\nFROM (").append(src).unsafeAppend("\n) src\n").unsafeAppend("WHERE st.rowid = src.rowid");
 
@@ -3127,12 +3181,171 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             insertAliquots(st, "R1", 3);
 
             ExpMaterialTableImpl table = getSamplesTable(st);
-            List<String> ddl = table.getDomainIndexDdl();
-            assertEquals("Expected the domain's one index to be mirrored: " + ddl, 1, ddl.size());
-            assertFalse("Mirrored index must not be unique: " + ddl.getFirst(), ddl.getFirst().contains("UNIQUE"));
+            List<Index> indexes = table.getDomainIndexes();
+            assertEquals("Expected the domain's one index to be mirrored: " + indexes, 1, indexes.size());
+            assertFalse("Mirrored index must not be unique", indexes.getFirst().unique());
 
             // All four rows share the root's rootProp, so mirroring the domain's unique index as-is would fail the build.
             assertCacheMatchesFreshDerivation(table, st.getLSID());
+        }
+
+        @Test
+        public void testMaterializeAllAsync() throws Exception
+        {
+            ExpSampleType first = createSampleType("IncrUpdWarmFirst");
+            insertRoots(first, "R1", "R2");
+            ExpSampleType second = createSampleType("IncrUpdWarmSecond");
+            insertRoots(second, "R1");
+
+            List<_MaterializedQueryHelper> mqhs = new ArrayList<>();
+            for (ExpSampleType st : List.of(first, second))
+            {
+                _materializedQueries.remove(st.getLSID());
+                _MaterializedQueryHelper mqh = getSamplesTable(st).getOrCreateMQH();
+                assertNull(st.getName() + " should start unloaded", mqh.tryGetFromSqlIfLoaded(null));
+                mqhs.add(mqh);
+            }
+
+            List<String> queued = materializeAllAsync();
+            assertTrue("Both sample types should be queued: " + queued, queued.containsAll(List.of(first.getLSID(), second.getLSID())));
+
+            // Every sample type on the server shares the one runner thread, so allow for the others queued ahead
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(60);
+            while (mqhs.stream().anyMatch(mqh -> null == mqh.tryGetFromSqlIfLoaded(null)) && System.currentTimeMillis() < deadline)
+                Thread.sleep(100);
+
+            for (ExpSampleType st : List.of(first, second))
+            {
+                ExpMaterialTableImpl table = getSamplesTable(st);
+                assertNotNull(st.getName() + " was not materialized in the background", table.getOrCreateMQH().tryGetFromSqlIfLoaded(null));
+                assertCacheMatchesFreshDerivation(table, st.getLSID());
+            }
+        }
+
+        @Test
+        public void testRefreshAfterSampleTypeDelete() throws Exception
+        {
+            // GH Issue 1904: a refresh queued behind its sample type's delete reaches the dropped table once the delete commits
+            ExpSampleType st = createSampleType("IncrUpdDroppedType");
+            insertRoots(st, "R1");
+            ExpMaterialTableImpl table = getSamplesTable(st);
+            assertCacheMatchesFreshDerivation(table, st.getLSID());
+            _MaterializedQueryHelper mqh = table.getOrCreateMQH();
+
+            SampleTypeService.get().deleteSampleType(st.getRowId(), _c, _user, null);
+            // Background indexing reads through the view and can apply a real insert's refresh before the delete
+            getInvalidateCounters(st.getLSID()).insert.incrementAndGet();
+
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> mqh.getFromSql("_bg_"));
+            assertTrue("Expected a missing-table failure, got " + failure, SqlDialect.isObjectNotFoundException(failure));
+            assertTrue("A deleted sample type's missing table must not be treated as an error", mqh.isDroppedSourceFailure(failure));
+            assertFalse("A failed refresh must drop the cached view", isMaterialized(st.getLSID()));
+
+            ExpSampleType live = createSampleType("IncrUpdLiveType");
+            assertFalse("A live sample type's missing table must be treated as an error", getSamplesTable(live).getOrCreateMQH().isDroppedSourceFailure(failure));
+        }
+
+        @Test
+        public void testBuildAfterSampleTypeDelete() throws Exception
+        {
+            // GH Issue 1904: a first build queued behind its sample type's delete reaches the dropped table the same way
+            ExpSampleType st = createSampleType("IncrUpdDroppedUnbuilt");
+            insertRoots(st, "R1");
+            _MaterializedQueryHelper mqh = getSamplesTable(st).getOrCreateMQH();
+
+            SampleTypeService.get().deleteSampleType(st.getRowId(), _c, _user, null);
+            // Background indexing reads through the view and may have built it already
+            mqh.uncache(null);
+
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> mqh.getFromSql("_bg_"));
+            assertTrue("Expected a missing-table failure, got " + failure, SqlDialect.isObjectNotFoundException(failure));
+            assertTrue("A deleted sample type's missing table must not be treated as an error", mqh.isDroppedSourceFailure(failure));
+        }
+
+        @Test
+        public void testDroppedSourceCheckInTransaction() throws Exception
+        {
+            _MaterializedQueryHelper mqh = getSamplesTable(createSampleType("IncrUpdLookupInTx")).getOrCreateMQH();
+            DbScope scope = ExperimentServiceImpl.getExpSchema().getScope();
+            try (DbScope.Transaction ignored = scope.ensureTransaction())
+            {
+                // Aborts the transaction, so a dropped-source lookup would fail and log its own error
+                RuntimeException failure = assertThrows(RuntimeException.class, () ->
+                    new SqlExecutor(scope).setLogLevel(Level.OFF).execute(SQLFragment.unsafe("SELECT 1 FROM temp.incrupd_no_such_table")));
+                assertTrue("Expected a missing-table failure, got " + failure, SqlDialect.isObjectNotFoundException(failure));
+
+                assertFalse("A failure inside a transaction must be reported as usual", mqh.isDroppedSourceFailure(failure));
+                assertEquals("No lookup should run in an aborted transaction", 0, failure.getSuppressed().length);
+            }
+        }
+
+        /** Pins the exact indexes built on the materialized table, including mirrored domain indices. */
+        @Test
+        public void testMaterializedIndexes() throws Exception
+        {
+            Assume.assumeTrue("Domain indices are only mirrored on PostgreSQL", ExperimentService.get().getSchema().getSqlDialect().isPostgreSQL());
+
+            final String plainProp = "plainProp";
+            final String quotedProp = "Mixed Case Prop";
+            ExpSampleType st = SampleTypeTestHelper.create(_c, _user, "IncrUpdIndexDdl",
+                List.of(SampleTypeTestHelper.nameProperty(), new GWTPropertyDescriptor(plainProp, "string"), new GWTPropertyDescriptor(quotedProp, "string")),
+                List.of(
+                    new GWTIndex(List.of(quotedProp), true),
+                    new GWTIndex(List.of(plainProp), false),
+                    new GWTIndex(List.of(plainProp, quotedProp), false)));
+
+            SampleTypeTestHelper.insert(_c, _user, st, List.of(
+                CaseInsensitiveHashMap.of("name", "S1", plainProp, "same", quotedProp, "a"),
+                CaseInsensitiveHashMap.of("name", "S2", plainProp, "same", quotedProp, "b")));
+
+            DbScope scope = ExperimentServiceImpl.getExpSchema().getScope();
+            String plain = quoteIdent(scope, storageColumn(st, plainProp));
+            String quotedColumn = storageColumn(st, quotedProp);
+            String quoted = quoteIdent(scope, quotedColumn);
+            assertNotEquals("Fixture must produce a storage column that needs quoting", quotedColumn, quoted);
+
+            // Loads synchronously; a load holds its lock until the deferred indexes are built, so they exist on return.
+            SQLFragment from = getSamplesTable(st).getOrCreateMQH().getFromSql(null);
+
+            Map<String, Object> rel = new SqlSelector(scope, SQLFragment.unsafe(
+                "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = CAST(? AS regclass)", from.getSQL())).getMap();
+            assertNotNull("Materialized table not found: " + from.getSQL(), rel);
+            String tableName = (String) rel.get("relname");
+            String qualified = quoteIdent(scope, (String) rel.get("nspname")) + "." + quoteIdent(scope, tableName);
+
+            Set<String> expected = Set.of(
+                "CREATE UNIQUE INDEX # ON " + qualified + " USING btree (rowid)",
+                "CREATE INDEX # ON " + qualified + " USING btree (container)",
+                "CREATE INDEX # ON " + qualified + " USING btree (rootmaterialrowid)",
+                "CREATE UNIQUE INDEX # ON " + qualified + " USING btree (lsid)",
+                "CREATE INDEX # ON " + qualified + " USING btree (name)",
+                "CREATE INDEX # ON " + qualified + " USING btree (" + quoted + ")",
+                "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ")",
+                "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ", " + quoted + ")");
+
+            // Postgres names the indexes, so compare the definitions alone.
+            Set<String> actual = new HashSet<>();
+            new SqlSelector(scope, SQLFragment.unsafe("SELECT quote_ident(indexname) AS indexname, indexdef FROM pg_indexes WHERE schemaname = ? AND tablename = ?", rel.get("nspname"), tableName))
+                .forEachMap(row -> actual.add(((String) row.get("indexdef")).replace(" INDEX " + row.get("indexname") + " ON ", " INDEX # ON ")));
+
+            assertEquals("Index definitions on " + qualified, expected, actual);
+        }
+
+        /** The provisioned column backing a property, as the database names it. */
+        private static String storageColumn(ExpSampleType st, String propertyName)
+        {
+            DomainProperty dp = st.getDomain().getPropertyByName(propertyName);
+            assertNotNull(propertyName, dp);
+            TableInfo provisioned = StorageProvisioner.get().getSchemaTableInfo(st.getDomain());
+            ColumnInfo column = provisioned.getColumn(dp.getPropertyDescriptor().getStorageColumnName());
+            assertNotNull("Provisioned column for " + propertyName, column);
+            return column.getSelectIdentifier().getId();
+        }
+
+        /** PostgreSQL's own quoting, which is what pg_indexes.indexdef uses. */
+        private static String quoteIdent(DbScope scope, String identifier)
+        {
+            return new SqlSelector(scope, SQLFragment.unsafe("SELECT quote_ident(?)", identifier)).getObject(String.class);
         }
 
         private ExpSampleType createSampleType(String name) throws Exception

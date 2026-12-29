@@ -544,6 +544,7 @@ export const SECONDARY_PROVIDERS = [{
 export const HELP_LINK = "https://www.labkey.org/Documentation/19.3/wiki-page.view?name=authenticationModule";
 
 export const GLOBAL_SETTINGS = {
+    "AllowGuestAccess" : false,
     "SelfRegistration" : true,
     "SelfServiceEmailChanges" : false,
     "AutoCreateAccounts" : true

@@ -20,7 +20,7 @@ import org.labkey.api.query.QueryService;
 import org.labkey.api.query.QuerySettings;
 import org.labkey.api.query.QueryView;
 import org.labkey.api.query.UserSchema;
-import org.labkey.api.util.PageFlowUtil;
+import org.labkey.api.util.DOM;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
@@ -47,6 +47,7 @@ public class IssuesListView extends VBox
         QuerySettings settings = schema.getSettings(getViewContext(), dataRegionName, issueDefName);
 
         QueryView queryView = schema.createView(getViewContext(), settings, null);
+        queryView.setShowPaginationCountAsync(true);
 
         // check for any legacy custom view parameters, and if so display a warning
         if (settings.getViewName() == null)
@@ -58,8 +59,10 @@ public class IssuesListView extends VBox
                         deleteParameter(legacySettings.param(QueryParam.viewName)).
                         addParameter(settings.param(QueryParam.viewName), legacySettings.getViewName());
 
-                HtmlView warning = HtmlView.unsafe("<span class='labkey-error'>The specified URL contains an obsolete viewName parameter and is being ignored. " +
-                        "Please update your bookmark to this new URL : <a target='blank' href='" + PageFlowUtil.filter(url.getLocalURIString()) + "'>" + PageFlowUtil.filter(url.getURIString()) + "</a></span>");
+                HtmlView warning = new HtmlView(DOM.SPAN(DOM.LK.errorClass(),
+                        "The specified URL contains an obsolete viewName parameter and is being ignored. Please update your bookmark to this new URL : ",
+                        DOM.A(DOM.at(DOM.Attribute.target, "blank", DOM.Attribute.href, url.getLocalURIString()), url.getURIString())
+                ));
                 addView(warning);
             }
         }

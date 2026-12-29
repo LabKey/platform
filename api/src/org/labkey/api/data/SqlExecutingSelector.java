@@ -52,6 +52,7 @@ import static org.labkey.api.util.ExceptionUtil.CALCULATED_COLUMN_SQL_TAG;
 public abstract class SqlExecutingSelector<FACTORY extends SqlFactory, SELECTOR extends SqlExecutingSelector<FACTORY, SELECTOR>> extends BaseSelector<SELECTOR>
 {
     private static final Logger LOGGER = LogHelper.getLogger(SqlExecutingSelector.class, "Log warnings about SQL exceptions");
+    private static final Logger BUFFERED_LOG = LogHelper.getLogger(SqlExecutingSelector.ExecutingResultSetFactory.class, "DEBUG logs SELECTs whose entire ResultSet the PostgreSQL driver buffers in memory");
 
     // Warn when this many (or more) rows are pulled into a Java collection; suggests switching to a streaming method
     private static final int LARGE_RESULT_THRESHOLD = 10_000;
@@ -517,6 +518,9 @@ public abstract class SqlExecutingSelector<FACTORY extends SqlFactory, SELECTOR 
                     // the connection can be borrowed from the thread and restored rather than dedicated to the caller
                     conn = getConnection(_closeResultSet);
 
+                    if (_closeResultSet && BUFFERED_LOG.isDebugEnabled())
+                        logIfBuffered(conn, scope);
+
                     try
                     {
                         rs = executeQuery(conn, _sql, _scrollable, getAsyncRequest(), _factory.getStatementMaxRows());
@@ -595,6 +599,13 @@ public abstract class SqlExecutingSelector<FACTORY extends SqlFactory, SELECTOR 
 
                 afterComplete(rs);
             }
+        }
+
+        // pgjdbc streams only with autocommit off, so a self-contained query sees it on only when the thread already held the shared connection with autocommit on
+        private void logIfBuffered(Connection conn, DbScope scope) throws SQLException
+        {
+            if (!_jdbcCachingExplicitlySet && null == _conn && scope.getSqlDialect().isPostgreSQL() && conn.getAutoCommit())
+                BUFFERED_LOG.debug("ResultSet will be fully buffered in memory because the thread's shared connection is held with autocommit on. SQL: {}", _sql.toDebugString(), new Throwable("Caller"));
         }
 
         private ResultSet executeQuery(Connection conn, SQLFragment sqlFragment, boolean scrollable, @Nullable AsyncQueryRequest<?> asyncRequest, @Nullable Integer statementMaxRows) throws SQLException

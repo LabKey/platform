@@ -217,7 +217,6 @@ import org.labkey.api.study.StudyUrls;
 import org.labkey.api.study.publish.StudyPublishService;
 import org.labkey.api.usageMetrics.ExperimentMetricArea;
 import org.labkey.api.usageMetrics.SimpleMetricsService;
-import org.labkey.api.util.CsrfInput;
 import org.labkey.api.util.DOM;
 import org.labkey.api.util.DOM.LK;
 import org.labkey.api.util.ErrorRenderer;
@@ -343,8 +342,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -930,6 +929,7 @@ public class ExperimentController extends SpringActionController
             SamplesSchema schema = new SamplesSchema(getUser(), getContainer());
             QuerySettings settings = schema.getSettings(getViewContext(), "Material", _sampleType.getName());
             QueryView queryView = new SampleTypeContentsView(_sampleType, schema, settings, errors);
+            queryView.setShowPaginationCountAsync(true);
 
             DetailsView detailsView = new DetailsView(getSampleTypeRegion(getViewContext()), _sampleType.getRowId());
             detailsView.getDataRegion().getDisplayColumn("Name").setURL((ActionURL)null);
@@ -1415,7 +1415,7 @@ public class ExperimentController extends SpringActionController
             UserSchema dataClassSchema = QueryService.get().getUserSchema(getUser(), getContainer(), ExpSchema.SCHEMA_EXP_DATA);
             QuerySettings settings = dataClassSchema.getSettings(getViewContext(), QueryView.DATAREGIONNAME_DEFAULT, _dataClass.getName());
 
-            return new QueryView(dataClassSchema, settings, errors)
+            QueryView view = new QueryView(dataClassSchema, settings, errors)
             {
                 @Override
                 public @NotNull LinkedHashSet<ClientDependency> getClientDependencies()
@@ -1436,6 +1436,7 @@ public class ExperimentController extends SpringActionController
                                 .getObjectReferencers()
                                 .stream()
                                 .map(referencer -> referencer.getObjectReferenceDescription(ExpData.class))
+                                .filter(Objects::nonNull)
                                 .collect(Collectors.joining(" or "));
 
                         button.setScript("LABKEY.dataregion.confirmDelete(" +
@@ -1450,6 +1451,8 @@ public class ExperimentController extends SpringActionController
                     return button;
                 }
             };
+            view.setShowPaginationCountAsync(true);
+            return view;
         }
 
         @Override
@@ -1801,12 +1804,18 @@ public class ExperimentController extends SpringActionController
 
             return new Pair<>(parent, form.getName());
         }
+
+        @Override
+        protected boolean allowInline()
+        {
+            return true;
+        }
     }
 
     public static class AttachmentForm extends LsidForm implements BaseDownloadAction.InlineDownloader
     {
         private String _name;
-        private boolean _inline = true;
+        private boolean _inline = false;
 
         public String getName()
         {
@@ -2938,14 +2947,12 @@ public class ExperimentController extends SpringActionController
         @Override
         public ModelAndView getView(ConvertHtmlToExcelForm form, boolean reshow, BindException errors)
         {
-            String html =
-                    "<form method=POST><textarea name=\"htmlFragment\" cols=100 rows=40>" +
-                            PageFlowUtil.filter(form.getHtmlFragment()) +
-                            "</textarea><br>" +
-                            "<input type=\"submit\">" +
-                            new CsrfInput(getViewContext()) +
-                            "</form>";
-            return HtmlView.unsafe(html);
+            return new HtmlView(DOM.LK.FORM(
+                DOM.at(DOM.Attribute.method, "POST"),
+                DOM.TEXTAREA(DOM.at(DOM.Attribute.name, "htmlFragment", DOM.Attribute.cols, 100, DOM.Attribute.rows, 40), form.getHtmlFragment()),
+                DOM.BR(),
+                DOM.INPUT(DOM.at(DOM.Attribute.type, "submit"))
+            ));
         }
 
         @Override
@@ -2982,7 +2989,7 @@ public class ExperimentController extends SpringActionController
         {
             ResponseHelper.setContentDisposition(getViewContext().getResponse(), ResponseHelper.ContentDispositionType.attachment, form.getName());
             getPageConfig().setTemplate(PageConfig.Template.None);
-            HtmlView v = HtmlView.unsafe(_responseHtml);
+            HtmlView v = new HtmlView(HtmlString.unsafe(_responseHtml));
             v.setContentType("application/vnd.ms-excel");
             v.setFrame(WebPartView.FrameType.NONE);
             return v;
@@ -6997,7 +7004,7 @@ public class ExperimentController extends SpringActionController
             }
             else
             {
-                var edges = new SqlSelector(ExperimentService.get().getSchema(), "SELECT fromLsid, toLsid FROM exp.Edge")
+                var edges = new SqlSelector(ExperimentService.get().getSchema(), SQLFragment.unsafe("SELECT fromLsid, toLsid FROM exp.Edge"))
                         .resultSetStream()
                         .map(r -> { try { return new Pair<>(r.getString(1), r.getString(2)); } catch (SQLException x) { throw new RuntimeException(x); } })
                         .collect(toList());
@@ -7013,7 +7020,7 @@ public class ExperimentController extends SpringActionController
 
         public static Collection<Pair<Long, Long>> detectCycleEdges(DbSchema schema)
         {
-            var edges = new SqlSelector(schema, "SELECT fromObjectId, toObjectId FROM exp.Edge")
+            var edges = new SqlSelector(schema, SQLFragment.unsafe("SELECT fromObjectId, toObjectId FROM exp.Edge"))
                     .resultSetStream()
                     .map(r -> { try { return new Pair<>(r.getLong(1), r.getLong(2)); } catch (SQLException x) { throw new RuntimeException(x); } })
                     .collect(toList());
@@ -7792,8 +7799,7 @@ public class ExperimentController extends SpringActionController
                 List<? extends ExpSampleType> sampleTypes = SampleTypeService.get()
                     .getSampleTypes(container, true);
 
-                HtmlStringBuilder builder = HtmlStringBuilder.of();
-                builder.unsafeAppend("<table class=\"DataRegion\"><tr><th>Sample Type</th><th>#Recomputed</th></tr>");
+                HtmlStringBuilder builder = HtmlStringBuilder.unsafe("<table class=\"DataRegion\"><tr><th>Sample Type</th><th>#Recomputed</th></tr>");
 
                 SampleTypeService service = SampleTypeService.get();
                 for (ExpSampleType sampleType : sampleTypes)
@@ -7840,7 +7846,7 @@ public class ExperimentController extends SpringActionController
             }
 
             if (null == cycleObjectIds)
-                return new HtmlView(HtmlString.of("No cycles found"));
+                return HtmlView.of("No cycles found");
 
             var cf = new ContainerFilter.AllFolders(getUser());
             Map<Long, ExpObject> map = resolveCycleObjects(cf, cycleObjectIds);
@@ -7887,7 +7893,7 @@ public class ExperimentController extends SpringActionController
 
         public static @Nullable List<Long> detectCycleObjectIds(DbSchema schema)
         {
-            var edges = new SqlSelector(schema, "SELECT fromObjectId, toObjectId FROM exp.Edge")
+            var edges = new SqlSelector(schema, SQLFragment.unsafe("SELECT fromObjectId, toObjectId FROM exp.Edge"))
                     .resultSetStream()
                     .map(r -> { try { return new Pair<>(r.getLong(1), r.getLong(2)); } catch (SQLException x) { throw new RuntimeException(x); } })
                     .collect(toList());

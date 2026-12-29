@@ -20,6 +20,7 @@
 <%@ page import="org.labkey.api.admin.sitevalidation.SiteValidationResultList" %>
 <%@ page import="org.labkey.api.admin.sitevalidation.SiteValidationService" %>
 <%@ page import="org.labkey.api.admin.sitevalidation.SiteValidatorDescriptor" %>
+<%@ page import="org.labkey.api.util.HtmlString" %>
 <%@ page import="org.labkey.core.admin.AdminController.SiteValidationForm" %>
 <%@ page import="java.util.List" %>
 <%@ page import="java.util.Map" %>
@@ -30,12 +31,10 @@
         form.getLogger().accept(message);
     }
 %>
-<style type="text/css">
-    ul {list-style-type: none; padding-left: 5px;}
-</style>
 <%
     SiteValidationForm form = (SiteValidationForm)getModelBean();
     final String LINK_HEADING = "More info";
+    HtmlString inlineStyle = HtmlString.of("list-style-type: none; padding-left: 5px;");
     SiteValidationService validationService = SiteValidationService.get();
     if (null == validationService)
     {
@@ -71,7 +70,7 @@
                 else
                 {
 %>
-                <ul>
+                <ul style="<%=inlineStyle%>">
 <%
                     List<SiteValidationResult> infos;
                     List<SiteValidationResult> errors;
@@ -81,13 +80,13 @@
                     {
 %>
                     <li><strong>Module: </strong><%=h(moduleResults.getKey())%>
-                        <ul>
+                        <ul style="<%=inlineStyle%>">
 <%
                         for (Map.Entry<SiteValidatorDescriptor, SiteValidationResultList> results : moduleResults.getValue().entrySet())
                         {
 %>
                             <li><strong>Validator: </strong><%=h(results.getKey().getName() + " ")%><span style="font-style: italic;"><%=h(results.getKey().getDescription())%></span>
-                                <ul>
+                                <ul style="<%=inlineStyle%>">
 <%
                             if (results.getValue().getResults().isEmpty())
                             {
@@ -122,7 +121,7 @@
                                     {
 %>
                                     <li>Errors:
-                                        <ul>
+                                        <ul style="<%=inlineStyle%>">
 <%
                                         for (SiteValidationResult result : errors)
                                         {
@@ -149,7 +148,7 @@
                                     {
 %>
                                             <li>Warnings:
-                                                <ul>
+                                                <ul style="<%=inlineStyle%>">
 <%
                                         for (SiteValidationResult result : warnings)
                                         {
@@ -200,7 +199,7 @@
         else
         {
 %>
-        <ul>
+        <ul style="<%=inlineStyle%>">
 <%
             List<SiteValidationResult> containerInfos;
             List<SiteValidationResult> containerErrors;
@@ -210,13 +209,13 @@
             {
 %>
             <li><strong>Module: </strong><%=h(moduleResults.getKey())%>
-                <ul>
+                <ul style="<%=inlineStyle%>">
 <%
                 for (Map.Entry<SiteValidatorDescriptor, Map<String, Map<String, SiteValidationResultList>>> validatorResults : moduleResults.getValue().entrySet())
                 {
 %>
                     <li><strong>Validator: </strong><%=h(validatorResults.getKey().getName() + " ")%><span style="font-style: italic;"><%=h(validatorResults.getKey().getDescription())%></span>
-                        <ul>
+                        <ul style="<%=inlineStyle%>">
 <%
                     if (validatorResults.getValue().isEmpty())
                     {
@@ -231,7 +230,7 @@
                             String projectKey = projectResult.getKey();
 %>
                             <li><%=h(!projectKey.isEmpty() ? "Project: " + projectKey : "Root: /")%>
-                                <ul>
+                                <ul style="<%=inlineStyle%>">
 <%
                             for (Map.Entry<String, SiteValidationResultList> subtreeResult : projectResult.getValue().entrySet())
                             {
@@ -239,7 +238,7 @@
                                 SiteValidationResultList resultList = subtreeResult.getValue();
 %>
                                     <li><%=h(!projectKey.equals(subtreeKey) ? "Folder: " + subtreeKey : "")%>
-                                        <ul>
+                                        <ul style="<%=inlineStyle%>">
 <%
                                 if (resultList != null)
                                 {
@@ -257,7 +256,7 @@
                                     <% } %>
                                     <% if (!containerErrors.isEmpty()) { %>
                                     <li>Errors:
-                                        <ul>
+                                        <ul style="<%=inlineStyle%>">
                                         <% for (SiteValidationResult result : containerErrors) { %>
                                             <li><span class="labkey-error"><%=result.getMessage()%></span>
                                             <% if (null != result.getLink()) { %>
@@ -273,7 +272,7 @@
                                     {
 %>
                                     <li>Warnings:
-                                        <ul>
+                                        <ul style="<%=inlineStyle%>">
                                         <%  for (SiteValidationResult result : containerWarnings)
                                             { %>
                                         <li><%=result.getMessage()%>

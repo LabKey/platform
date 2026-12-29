@@ -20,6 +20,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -93,6 +94,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -495,8 +497,8 @@ public class WikiManager implements WikiService
 
         try (DbScope.Transaction transaction = scope.ensureTransaction())
         {
-            new SqlExecutor(comm.getSchema()).execute("UPDATE " + comm.getTableInfoPages() + " SET PageVersionId = NULL WHERE Container = ?", c.getId());
-            new SqlExecutor(comm.getSchema()).execute("DELETE FROM " + comm.getTableInfoPageVersions() + " WHERE PageEntityId IN (SELECT EntityId FROM " + comm.getTableInfoPages() + " WHERE Container = ?)", c.getId());
+            new SqlExecutor(comm.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(comm.getTableInfoPages()).unsafeAppend(" SET PageVersionId = NULL WHERE Container = ?", c.getId()));
+            new SqlExecutor(comm.getSchema()).execute(SQLFragment.unsafe("DELETE FROM ").append(comm.getTableInfoPageVersions()).unsafeAppend(" WHERE PageEntityId IN (SELECT EntityId FROM ").append(comm.getTableInfoPages()).unsafeAppend(" WHERE Container = ?)", c.getId()));
             deleteAliases(c, null);
 
             // Clear all wiki webpart properties that refer to this container. This includes wiki and wiki TOC
@@ -689,7 +691,7 @@ public class WikiManager implements WikiService
 
     void indexWiki(Wiki page)
     {
-        if (!page.isShouldIndex())
+        if (!page.isSearchable())
         {
             unindexWiki(page.getEntityId());
             return;
@@ -706,13 +708,13 @@ public class WikiManager implements WikiService
     private void touch(Wiki wiki)
     {
         // CONSIDER: Table.touch()?
-        new SqlExecutor(comm.getSchema()).execute("UPDATE " + comm.getTableInfoPages() + " SET LastIndexed = NULL, Modified=? WHERE Container = ? AND Name = ?", new Date(), wiki.getContainerId(), wiki.getName());
+        new SqlExecutor(comm.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(comm.getTableInfoPages()).unsafeAppend(" SET LastIndexed = NULL, Modified=? WHERE Container = ? AND Name = ?", new Date(), wiki.getContainerId(), wiki.getName()));
     }
 
 
     public void setLastIndexed(Container c, String name, long ms)
     {
-        new SqlExecutor(comm.getSchema()).execute("UPDATE " + comm.getTableInfoPages() + " SET LastIndexed = ? WHERE Container = ? AND Name = ?", new Timestamp(ms), c, name);
+        new SqlExecutor(comm.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(comm.getTableInfoPages()).unsafeAppend(" SET LastIndexed = ? WHERE Container = ? AND Name = ?", new Timestamp(ms), c, name));
     }
 
 
@@ -762,12 +764,9 @@ public class WikiManager implements WikiService
                 wikiName = rs.getString("name");
                 assert null != wikiName;
 
-                if (TERMS_OF_USE_WIKI_NAME.equals(wikiName))
-                    continue;
-
-                if (!rs.getBoolean("shouldindex"))
+                if (!Wiki.isSearchable(wikiName, rs.getBoolean("shouldindex")))
                 {
-                    LOG.debug("Wiki [{}] set to not index, skipping.", wikiName);
+                    LOG.debug("Wiki [{}] is not searchable, skipping.", wikiName);
                     continue;
                 }
 
@@ -984,13 +983,20 @@ public class WikiManager implements WikiService
         if (null == mcp.getVectorStore())
             throw new NotFoundException("VectorStore not enabled.");
 
+        int count = populateVectorStore(container, doc -> mcp.addDocuments(List.of(doc)));
+        mcp.saveVectorStore();
+        return count;
+    }
+
+    private int populateVectorStore(Container container, Consumer<VectorDocument> consumer)
+    {
         ActionURL wikiBase = new ActionURL("wiki", "page", container);
         AtomicInteger count = new AtomicInteger();
 
         for (String name : getNames(container))
         {
             Wiki wiki = WikiSelectManager.getWiki(container, name);
-            if (null == wiki)
+            if (null == wiki || !wiki.isSearchable())
                 continue;
             WikiVersion version = wiki.getLatestVersion();
             if (null == version)
@@ -1011,7 +1017,7 @@ public class WikiManager implements WikiService
             VectorDocument doc = new VectorDocument(container.getId() + "/" + wiki.getEntityId(), markdown, metadata);
             try
             {
-                mcp.addDocuments(List.of(doc));
+                consumer.accept(doc);
                 count.incrementAndGet();
             }
             catch (IllegalArgumentException x)
@@ -1020,7 +1026,6 @@ public class WikiManager implements WikiService
             }
         }
 
-        mcp.saveVectorStore();
         return count.get();
     }
 
@@ -1170,11 +1175,6 @@ public class WikiManager implements WikiService
         return WikiType.get();
     }
 
-    public HtmlString getNoPermissionsMessage(User user)
-    {
-        return HtmlString.of(user.isGuest() ? "Please log in to see this data." : "You do not have permission to see this data.");
-    }
-
     public static class TestCase extends Assert
     {
         WikiManager _m = null;
@@ -1205,17 +1205,17 @@ public class WikiManager implements WikiService
         {
             SqlExecutor executor = new SqlExecutor(_m.comm.getSchema());
 
-            String deleteDocuments = "DELETE FROM " + _m.core.getTableInfoAttachmentPointers() + " WHERE Container = ? AND Parent IN (SELECT EntityId FROM " + _m.comm.getTableInfoPages() + " WHERE Container = ?)";
-            int docs = executor.execute(deleteDocuments, c, c);
+            SQLFragment deleteDocuments = SQLFragment.unsafe("DELETE FROM ").append(_m.core.getTableInfoAttachmentPointers()).unsafeAppend(" WHERE Container = ? AND Parent IN (SELECT EntityId FROM ", c).append(_m.comm.getTableInfoPages()).unsafeAppend(" WHERE Container = ?)", c);
+            int docs = executor.execute(deleteDocuments);
 
-            String updatePages = "UPDATE " + _m.comm.getTableInfoPages() + " SET PageVersionId = null WHERE Container = ?";
-            executor.execute(updatePages, c);
+            SQLFragment updatePages = SQLFragment.unsafe("UPDATE ").append(_m.comm.getTableInfoPages()).unsafeAppend(" SET PageVersionId = null WHERE Container = ?", c);
+            executor.execute(updatePages);
 
-            String deletePageVersions = "DELETE FROM " + _m.comm.getTableInfoPageVersions() + " WHERE PageEntityId IN (SELECT EntityId FROM " + _m.comm.getTableInfoPages() + " WHERE Container = ?)";
-            int pageVersions = executor.execute(deletePageVersions, c);
+            SQLFragment deletePageVersions = SQLFragment.unsafe("DELETE FROM ").append(_m.comm.getTableInfoPageVersions()).unsafeAppend(" WHERE PageEntityId IN (SELECT EntityId FROM ").append(_m.comm.getTableInfoPages()).unsafeAppend(" WHERE Container = ?)", c);
+            int pageVersions = executor.execute(deletePageVersions);
 
-            String deletePages = "DELETE FROM " + _m.comm.getTableInfoPages() + " WHERE Container = ?";
-            int pages = executor.execute(deletePages, c);
+            SQLFragment deletePages = SQLFragment.unsafe("DELETE FROM ").append(_m.comm.getTableInfoPages()).unsafeAppend(" WHERE Container = ?", c);
+            int pages = executor.execute(deletePages);
 
             if (verifyEmpty)
             {
@@ -1265,6 +1265,48 @@ public class WikiManager implements WikiService
             assertNull(WikiSelectManager.getWikiFromDatabase(c, "pageA"));
 
             purgePages(c, true);
+        }
+
+        private static final String SEARCHABLE_PAGE = "vectorStoreSearchable";
+        private static final String UNDERSCORE_PAGE = "_vectorStoreUnderscore";
+        private static final String NOT_INDEXED_PAGE = "vectorStoreNotIndexed";
+        private static final List<String> VECTOR_STORE_PAGES = List.of(SEARCHABLE_PAGE, UNDERSCORE_PAGE, NOT_INDEXED_PAGE, TERMS_OF_USE_WIKI_NAME);
+
+        @Test
+        public void testPopulateVectorStore() throws IOException, SQLException
+        {
+            Container c = JunitUtil.getTestContainer();
+            deleteVectorStorePages(c);
+
+            for (String name : VECTOR_STORE_PAGES)
+            {
+                Wiki wiki = new Wiki(c, name);
+                wiki.setShouldIndex(!NOT_INDEXED_PAGE.equals(name));
+                WikiVersion version = new WikiVersion();
+                version.setTitle(name);
+                version.setBody(name);
+                _m.insertWiki(TestContext.get().getUser(), c, wiki, version, null, false, null);
+            }
+
+            List<String> titles = new ArrayList<>();
+            int count = _m.populateVectorStore(c, doc -> titles.add((String) doc.metadata().get("title")));
+
+            assertEquals(titles.size(), count);
+            // Other tests' pages may be present in the shared container
+            titles.retainAll(VECTOR_STORE_PAGES);
+            assertEquals(Set.of(SEARCHABLE_PAGE, UNDERSCORE_PAGE), Set.copyOf(titles));
+        }
+
+        @After
+        public void cleanup() throws SQLException
+        {
+            deleteVectorStorePages(JunitUtil.getTestContainer());
+        }
+
+        private void deleteVectorStorePages(Container c) throws SQLException
+        {
+            for (String name : VECTOR_STORE_PAGES)
+                _m.deleteWiki(c, TestContext.get().getUser(), name, false);
         }
     }
 }

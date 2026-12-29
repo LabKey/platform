@@ -447,12 +447,6 @@ public class JxlWorkbook implements Workbook
     }
 
     @Override
-    public int getNumberOfFontsAsInt()
-    {
-        throw new UnsupportedOperationException("method not yet supported");
-    }
-
-    @Override
     public Font getFontAt(int idx)
     {
         throw new UnsupportedOperationException("method not yet supported");

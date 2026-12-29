@@ -112,28 +112,45 @@ class AppPropsImpl extends AbstractWriteableSettingsGroup implements AppProps
     private static final String SERVER_GUID_XML_PARAMETER_NAME = "org.labkey.mothership." + SERVER_GUID;
     private static final String SERVER_SESSION_GUID = GUID.makeGUID();
 
-    private static final String DISTRIBUTION_PROPERTIES = "distribution.properties";
-    private static final String DISTRIBUTION_NAME;
-    private static final String DISTRIBUTION_FILENAME;
+    // Read via the ServletContext: the embedded server hides WEB-INF/classes from the webapp class loader
+    private static final String DISTRIBUTION_PROPERTIES = "/WEB-INF/classes/distribution.properties";
+    private static final String LOCAL_BUILD = "localBuild";
+
+    private record DistributionInfo(@NotNull String name, @NotNull String filename) {}
+
+    private static volatile DistributionInfo _distributionInfo = null;
 
     private static final Logger LOG = LogHelper.getLogger(AppPropsImpl.class, "Site settings startup properties");
 
-    static
+    private static @NotNull DistributionInfo getDistributionInfo()
     {
+        DistributionInfo info = _distributionInfo;
+        if (info != null)
+            return info;
+
+        ServletContext context = ModuleLoader.getServletContext();
         Properties props = new Properties();
 
-        try (InputStream is = AppPropsImpl.class.getClassLoader().getResourceAsStream(DISTRIBUTION_PROPERTIES))
+        if (context != null)
         {
-            if (is != null)
-                props.load(is);
-        }
-        catch (IOException e)
-        {
-            LOG.error("Exception loading \"" + DISTRIBUTION_PROPERTIES + "\" file", e);
+            try (InputStream is = context.getResourceAsStream(DISTRIBUTION_PROPERTIES))
+            {
+                if (is != null)
+                    props.load(is);
+            }
+            catch (IOException e)
+            {
+                LOG.error("Exception loading \"" + DISTRIBUTION_PROPERTIES + "\" file", e);
+            }
         }
 
-        DISTRIBUTION_NAME = props.getProperty("name", "localBuild");
-        DISTRIBUTION_FILENAME = props.getProperty("filename", "localBuild");
+        info = new DistributionInfo(props.getProperty("name", LOCAL_BUILD), props.getProperty("filename", LOCAL_BUILD));
+
+        // Don't cache a fallback computed before ModuleLoader has the ServletContext
+        if (context != null)
+            _distributionInfo = info;
+
+        return info;
     }
 
     @Override
@@ -741,13 +758,13 @@ class AppPropsImpl extends AbstractWriteableSettingsGroup implements AppProps
     @Override
     public @NotNull String getDistributionName()
     {
-        return Objects.requireNonNullElse(ModuleLoader.getInstance().getDistributionNameOverride(), DISTRIBUTION_NAME);
+        return Objects.requireNonNullElse(ModuleLoader.getInstance().getDistributionNameOverride(), getDistributionInfo().name());
     }
 
     @Override
     public @NotNull String getDistributionFilename()
     {
-        return DISTRIBUTION_FILENAME;
+        return getDistributionInfo().filename();
     }
 
     @Deprecated

@@ -27,6 +27,7 @@ import org.junit.Test;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.ResponseHelper;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import jakarta.servlet.http.HttpServletResponse;
@@ -35,6 +36,7 @@ import java.io.Writer;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -378,14 +380,7 @@ public class ApiJsonWriter extends ApiResponseWriter
         // If the entire response so far is buffered in memory, we get a do-over.
         if (!response.isCommitted())
         {
-            // Retain content-type and character encoding as reset() clears these
-            var contentType = response.getContentType();
-            var characterEncoding = response.getCharacterEncoding();
-
-            response.reset();
-
-            response.setContentType(contentType);
-            response.setCharacterEncoding(characterEncoding);
+            ResponseHelper.resetBody(response);
 
             jg = new JsonFactory().createGenerator(getWriter());
             initGenerator();
@@ -515,7 +510,10 @@ public class ApiJsonWriter extends ApiResponseWriter
         public void testExceptionNotCommitted() throws IOException
         {
             var beans = new TopBean();
-            var writer = new ApiJsonWriter(new MockHttpServletResponse());
+            var response = new MockHttpServletResponse();
+            ResponseHelper.setPrivate(response, Duration.ofSeconds(10));
+            response.setHeader("ETag", "success");
+            var writer = new ApiJsonWriter(response);
             writer.setSerializeViaJacksonAnnotations(true);
             writer.startResponse();
             try
@@ -534,13 +532,15 @@ public class ApiJsonWriter extends ApiResponseWriter
             {
                 writer.endResponse();
             }
-            var responseText = ((MockHttpServletResponse)writer.getResponse()).getContentAsString();
-            var json = new JSONObject(responseText);
+            var json = new JSONObject(response.getContentAsString());
             assertEquals("throwing up", json.getString("exception"));
             assertFalse(json.getBoolean("success"));
             assertEquals("java.lang.IllegalStateException", json.get("exceptionClass"));
             assertFalse(json.has("stackTrace"));
             assertFalse(json.has("schemaName"));
+            assertTrue(response.getContentType(), StringUtils.startsWith(response.getContentType(), CONTENT_TYPE_JSON));
+            assertNull(response.getHeader("ETag"));
+            assertTrue(response.getHeader("Cache-Control"), StringUtils.contains(response.getHeader("Cache-Control"), "no-store"));
         }
 
         // TODO: This test should be enabled or removed. Expectations are unclear.

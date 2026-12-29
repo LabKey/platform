@@ -42,6 +42,7 @@ import org.labkey.api.query.QueryService;
 import org.labkey.api.query.QuerySettings;
 import org.labkey.api.security.permissions.DeletePermission;
 import org.labkey.api.security.permissions.InsertPermission;
+import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.study.StudyUrls;
 import org.labkey.api.study.publish.StudyPublishService;
 import org.labkey.api.util.PageFlowUtil;
@@ -183,17 +184,19 @@ public class ResultsQueryView extends AssayBaseQueryView
             FieldKey runFK = _provider.getTableMetadata(_protocol).getRunRowIdFieldKeyFromResults();
             String runId = getViewContext().getRequest().getParameter(view.getDataRegion().getName() + "." + runFK + "~eq");
 
-            if (runId != null && getViewContext().hasPermission(InsertPermission.class) &&
-                    getViewContext().hasPermission(DeletePermission.class) &&
-                    _provider.getReRunSupport() != AssayProvider.ReRunSupport.None)
+            if (runId != null && _provider.getReRunSupport() != AssayProvider.ReRunSupport.None)
             {
                 try
                 {
                     // Don't give the user to re-import if the run has already been replaced
                     ExpRun run = ExperimentService.get().getExpRun(Integer.parseInt(runId));
-                    if (run != null && run.getReplacedByRun() == null)
+                    // Run may live in a subfolder; re-import must happen in its own folder
+                    if (run != null && run.getReplacedByRun() == null &&
+                            run.getContainer().hasPermission(getUser(), InsertPermission.class) &&
+                            // ReRunAndReplace keeps the old run and needs Update, matching the save; others delete it
+                            run.getContainer().hasPermission(getUser(), _provider.getReRunSupport() == AssayProvider.ReRunSupport.ReRunAndReplace ? UpdatePermission.class : DeletePermission.class))
                     {
-                        ActionURL reRunURL = _provider.getImportURL(getContainer(), _protocol);
+                        ActionURL reRunURL = _provider.getImportURL(run.getContainer(), _protocol);
                         reRunURL.addParameter("reRunId", runId);
                         bar.add(new ActionButton("Re-import run", reRunURL).setTooltip("Import a revised version of this run, with updated metadata or data file."));
                     }

@@ -80,6 +80,7 @@ import org.labkey.api.data.DataRegion;
 import org.labkey.api.data.DataRegionSelection;
 import org.labkey.api.data.DisplayColumn;
 import org.labkey.api.data.RenderContext;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.Table;
@@ -2075,7 +2076,7 @@ public class AnnouncementsController extends SpringActionController
         if (!displayAll)
         {
             if (settings.hasExpires())
-                filter.addWhereClause("Expires IS NULL OR Expires > ?", new Object[]{new Date(System.currentTimeMillis() - DateUtils.MILLIS_PER_DAY)});
+                filter.addWhereClause(SQLFragment.unsafe("Expires IS NULL OR Expires > ?", new Date(System.currentTimeMillis() - DateUtils.MILLIS_PER_DAY)));
         }
 
         return filter;
@@ -2515,12 +2516,12 @@ public class AnnouncementsController extends SpringActionController
             // Remove or add the thread-level subscription from the database table
             if (bean.isUnsubscribe())
             {
-                new SqlExecutor(CommSchema.getInstance().getSchema()).execute("DELETE FROM comm.userlist WHERE UserId = ? AND MessageId = ?", getUser(), postId);
+                new SqlExecutor(CommSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("DELETE FROM comm.userlist WHERE UserId = ? AND MessageId = ?", getUser(), postId));
             }
             else if (!ann.getMemberListIds().contains(getUser().getUserId()))
             {
-                new SqlExecutor(CommSchema.getInstance().getSchema()).execute("INSERT INTO comm.userlist (UserId, MessageId) SELECT ? AS UserId, ? AS MessageId WHERE NOT EXISTS (SELECT * FROM comm.userlist WHERE UserId = ? AND MessageId = ?)",
-                        getUser(), postId, getUser(), postId);
+                new SqlExecutor(CommSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("INSERT INTO comm.userlist (UserId, MessageId) SELECT ? AS UserId, ? AS MessageId WHERE NOT EXISTS (SELECT * FROM comm.userlist WHERE UserId = ? AND MessageId = ?)",
+                        getUser(), postId, getUser(), postId));
             }
             return true;
         }
@@ -3153,7 +3154,7 @@ public class AnnouncementsController extends SpringActionController
             User reader = createUserInRole(_folderB, ReaderRole.class);
             AnnouncementModel pending = insertDiscussion(_folderB, null, null);
             TableInfo announcements = CommSchema.getInstance().getTableInfoAnnouncements();
-            new SqlExecutor(announcements.getSchema()).execute("UPDATE " + announcements.getSelectName() + " SET Approved = NULL WHERE RowId = ?", pending.getRowId());
+            new SqlExecutor(announcements.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(announcements).unsafeAppend(" SET Approved = NULL WHERE RowId = ?", pending.getRowId()));
 
             assertStatus(HttpServletResponse.SC_BAD_REQUEST, getThreadResponse(reader, _folderB, pending));
             assertStatus(HttpServletResponse.SC_OK, getThreadResponse(reader, _folderB, _thread));
@@ -3362,7 +3363,7 @@ public class AnnouncementsController extends SpringActionController
             TableInfo announcements = CommSchema.getInstance().getTableInfoAnnouncements();
             AnnouncementModel pending = insertTestPost(_folderB, getAdmin(), "Pending review", null);
             AnnouncementModel spam = insertTestPost(_folderB, getAdmin(), "Spam", null);
-            new SqlExecutor(announcements.getSchema()).execute("UPDATE " + announcements.getSelectName() + " SET Approved = NULL WHERE RowId IN (?, ?)", pending.getRowId(), spam.getRowId());
+            new SqlExecutor(announcements.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(announcements).unsafeAppend(" SET Approved = NULL WHERE RowId IN (?, ?)", pending.getRowId(), spam.getRowId()));
             AnnouncementManager.markAsSpam(_folderB, spam);
             Set<Integer> mine = Set.of(pending.getRowId(), spam.getRowId());
 
@@ -3683,7 +3684,7 @@ public class AnnouncementsController extends SpringActionController
             Container board = createBoard("NormalUnapproved", Settings.SECURE_OFF);
             AnnouncementModel pending = insertThread(board);
             TableInfo announcements = CommSchema.getInstance().getTableInfoAnnouncements();
-            new SqlExecutor(announcements.getSchema()).execute("UPDATE " + announcements.getSelectName() + " SET Approved = NULL WHERE RowId = ?", pending.getRowId());
+            new SqlExecutor(announcements.getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(announcements).unsafeAppend(" SET Approved = NULL WHERE RowId = ?", pending.getRowId()));
             assertStatus(HttpServletResponse.SC_OK, post(new ActionURL(DeleteThreadAction.class, board).addParameter("rowId", pending.getRowId()), getAdmin()));
             assertNull(AnnouncementManager.getAnnouncement(board, pending.getRowId()));
         }

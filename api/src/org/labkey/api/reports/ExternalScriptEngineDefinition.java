@@ -30,6 +30,16 @@ public interface ExternalScriptEngineDefinition
         Perl,
         External,
         Jupyter,
+        Python,
+    }
+
+    /** Where a definition's engine runs; each definition has exactly one. */
+    enum EngineKind
+    {
+        LOCAL,
+        RSERVE,
+        DOCKER,
+        REMOTE,
     }
 
     Integer getRowId();
@@ -41,11 +51,6 @@ public interface ExternalScriptEngineDefinition
     String getExePath();
     String getExeCommand();
     Type getType();
-
-    /**
-     * Determines the default engine for it's type
-     */
-    boolean isDefault();
 
     //
     // consider:  move these to RemoteScriptEngineDefinition?
@@ -77,11 +82,8 @@ public interface ExternalScriptEngineDefinition
     void setExternal(boolean external);
     boolean isExternal();
 
-    void setRemote(boolean remote);
-    boolean isRemote();
-
-    void setDocker(boolean docker);
-    boolean isDocker();
+    EngineKind getKind();
+    void setKind(EngineKind kind);
 
     void setDockerImageRowId(Integer rowId);
     Integer getDockerImageRowId();
@@ -98,7 +100,6 @@ public interface ExternalScriptEngineDefinition
     void setPort(int port);
     void setUser(String user);
     void setPassword(String password);
-    void setPathMapper(PathMapper pathMap);
 
     String getRemoteUrl();
 }

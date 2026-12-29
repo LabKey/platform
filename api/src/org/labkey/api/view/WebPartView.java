@@ -25,6 +25,7 @@ import org.jetbrains.annotations.NotNull;
 import org.json.JSONObject;
 import org.labkey.api.action.ApiJsonWriter;
 import org.labkey.api.action.ApiResponse;
+import org.labkey.api.data.ColumnLoggingException;
 import org.labkey.api.data.Container;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.util.ErrorRenderer;
@@ -405,6 +406,10 @@ public abstract class WebPartView<ModelBean> extends HttpView<ModelBean>
                 LOG.warn("Shouldn't throw redirect during renderView()", x);
                 throw x;
             }
+            catch (ColumnLoggingException | BadRequestException x)
+            {
+                errorHtml = HtmlString.of(x.getMessage());
+            }
             catch (UnauthorizedException x)
             {
                 LOG.warn("Shouldn't throw unauthorized during renderView()", x);
@@ -413,10 +418,6 @@ public abstract class WebPartView<ModelBean> extends HttpView<ModelBean>
             catch (NotFoundException x)
             {
                 errorHtml = HtmlString.of("Not Found : " + x.getMessage());
-            }
-            catch (BadRequestException x)
-            {
-                errorHtml = HtmlString.of(x.getMessage());
             }
             catch (Throwable t)
             {

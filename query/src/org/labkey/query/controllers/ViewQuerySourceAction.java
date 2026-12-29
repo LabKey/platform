@@ -47,8 +47,7 @@ public class ViewQuerySourceAction extends SimpleViewAction<QueryForm>
         _form = form;
         QueryDefinition qdef = form.getQueryDef();
 
-        HtmlStringBuilder html = HtmlStringBuilder.of();
-        html.unsafeAppend("<div class='labkey-query-source'><pre>");
+        HtmlStringBuilder html = HtmlStringBuilder.unsafe("<div class='labkey-query-source'><pre>");
         html.append(qdef.getSql());
         html.unsafeAppend("</pre></div>");
         if (null != qdef.getMetadataXml())

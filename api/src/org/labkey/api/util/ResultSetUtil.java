@@ -197,7 +197,8 @@ public class ResultSetUtil
                 for (int i = 1; i <= columnCount; i++)
                 {
                     Object value = rs.getObject(i);
-                    sb.append(null == value ? "-" : value.toString().trim()).append(SEPARATOR);
+                    // Collapse whitespace so multi-line values (e.g. SQL text) keep one line per row
+                    sb.append(null == value ? "-" : value.toString().replaceAll("\\s+", " ").trim()).append(SEPARATOR);
                 }
 
                 sb.append('\n');

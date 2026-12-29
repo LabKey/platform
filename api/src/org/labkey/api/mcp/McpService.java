@@ -26,8 +26,8 @@ import org.labkey.api.data.Container;
 import org.labkey.api.security.User;
 import org.labkey.api.services.ServiceRegistry;
 import org.labkey.api.settings.OptionalFeatureService;
-import org.labkey.api.util.GUID;
 import org.labkey.api.util.AIFeaturesStatus;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.SessionHelper;
 import org.labkey.api.util.logging.LogHelper;
@@ -35,6 +35,7 @@ import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.writer.ContainerUser;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.mcp.annotation.provider.resource.SyncMcpResourceProvider;
 import org.springframework.ai.support.ToolCallbacks;
@@ -358,9 +359,21 @@ public interface McpService extends ToolCallbackProvider, AIFeaturesStatus
     /** Drop and recreate the vector store table. Use when the embedding model has changed and dimensions no longer match. */
     void resetVectorStore();
 
+    void registerPromptResource(String contextKey, String resource);
+
+    boolean hasPromptResource(String contextKey);
+
+    List<Message> getMessages(ChatClient chat);
+
+    @Nullable String getPromptResourcePath(String contextKey);
+
+    @Nullable String getPromptResourceFromResourcePath(String resourcePath);
+
+    @Nullable String getPromptResource(String contextKey);
+
     default HttpView<Object> getAssistantStatusView()
     {
-        return new HtmlView(HtmlString.of("LabKey Assistant features are not available."));
+        return HtmlView.of("LabKey Assistant features are not available.");
     }
 
     class TestCase extends Assert

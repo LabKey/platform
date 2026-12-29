@@ -73,7 +73,7 @@
                     {
                         hasTextComment = true;
                         // Extracted from the comment's rendered HTML
-                        html.unsafeAppend(commentContentText);
+                        html.append(HtmlString.unsafe(commentContentText));
                         html.append(HtmlString.BR);
                         if (html.length() > 500)
                             break;

@@ -200,8 +200,8 @@ public class SetDefaultValuesAction<FormType extends DomainIdForm> extends Defau
         List<? extends DomainProperty> properties = domain.getProperties();
         if (properties.isEmpty())
         {
-            return HtmlView.unsafe("No fields are defined for this table.<br><br>" +
-                    PageFlowUtil.button("Cancel").href(domainIdForm.getReturnUrlHelper()));
+            return new HtmlView(HtmlStringBuilder.of("No fields are defined for this table.").append(HtmlString.BR).append(HtmlString.BR)
+                    .append(PageFlowUtil.button("Cancel").href(domainIdForm.getReturnUrlHelper())));
         }
 
 
@@ -261,7 +261,7 @@ public class SetDefaultValuesAction<FormType extends DomainIdForm> extends Defau
 
         List<Container> overridees = DefaultValueService.get().getDefaultValueOverridees(domainIdForm.getContainer(), domain);
         boolean inherited = !overridees.isEmpty();
-        HtmlStringBuilder headerHtml = HtmlStringBuilder.of().unsafeAppend("<span class=\"normal\">");
+        HtmlStringBuilder headerHtml = HtmlStringBuilder.unsafe("<span class=\"normal\">");
         if (!defaultsDefined)
         {
             if (inherited)

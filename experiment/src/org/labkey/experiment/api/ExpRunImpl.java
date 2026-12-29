@@ -162,12 +162,12 @@ public class ExpRunImpl extends ExpIdentifiableEntityImpl<ExperimentRun> impleme
     @Override
     public List<ExpExperimentImpl> getExperiments()
     {
-        final String sql= " SELECT E.* FROM " + ExperimentServiceImpl.get().getTinfoExperiment() + " E "
-                        + " INNER JOIN " + ExperimentServiceImpl.get().getTinfoRunList() + " RL ON (E.RowId = RL.ExperimentId) "
-                        + " INNER JOIN " + ExperimentServiceImpl.get().getTinfoExperimentRun() + " ER ON (ER.RowId = RL.ExperimentRunId) "
-                        + " WHERE ER.LSID = ? AND E.Hidden = ?";
+        final SQLFragment sql = SQLFragment.unsafe(" SELECT E.* FROM ").append(ExperimentServiceImpl.get().getTinfoExperiment()).unsafeAppend(" E ")
+                        .unsafeAppend(" INNER JOIN ").append(ExperimentServiceImpl.get().getTinfoRunList()).unsafeAppend(" RL ON (E.RowId = RL.ExperimentId) ")
+                        .unsafeAppend(" INNER JOIN ").append(ExperimentServiceImpl.get().getTinfoExperimentRun()).unsafeAppend(" ER ON (ER.RowId = RL.ExperimentRunId) ")
+                        .unsafeAppend(" WHERE ER.LSID = ? AND E.Hidden = ?", _object.getLSID(), Boolean.FALSE);
 
-        return ExpExperimentImpl.fromExperiments(new SqlSelector(getExpSchema(), sql, _object.getLSID(), Boolean.FALSE).getArray(Experiment.class));
+        return ExpExperimentImpl.fromExperiments(new SqlSelector(getExpSchema(), sql).getArray(Experiment.class));
     }
 
     @Override
@@ -600,7 +600,7 @@ public class ExpRunImpl extends ExpIdentifiableEntityImpl<ExperimentRun> impleme
 
     private static SQLFragment rowIdsInRuns(String table, List<Long> runIds)
     {
-        return SQLFragment.unsafe("(SELECT RowId FROM " + table + " WHERE ").append(runIdIn(runIds)).unsafeAppend(")");
+        return SQLFragment.unsafe("(SELECT RowId FROM ").appendIdentifier(table).unsafeAppend(" WHERE ").append(runIdIn(runIds)).unsafeAppend(")");
     }
 
     // Clean up DataInput and MaterialInput exp.object and properties

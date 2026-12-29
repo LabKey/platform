@@ -66,7 +66,7 @@ public enum TemplateResourceHandler
                     if (attachment != null)
                     {
                         writer = new CacheableWriter();
-                        AttachmentService.get().writeDocument(writer, parent, attachment.getName(), false);
+                        AttachmentService.get().writeDocument(writer, parent, attachment.getName());
                     }
                     AttachmentCache.cacheLogo(parent.getContainer(), writer);
                 }
@@ -107,7 +107,7 @@ public enum TemplateResourceHandler
                     if (attachment != null)
                     {
                         writer = new CacheableWriter();
-                        AttachmentService.get().writeDocument(writer, parent, attachment.getName(), false);
+                        AttachmentService.get().writeDocument(writer, parent, attachment.getName());
                     }
                     AttachmentCache.cacheLogoMobile(parent.getContainer(), writer);
                 }
@@ -147,7 +147,7 @@ public enum TemplateResourceHandler
                     if (attachment != null)
                     {
                         writer = new CacheableWriter();
-                        AttachmentService.get().writeDocument(writer, parent, AttachmentCache.FAVICON_FILE_NAME, false);
+                        AttachmentService.get().writeDocument(writer, parent, AttachmentCache.FAVICON_FILE_NAME);
                     }
                     AttachmentCache.cacheFavIcon(parent.getContainer(), writer);
                 }

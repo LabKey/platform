@@ -86,14 +86,8 @@ public abstract class TextWriter implements AutoCloseable
     // Prepare the writer to stream a file to the browser
     public void prepare(HttpServletResponse response) throws IOException
     {
-        // NOTE: reset() ALSO CLEAR HEADERS! such as cache pragmas
-        boolean noindex = response.containsHeader("X-Robots-Tag");
-
         // Flush any extraneous output (e.g., <CR><LF> from JSPs)
-        response.reset();
-
-        if (noindex)
-            response.setHeader("X-Robots-Tag", "noindex");
+        ResponseHelper.resetContent(response);
 
         // Set the content-type so the browser knows which application to launch
         response.setContentType(getContentType());

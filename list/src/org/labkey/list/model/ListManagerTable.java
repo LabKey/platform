@@ -25,6 +25,7 @@ import org.labkey.api.data.DisplayColumn;
 import org.labkey.api.data.DisplayColumnFactory;
 import org.labkey.api.data.MutableColumnInfo;
 import org.labkey.api.data.RenderContext;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.exp.list.ListDefinition;
@@ -47,9 +48,23 @@ import static org.labkey.api.util.IntegerUtils.asInteger;
  */
 public class ListManagerTable extends FilteredTable<ListManagerSchema>
 {
+    private final String _publicName;
+
     public ListManagerTable(ListManagerSchema userSchema, TableInfo table, ContainerFilter cf)
     {
+        this(userSchema, table, cf, ListManagerSchema.LIST_MANAGER);
+    }
+
+    /** Root-admin-only variant behind {@link ListManagerSchema#ALL_PICKLISTS}: every picklist, including private ones the admin cannot read, so an orphaned one can be found and deleted. */
+    static ListManagerTable allPicklists(ListManagerSchema userSchema, TableInfo table, ContainerFilter cf)
+    {
+        return new ListManagerTable(userSchema, table, cf, ListManagerSchema.ALL_PICKLISTS);
+    }
+
+    private ListManagerTable(ListManagerSchema userSchema, TableInfo table, ContainerFilter cf, String publicName)
+    {
         super(table, userSchema, cf);
+        _publicName = publicName;
 
         addWrapColumn(_rootTable.getColumn(FieldKey.fromParts("ListID")));
         {
@@ -155,6 +170,11 @@ public class ListManagerTable extends FilteredTable<ListManagerSchema>
                         cf = getContainerFilter();
 
                     TableInfo listTable = list.getTable(user, listContainer, cf);
+                    // Null on the AllPicklists table: the admin sees someone else's private picklist, but ListQuerySchema withholds its data, and its size is part of that.
+                    // Blank rather than 0, which would read as "empty, so safe to delete".
+                    if (listTable == null)
+                        return null;
+
                     return new TableSelector(listTable).getRowCount();
                 }
 
@@ -172,17 +192,41 @@ public class ListManagerTable extends FilteredTable<ListManagerSchema>
             }
         });
 
-        setDefaultVisibleColumns(Arrays.asList(
-            FieldKey.fromParts("Name"),
-            FieldKey.fromParts("Description"),
-            FieldKey.fromParts("Container")
+        if (ListManagerSchema.ALL_PICKLISTS.equals(publicName))
+        {
+            addCondition(SQLFragment.unsafe("Category IS NOT NULL"), FieldKey.fromParts("Category"));
+        }
+        else
+        {
+            // exclude private picklists not owned by current user
+            addCondition(
+                SQLFragment.unsafe("(Category IS NULL OR Category <> ")
+                    .appendValue(ListDefinition.Category.PrivatePicklist)
+                    .unsafeAppend(" OR CreatedBy = ")
+                    .appendValue(userSchema.getUser().getUserId())
+                    .unsafeAppend(")"),
+                FieldKey.fromParts("Category"), FieldKey.fromParts("CreatedBy"));
+        }
+
+        // CreatedBy is shown on AllPicklists because the owner is what identifies an orphan
+        setDefaultVisibleColumns(ListManagerSchema.ALL_PICKLISTS.equals(publicName)
+            ? Arrays.asList(
+                FieldKey.fromParts("Name"),
+                FieldKey.fromParts("Description"),
+                FieldKey.fromParts("Container"),
+                FieldKey.fromParts("CreatedBy"),
+                FieldKey.fromParts("Category"))
+            : Arrays.asList(
+                FieldKey.fromParts("Name"),
+                FieldKey.fromParts("Description"),
+                FieldKey.fromParts("Container")
         ));
     }
 
     @Override
     public String getPublicName()
     {
-        return ListManagerSchema.LIST_MANAGER;
+        return _publicName;
     }
 
     @Override

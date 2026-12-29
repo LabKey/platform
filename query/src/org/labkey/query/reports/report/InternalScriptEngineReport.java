@@ -25,6 +25,7 @@ import org.labkey.api.reports.report.r.ParamReplacementSvc;
 import org.labkey.api.reports.report.r.view.ConsoleOutput;
 import org.labkey.api.usageMetrics.ApiMetricArea;
 import org.labkey.api.usageMetrics.SimpleMetricsService;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.HtmlView;
@@ -92,8 +93,10 @@ public class InternalScriptEngineReport extends ScriptEngineReport
             errors.add(error1);
             errors.add(error2);
 
-            String err = "<font class=\"labkey-error\">" + error1 + "</font><pre>" + error2 + "</pre>";
-            HttpView<?> errView = HtmlView.unsafe(err);
+            HttpView<?> errView = new HtmlView(DOM.createHtmlFragment(
+                DOM.SPAN(DOM.LK.errorClass(), error1),
+                DOM.PRE(e.getMessage())
+            ));
             view.addView(errView);
         }
 

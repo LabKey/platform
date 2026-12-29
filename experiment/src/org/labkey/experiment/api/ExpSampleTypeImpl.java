@@ -227,12 +227,14 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
     // NOTE: intentionally not public in ExpSampleType interface
     public void setParentCol(@Nullable String parentColumnPropertyURI)
     {
+        ensureUnlocked();
         _object.setParentCol(getPropertyOrThrow(parentColumnPropertyURI).getPropertyURI());
     }
 
     // NOTE: intentionally not public in ExpSampleType interface
     public void setIdCols(@NotNull List<String> propertyURIs)
     {
+        ensureUnlocked();
         if (_object.getNameExpression() != null)
             throw new IllegalArgumentException("Can't set both a name expression and idCols");
 
@@ -306,6 +308,7 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
     @Override
     public void setNameExpression(String expression)
     {
+        ensureUnlocked();
         if (expression != null && hasIdColumns() && !hasNameAsIdCol())
             throw new IllegalArgumentException("Can't set both a name expression and idCols");
 
@@ -315,6 +318,7 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
     @Override
     public void setAliquotNameExpression(String expression)
     {
+        ensureUnlocked();
         _object.setAliquotNameExpression(expression);
     }
 
@@ -345,6 +349,7 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
     // NOTE: intentionally not public in ExpSampleType interface
     public void setLabelColor(String labelColor)
     {
+        ensureUnlocked();
         _object.setLabelColor(labelColor);
     }
 
@@ -357,6 +362,7 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
     // NOTE: intentionally not public in ExpSampleType interface
     public void setMetricUnit(String metricUnit)
     {
+        ensureUnlocked();
         _object.setMetricUnit(metricUnit);
     }
 
@@ -374,6 +380,7 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
 
     public void setAutoLinkTargetContainer(Container autoLinkTargetContainerId)
     {
+        ensureUnlocked();
         _object.setAutoLinkTargetContainer(autoLinkTargetContainerId);
     }
 
@@ -385,6 +392,7 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
 
     public void setAutoLinkCategory(String autoLinkCategory)
     {
+        ensureUnlocked();
         _object.setAutoLinkCategory(autoLinkCategory);
     }
 
@@ -397,6 +405,7 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
     @Override
     public void setCategory(String category)
     {
+        ensureUnlocked();
         _object.setCategory(category);
     }
 
@@ -1106,6 +1115,7 @@ public class ExpSampleTypeImpl extends ExpIdentifiableEntityImpl<MaterialSource>
 
     public void setImportAliasMapJson(String aliasJon)
     {
+        ensureUnlocked();
         _object.setMaterialParentImportAliasMap(aliasJon);
     }
 

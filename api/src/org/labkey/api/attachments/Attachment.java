@@ -371,8 +371,9 @@ public class Attachment implements Serializable
      */
     public HtmlString renderDownloadLink(ActionURL downloadURL, String linkText)
     {
-        return DOM.createHtmlFragment(
-            DOM.A(DOM.at(DOM.Attribute.href, downloadURL.toString()),
+        return HtmlString.of(
+            DOM.A(
+                DOM.at(DOM.Attribute.href, downloadURL.toString()),
                 DOM.IMG(DOM.at(DOM.Attribute.alt, "").at(DOM.Attribute.src, PageFlowUtil.staticResourceUrl(getFileIcon()))),
                 HtmlString.NBSP,
                 linkText

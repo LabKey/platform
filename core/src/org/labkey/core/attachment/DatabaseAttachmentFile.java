@@ -50,7 +50,7 @@ public class DatabaseAttachmentFile implements AttachmentFile
     {
         _attachment = attachment;
 
-        Map<String, Object> map = new SqlSelector(CoreSchema.getInstance().getSchema(), appendFromWhere(SQLFragment.unsafe("SELECT a.Type, a.Size"))).getMap();
+        Map<String, Object> map = new SqlSelector(CoreSchema.getInstance().getSchema(), appendFromWhere(SQLFragment.unsafe("SELECT ap.Type, a.Size"))).getMap();
 
         if (null == map)
             throw new FileNotFoundException("Attachment could not be retrieved from database: " + attachment.getName());

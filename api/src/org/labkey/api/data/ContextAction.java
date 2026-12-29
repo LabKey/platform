@@ -109,7 +109,7 @@ public class ContextAction
         }
 
         if (getIconCls() != null)
-            sb.append("<i class=\"fa fa-").append(getIconCls()).append("\"></i>");
+            sb.append("<i class=\"fa fa-").append(PageFlowUtil.filter(getIconCls())).append("\"></i>");
 
         if (getText() != null)
             sb.append("<span>").append(PageFlowUtil.filter(getText())).append("</span>");

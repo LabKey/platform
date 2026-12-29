@@ -52,7 +52,6 @@
     <columns>
       <column columnName="RowId"/>
       <column columnName="Size"/>
-      <column columnName="Type"/>
       <column columnName="Document"/>
       <column columnName="Hash"/>
     </columns>
@@ -62,6 +61,7 @@
     <columns>
       <column columnName="RowId"/>
       <column columnName="Name"/>
+      <column columnName="Type"/>
       <column columnName="Parent"/>
       <column columnName="Created"/>
       <column columnName="CreatedBy"/>

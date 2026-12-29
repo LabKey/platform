@@ -60,8 +60,16 @@ public class ColumnLogging
 
     public static ColumnLogging error(boolean shouldLogName, SelectQueryAuditProvider selectQueryAuditProvider, String message)
     {
-        // Use UnauthorizedException for now to be consistent with getSelectSQL()
-        return new ColumnLogging(shouldLogName, selectQueryAuditProvider, new UnauthorizedException(message));
+        return new ColumnLogging(shouldLogName, selectQueryAuditProvider, new ColumnLoggingException(message));
+    }
+
+    public static String missingLoggingColumnMessage(FieldKey loggingColumn, @Nullable String tableName, @Nullable FieldKey loggedColumn)
+    {
+        String from = null == tableName ? "" : " from '" + tableName + "'";
+        String required = "'" + loggingColumn.toDisplayString() + "'" + from;
+        if (null == loggedColumn)
+            return "Compliance logging requires this query to also select " + required + ".";
+        return "Column '" + loggedColumn.toDisplayString() + "'" + from + " requires compliance logging, so this query must also select " + required + ".";
     }
 
 
@@ -75,7 +83,7 @@ public class ColumnLogging
             var mapped = FieldKey.remap(fk, baseFieldKey, remap);
             if (null == mapped)
             {
-                String msg = "Unable to find required logging column " + fk.getName() + " for table " + _originalTableName;
+                String msg = missingLoggingColumnMessage(fk, _originalTableName, _originalColumnFieldKey);
                 if (null != remapWarnings)
                     remapWarnings.add(msg);
                 return ColumnLogging.error(this._shouldLogName, this._selectQueryAuditProvider, msg);

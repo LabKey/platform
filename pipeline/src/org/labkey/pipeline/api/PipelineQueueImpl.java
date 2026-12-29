@@ -18,7 +18,9 @@ package org.labkey.pipeline.api;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.junit.After;
 import org.junit.Assert;
+import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.data.ConnectionWrapper;
 import org.labkey.api.data.Container;
@@ -33,6 +35,7 @@ import org.labkey.api.security.User;
 import org.labkey.api.test.TestWhen;
 import org.labkey.api.util.DebugInfoDumper;
 import org.labkey.api.util.JobRunner;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.ViewBackgroundInfo;
 
@@ -333,6 +336,21 @@ public class PipelineQueueImpl extends AbstractPipelineQueue
     @TestWhen(TestWhen.When.BVT)
     public static class TestCase extends Assert
     {
+        // Jobs run as the guest, which skips the read check that fake containers can't answer
+        private JunitUtil.Restorer _guestAccess;
+
+        @Before
+        public void allowGuestAccess()
+        {
+            _guestAccess = JunitUtil.allowGuestAccess();
+        }
+
+        @After
+        public void restoreGuestAccess()
+        {
+            _guestAccess.close();
+        }
+
         @Test
         public void testPipeline() throws Exception
         {

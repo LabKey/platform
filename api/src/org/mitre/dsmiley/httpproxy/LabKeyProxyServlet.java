@@ -297,5 +297,29 @@ public class LabKeyProxyServlet extends ProxyServlet
             // Header names are case-insensitive; values are not
             assertEquals(List.of(ASSERTED_HEADER.toLowerCase() + "=second"), forwarded.stream().map(h -> h.substring(0, h.indexOf('=')).toLowerCase() + h.substring(h.indexOf('='))).toList());
         }
+
+        @Test
+        public void testProxyCookieSecureFollowsClientConnection()
+        {
+            LabKeyProxyServlet servlet = new LabKeyProxyServlet()
+            {
+                @Override
+                public String getServletName()
+                {
+                    return "test";
+                }
+            };
+            for (boolean clientSecure : new boolean[]{true, false})
+            {
+                for (boolean backendSecure : new boolean[]{true, false})
+                {
+                    MockHttpServletRequest request = new MockHttpServletRequest();
+                    request.setSecure(clientSecure);
+                    HttpCookie cookie = new HttpCookie("session", "value");
+                    cookie.setSecure(backendSecure);
+                    assertEquals("client=" + clientSecure + " backend=" + backendSecure, clientSecure, servlet.createProxyCookie(request, cookie).getSecure());
+                }
+            }
+        }
     }
 }

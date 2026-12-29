@@ -28,6 +28,7 @@ import org.labkey.api.action.UrlProvider;
 import org.labkey.api.data.Container;
 import org.labkey.api.security.User;
 import org.labkey.api.util.ButtonBuilder;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.DOM.Renderable;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.DemoMode;
@@ -537,7 +538,7 @@ public abstract class JspBase extends JspContext implements HasViewContext
 
     public HelpPopupBuilder helpPopup(String title, @NotNull String helpText)
     {
-        return PageFlowUtil.popupHelp(HtmlString.unsafe(filter(helpText,true)), title);
+        return PageFlowUtil.popupHelp(HtmlString.of(helpText, true), title);
     }
 
     public HelpPopupBuilder helpPopup(String title, @NotNull Renderable helpHtml)
@@ -701,11 +702,12 @@ public abstract class JspBase extends JspContext implements HasViewContext
 
         if (errorHTML.isEmpty())
             return errorHTML;
-        else
-            return HtmlStringBuilder.of(HtmlString.unsafe("\n<tr><td" + (colspan > 1 ? " colspan=" + colspan : "") + ">"))
-                .append(errorHTML)
-                .unsafeAppend("</td></tr>\n<tr><td" + (colspan > 1 ? " colspan=" + colspan : "") + ">&nbsp;</td></tr>")
-                .getHtmlString();
+
+        DOM._Attributes cellAttrs = DOM.at(colspan > 1, DOM.Attribute.colspan, colspan);
+        return DOM.createHtmlFragment(
+            DOM.TR(DOM.TD(cellAttrs, errorHTML)),
+            DOM.TR(DOM.TD(cellAttrs, HtmlString.NBSP))
+        );
     }
 
     private @NotNull HtmlString _formatErrorList(List<ObjectError> l, boolean fieldNames)

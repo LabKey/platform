@@ -140,7 +140,7 @@ import java.util.stream.Collectors;
 
 import static org.labkey.api.action.SpringActionController.ERROR_MSG;
 import static org.labkey.api.util.DOM.P;
-import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 /**
  * View that generates the majority of standard data grids/tables in the LabKey Server UI.
@@ -240,6 +240,7 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
     private boolean _apiResponseView = false;
     private boolean _showPagination = true;
     private boolean _showPaginationCount = true;
+    private boolean _showPaginationCountAsync = false;
     private boolean _showReports = true;
     private ReportService.ItemFilter _itemFilter = DEFAULT_ITEM_FILTER;
 
@@ -371,7 +372,7 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
     {
         boolean isEditable = getQueryDef() != null && getQueryDef().canEdit(getUser()) && getQueryDef().isSqlEditable();
         P(
-            cl("labkey-error"),
+            errorClass(),
             message,
             isEditable ? HtmlString.NBSP : null,
             isEditable ? LinkBuilder.simpleLink("Edit Query", Objects.requireNonNull(getSchema().urlFor(QueryAction.sourceQuery, getQueryDef()))) : null
@@ -435,7 +436,7 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
             {
                 NavTree editQueryItem;
                 if (getQueryDef().isSqlEditable() && getQueryDef().canEdit(getUser()))
-                    editQueryItem = new NavTree("Edit Source", getSchema().urlFor(QueryAction.sourceQuery, getQueryDef()));
+                    editQueryItem = new NavTree("Edit Query", getSchema().urlFor(QueryAction.sourceQuery, getQueryDef()));
                 else
                     editQueryItem = new NavTree("View Definition", getSchema().urlFor(QueryAction.schemaBrowser, getQueryDef()));
                 addMenuItem(editQueryItem);
@@ -2050,6 +2051,7 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
         rgn.setShowSurroundingBorder(isShowSurroundingBorder());
         rgn.setShowPagination(isShowPagination());
         rgn.setShowPaginationCount(isShowPaginationCount());
+        rgn.setShowPaginationCountAsync(isShowPaginationCountAsync());
 
         if (_messageSupplier != null)
             rgn.addMessageSupplier(_messageSupplier);
@@ -3296,6 +3298,20 @@ public class QueryView extends WebPartView<Object> implements ContainerUser
     public void setShowPaginationCount(boolean showPaginationCount)
     {
         _showPaginationCount = showPaginationCount;
+    }
+
+    /**
+     * Issue 51036: the client counts rows with a query API request built from the URL, so only opt in where that
+     * request reproduces this view. Override to return false if a subclass changes the table or filters.
+     */
+    public boolean isShowPaginationCountAsync()
+    {
+        return _showPaginationCountAsync && getSettings().getBaseFilter().getClauses().isEmpty();
+    }
+
+    public void setShowPaginationCountAsync(boolean showPaginationCountAsync)
+    {
+        _showPaginationCountAsync = showPaginationCountAsync;
     }
 
     /**

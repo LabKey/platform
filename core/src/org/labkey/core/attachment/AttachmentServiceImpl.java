@@ -17,8 +17,10 @@
 package org.labkey.core.attachment;
 
 import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.collections4.ListUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -26,7 +28,9 @@ import org.apache.commons.lang3.mutable.MutableInt;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.After;
 import org.junit.Assert;
+import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.attachments.Attachment;
 import org.labkey.api.attachments.AttachmentDirectory;
@@ -41,10 +45,12 @@ import org.labkey.api.attachments.InputStreamAttachmentFile;
 import org.labkey.api.attachments.SpringAttachmentFile;
 import org.labkey.api.audit.AuditLogService;
 import org.labkey.api.audit.provider.FileSystemAuditProvider;
+import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.CsvSet;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.collections.Sets;
+import org.labkey.api.data.BatchSize;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.ColumnRenderProperties;
 import org.labkey.api.data.CompareType;
@@ -88,6 +94,7 @@ import org.labkey.api.security.UserManager;
 import org.labkey.api.security.roles.TroubleshooterRole;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.test.TestWhen;
+import org.labkey.api.usageMetrics.UsageMetricsProvider;
 import org.labkey.api.util.FileStream;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
@@ -108,8 +115,8 @@ import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.view.JspView;
 import org.labkey.api.view.NotFoundException;
-import org.labkey.api.view.UnauthorizedException;
 import org.labkey.api.view.ViewContext;
+import org.labkey.api.view.ViewServlet;
 import org.labkey.api.view.WebPartView;
 import org.labkey.api.webdav.AbstractDocumentResource;
 import org.labkey.api.webdav.AbstractWebdavResourceCollection;
@@ -120,8 +127,9 @@ import org.labkey.core.query.AttachmentAuditProvider;
 import org.labkey.core.query.AttachmentAuditProvider.AttachmentAuditEvent;
 import org.labkey.core.query.CoreQuerySchema;
 import org.labkey.core.security.AuthenticationLogoAttachmentParent;
-import org.labkey.filters.ContentSecurityPolicyFilter.ContentSecurityPolicyType;
+import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.springframework.http.ContentDisposition;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.validation.BindException;
 import org.springframework.web.multipart.MultipartFile;
@@ -147,6 +155,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -165,16 +174,12 @@ public class AttachmentServiceImpl implements AttachmentService
     // back to clearing the whole cache. See invalidateCache().
     private static final int MAX_DEFERRED_CACHE_INVALIDATIONS = 1000;
 
-    private static final List<String> SECURITY_HEADERS = List.of(
-        AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME,
-        AuthFilter.REFERRER_POLICY_HEADER_NAME,
-        AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME,
-        ContentSecurityPolicyType.Enforce.getHeaderName(),
-        ContentSecurityPolicyType.Report.getHeaderName()
-    );
+    static final String SEC_FETCH_DEST_HEADER = "Sec-Fetch-Dest";
+    // Browsers display these loads (e.g. an <img> in a wiki page or notebook) despite Content-Disposition: attachment, so they aren't downloads
+    private static final Set<String> EMBEDDED_DESTINATIONS = Set.of("image", "video", "audio");
 
     @Override
-    public void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias, boolean inlineIfPossible) throws ServletException, IOException
+    public void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias, boolean allowInline) throws ServletException, IOException
     {
         if (StringUtils.isBlank(filename))
         {
@@ -183,49 +188,30 @@ public class AttachmentServiceImpl implements AttachmentService
 
         String displayName = StringUtils.isBlank(alias) ? filename : alias;
 
-        // Stored names may be extension-less content hashes, so the alias (the user-facing name) decides inlining
-        boolean canInline = MimeMap.DEFAULT.canInlineFor(displayName);
-
-        // Default to rendering inline when possible, but let caller force download as an attachment
-        boolean asAttachment = !canInline || !inlineIfPossible;
-
-        // Stored types are browser-declared and shared by every name of a deduplicated document, so inline types come from the name
-        String inlineContentType = asAttachment ? null : MimeMap.DEFAULT.getContentTypeFor(displayName);
-
-        // reset() also discards the security headers that filters set earlier in this request
-        Map<String, List<String>> securityHeaders = new LinkedHashMap<>();
-        SECURITY_HEADERS.forEach(name -> {
-            Collection<String> values = response.getHeaders(name);
-            if (!values.isEmpty())
-                securityHeaders.put(name, List.copyOf(values));
-        });
-        response.reset();
-        securityHeaders.forEach((name, values) -> values.forEach(value -> response.addHeader(name, value)));
-
-        writeDocument(new ResponseWriter(response), parent, filename, displayName, asAttachment, inlineContentType);
+        ResponseHelper.resetContent(response);
+        writeDocument(new ResponseWriter(response), parent, filename, displayName, allowInline);
 
         User user = null;
+        HttpServletRequest request = null;
         try
         {
             ViewContext context = HttpView.currentContext();
             if (context != null)
+            {
                 user = context.getUser();
+                request = context.getRequest();
+            }
         }
         catch (RuntimeException ignored)
         {
         }
 
         // Change in behavior added in 11.1:  no longer audit download events for the guest user
-        if (null != user && !user.isGuest() && asAttachment)
+        String destination = null == request ? null : request.getHeader(SEC_FETCH_DEST_HEADER);
+        if (null != user && !user.isGuest() && (null == destination || !EMBEDDED_DESTINATIONS.contains(destination)))
         {
             addAuditEvent(user, parent, filename, "The attachment " + filename + " was downloaded");
         }
-    }
-
-    @Override
-    public void download(HttpServletResponse response, AttachmentParent parent, String filename, boolean inlineIfPossible) throws ServletException, IOException
-    {
-        download(response, parent, filename, null, inlineIfPossible);
     }
 
 
@@ -238,13 +224,7 @@ public class AttachmentServiceImpl implements AttachmentService
         if (parent != null)
         {
             Container c = ContainerManager.getForId(parent.getContainerId());
-            AttachmentAuditEvent attachmentEvent = new AttachmentAuditEvent(c == null ? ContainerManager.getRoot() : c, comment);
-
-            attachmentEvent.setAttachmentParentEntityId(parent.getEntityId());
-            attachmentEvent.setParentType(parent.getAttachmentParentType().getUniqueName());
-            attachmentEvent.setAttachment(filename);
-
-            AuditLogService.get().addEvent(user, attachmentEvent);
+            AuditLogService.get().addEvent(user, newAuditEvent(c == null ? ContainerManager.getRoot() : c, parent, filename, comment));
 
             if (parent instanceof AttachmentDirectory adParent)
             {
@@ -257,13 +237,21 @@ public class AttachmentServiceImpl implements AttachmentService
         }
     }
 
+    private static AttachmentAuditEvent newAuditEvent(Container c, AttachmentParent parent, String filename, String comment)
+    {
+        AttachmentAuditEvent event = new AttachmentAuditEvent(c, comment);
+        event.setAttachmentParentEntityId(parent.getEntityId());
+        event.setParentType(parent.getAttachmentParentType().getUniqueName());
+        event.setAttachment(filename);
+        return event;
+    }
+
     @Override
     public HttpView<?> getHistoryView(ViewContext context, AttachmentParent parent, BindException errors)
     {
         UserSchema schema = AuditLogService.getAuditLogSchema(context.getUser(), context.getContainer());
         if (schema != null)
         {
-            checkSecurityPolicy(context.getUser(), parent);
             QuerySettings settings = new QuerySettings(context, QueryView.DATAREGIONNAME_DEFAULT);
 
             SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(AttachmentAuditProvider.COLUMN_NAME_CONTAINER), parent.getContainerId());
@@ -406,7 +394,7 @@ public class AttachmentServiceImpl implements AttachmentService
 
                 try
                 {
-                    insertPointer(parent, name, getOrInsertAttachment(entry.getValue()), user);
+                    insertPointer(parent, name, entry.getValue().contentType(), getOrInsertAttachment(entry.getValue()), user);
                 }
                 catch (RuntimeSQLException e)
                 {
@@ -446,7 +434,7 @@ public class AttachmentServiceImpl implements AttachmentService
             if (null == rowId)
             {
                 SQLFragment insert = SQLFragment.unsafe("INSERT INTO ").append(attachments)
-                    .unsafeAppend(" (Size, Type, Document, Hash) VALUES (?, ?, ?, ?) ON CONFLICT (Hash) DO NOTHING RETURNING RowId", content.size(), content.contentType(),
+                    .unsafeAppend(" (Size, Document, Hash) VALUES (?, ?, ?) ON CONFLICT (Hash) DO NOTHING RETURNING RowId", content.size(),
                         null != content.document() ? content.document() : Parameter.nullParameter(JdbcType.BINARY), content.hash());
 
                 try
@@ -479,10 +467,11 @@ public class AttachmentServiceImpl implements AttachmentService
         }
     }
 
-    private void insertPointer(AttachmentParent parent, String name, int attachmentId, User user)
+    private void insertPointer(AttachmentParent parent, String name, String contentType, int attachmentId, User user)
     {
         Map<String, Object> pointer = new HashMap<>();
         pointer.put("Name", name);
+        pointer.put("Type", contentType);
         pointer.put("Parent", parent.getEntityId());
         pointer.put("ParentType", parent.getAttachmentParentType().getUniqueName());
         pointer.put("Container", parent.getContainerId());
@@ -561,8 +550,6 @@ public class AttachmentServiceImpl implements AttachmentService
         if (parent instanceof AttachmentDirectory)
             return getAttachments(parent);
 
-        checkSecurityPolicy(parent);
-
         return selectAttachments(parent, null);
     }
 
@@ -627,7 +614,6 @@ public class AttachmentServiceImpl implements AttachmentService
             if (atts.isEmpty())
                 continue;
 
-            checkSecurityPolicy(parent);   // Only check policy if there are attachments (a client may delete attachment and policy, but attempt to delete again)
             deleteIndexedAttachments(parent, atts);
 
             new SqlExecutor(coreTables().getSchema()).execute(sqlCascadeDelete(parent));
@@ -784,7 +770,6 @@ public class AttachmentServiceImpl implements AttachmentService
 
     private void _deleteAttachment(AttachmentParent parent, String name, @Nullable User auditUser)
     {
-        checkSecurityPolicy(auditUser, parent);   // Only check policy if there are attachments (a client may delete attachment and policy, but attempt to delete again)
         deleteIndexedAttachment(parent, name);
 
         new SqlExecutor(coreTables().getSchema()).execute(sqlDelete(parent, name));
@@ -829,7 +814,6 @@ public class AttachmentServiceImpl implements AttachmentService
         File dest = null;
         File src = null;
 
-        checkSecurityPolicy(auditUser, parent);
         if (parent instanceof AttachmentDirectory)
         {
             dir = ((AttachmentDirectory)parent).getFileSystemDirectory();
@@ -884,8 +868,6 @@ public class AttachmentServiceImpl implements AttachmentService
         if (source instanceof AttachmentDirectory || destination instanceof AttachmentDirectory)
             throw new UnsupportedOperationException("Copying AttachmentDirectory attachments isn't supported");
 
-        checkSecurityPolicy(user, destination);
-
         TableInfo pointers = coreTables().getTableInfoAttachmentPointers();
         SQLFragment sourceWhere = pointerWhere(source);
         if (null != names)
@@ -901,9 +883,9 @@ public class AttachmentServiceImpl implements AttachmentService
             throw new AttachmentService.DuplicateFilenameException(duplicates);
 
         SQLFragment sql = SQLFragment.unsafe("INSERT INTO ").append(pointers)
-            .unsafeAppend(" (Name, Parent, ParentType, Container, AttachmentId, Created, CreatedBy) SELECT ")
+            .unsafeAppend(" (Name, Type, Parent, ParentType, Container, AttachmentId, Created, CreatedBy) SELECT ")
             .append(null != newName ? SQLFragment.unsafe("?", newName) : SQLFragment.unsafe("Name"))
-            .unsafeAppend(", ?, ?, ?, AttachmentId, ?, ? FROM ", destination.getEntityId(), destination.getAttachmentParentType().getUniqueName(), destination.getContainerId(), new Date(), user.getUserId())
+            .unsafeAppend(", Type, ?, ?, ?, AttachmentId, ?, ? FROM ", destination.getEntityId(), destination.getAttachmentParentType().getUniqueName(), destination.getContainerId(), new Date(), user.getUserId())
             .append(pointers).append(pointerWhere(source))
             .unsafeAppend(" AND ").appendInClause("Name", sourceNames, coreTables().getSqlDialect());
 
@@ -932,48 +914,101 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public int moveAttachments(Container newContainer, List<AttachmentParent> parents, User auditUser) throws IOException
     {
+        // Attachments must move with their parents, or a failure leaves them split across containers
+        if (!coreTables().getSchema().getScope().isTransactionActive())
+            throw new IllegalStateException("moveAttachments() must be called within a transaction");
+
         int totalRowsChanged = 0;
+        // Source container -> EntityId -> parent
+        Map<String, Map<String, AttachmentParent>> databaseParents = new LinkedHashMap<>();
 
         for (AttachmentParent parent : parents)
         {
-            checkSecurityPolicy(auditUser, parent);
-            // Lookups filter on the parent's container, so list the attachments before the move changes it
-            List<Attachment> atts = getAttachments(parent);
-            int rowsChanged = new SqlExecutor(coreTables().getSchema()).execute(sqlMove(parent, newContainer));
-            if (rowsChanged > 0)
-            {
-                totalRowsChanged += rowsChanged;
-                String filename;
-                for (Attachment att : atts)
-                {
-                    filename = att.getName();
-                    if (parent instanceof AttachmentDirectory parentDir)
-                    {
-                        File currentDir = parentDir.getFileSystemDirectoryPath().toFile();
-                        File newDir =  parentDir.getFileSystemDirectoryPath(newContainer, true).toFile();
-                        File src = new File(currentDir, filename);
-                        File dest = new File(newDir, filename);
-                        if (!src.exists())
-                            throw new FileNotFoundException(src.getAbsolutePath());
-                        if (dest.exists())
-                            throw new AttachmentService.DuplicateFilenameException(dest.getAbsolutePath());
-                    }
-                    deleteIndexedAttachment(parent, filename);
-                    addAuditEvent(auditUser, parent, filename, "The attachment " + filename + " was moved");
-                }
-                invalidateCache(parent);
-                invalidateCache(inContainer(parent, newContainer));
-            }
+            if (parent instanceof AttachmentDirectory parentDir)
+                totalRowsChanged += moveDirectoryAttachments(newContainer, parentDir, auditUser);
+            else
+                databaseParents.computeIfAbsent(parent.getContainerId(), k -> new CaseInsensitiveHashMap<>()).put(parent.getEntityId(), parent);
         }
 
+        for (Map.Entry<String, Map<String, AttachmentParent>> entry : databaseParents.entrySet())
+            for (List<String> batch : ListUtils.partition(new ArrayList<>(entry.getValue().keySet()), BatchSize.get(BatchSize.Kind.ROWS)))
+                totalRowsChanged += moveDatabaseAttachments(newContainer, entry.getKey(), batch, entry.getValue(), auditUser);
+
         return totalRowsChanged;
+    }
+
+    private int moveDirectoryAttachments(Container newContainer, AttachmentDirectory parent, User auditUser) throws IOException
+    {
+        // Lookups filter on the parent's container, so list the attachments before the move changes it
+        List<Attachment> atts = getAttachments(parent);
+        int rowsChanged = new SqlExecutor(coreTables().getSchema()).execute(sqlMove(parent, newContainer));
+
+        if (rowsChanged > 0)
+        {
+            File currentDir = parent.getFileSystemDirectoryPath().toFile();
+            File newDir = parent.getFileSystemDirectoryPath(newContainer, true).toFile();
+
+            for (Attachment att : atts)
+            {
+                String filename = att.getName();
+                File src = new File(currentDir, filename);
+                File dest = new File(newDir, filename);
+                if (!src.exists())
+                    throw new FileNotFoundException(src.getAbsolutePath());
+                if (dest.exists())
+                    throw new AttachmentService.DuplicateFilenameException(dest.getAbsolutePath());
+                deleteIndexedAttachment(parent, filename);
+                addAuditEvent(auditUser, parent, filename, "The attachment " + filename + " was moved");
+            }
+            invalidateCache(parent);
+            invalidateCache(inContainer(parent, newContainer));
+        }
+
+        return rowsChanged;
+    }
+
+    /** One statement, search delete, and audit insert per batch, since a notebook move passes every saved version as a parent */
+    private int moveDatabaseAttachments(Container newContainer, String containerId, List<String> entityIds, Map<String, AttachmentParent> parents, User auditUser)
+    {
+        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(coreTables().getTableInfoAttachmentPointers())
+            .unsafeAppend(" SET Container = ?, LastIndexed = NULL WHERE Container = ? AND ", newContainer.getEntityId(), containerId)
+            .appendInClause("Parent", entityIds, coreTables().getSqlDialect())
+            .unsafeAppend(" RETURNING Parent, Name");
+
+        Container c = Objects.requireNonNullElse(ContainerManager.getForId(containerId), ContainerManager.getRoot());
+        List<String> docIds = new ArrayList<>();
+        List<AttachmentAuditEvent> events = new ArrayList<>();
+        Set<AttachmentParent> moved = new LinkedHashSet<>();
+
+        new SqlSelector(coreTables().getScope(), sql).forEach(rs -> {
+            AttachmentParent parent = parents.get(rs.getString("Parent"));
+            String name = rs.getString("Name");
+            docIds.add(makeDocId(parent, name));
+            events.add(newAuditEvent(c, parent, name, "The attachment " + name + " was moved"));
+            moved.add(parent);
+        });
+
+        if (!docIds.isEmpty())
+        {
+            if (null == auditUser)
+                throw new IllegalArgumentException("Cannot create attachment audit events for the null user.");
+            SearchService.get().deleteResources(docIds);
+            AuditLogService.get().addEvents(auditUser, events);
+        }
+
+        for (AttachmentParent parent : moved)
+        {
+            invalidateCache(parent);
+            invalidateCache(inContainer(parent, newContainer));
+        }
+
+        return docIds.size();
     }
 
     /** may return fewer AttachmentFile than Attachment, if there have been deletions */
     @Override
     public @NotNull List<AttachmentFile> getAttachmentFiles(AttachmentParent parent, Collection<Attachment> attachments) throws IOException
     {
-        checkSecurityPolicy(parent);
         List<AttachmentFile> files = new ArrayList<>(attachments.size());
 
         for (Attachment attachment : attachments)
@@ -1021,7 +1056,6 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public @NotNull List<Attachment> getAttachments(AttachmentParent parent)
     {
-        checkSecurityPolicy(parent);
         Map<String, Attachment> mapFromDatabase = AttachmentCache.getAttachments(parent);
         List<Attachment> attachmentsFromDatabase = Collections.unmodifiableList(new ArrayList<>(mapFromDatabase.values()));
 
@@ -1092,9 +1126,6 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public WebdavResource getAttachmentResource(Path path, AttachmentParent parent)
     {
-        // NOTE parent does not supply ACL, but should?
-        // acl = parent.getAcl()
-        checkSecurityPolicy(parent);
         Container c = ContainerManager.getForId(parent.getContainerId());
         if (null == c)
             return null;
@@ -1105,7 +1136,6 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public WebdavResource getDocumentResource(Path path, ActionURL downloadURL, String displayTitle, AttachmentParent parent, String name, SearchService.SearchCategory cat)
     {
-        checkSecurityPolicy(parent);
         return new AttachmentResource(path, downloadURL, displayTitle, parent, name, cat);
     }
 
@@ -1228,15 +1258,12 @@ public class AttachmentServiceImpl implements AttachmentService
     @Override
     public @Nullable Attachment getAttachment(AttachmentParent parent, String name)
     {
-        checkSecurityPolicy(parent);
         return getAttachmentHelper(parent, name);
     }
 
     @Override
     public Map<String, Attachment> getAttachments(AttachmentParent parent, Collection<String> names)
     {
-        checkSecurityPolicy(parent);
-
         if (names == null || names.isEmpty())
             return Collections.emptyMap();
 
@@ -1274,9 +1301,9 @@ public class AttachmentServiceImpl implements AttachmentService
         }
     }
 
-    private void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, @Nullable String alias, boolean asAttachment, @Nullable String inlineContentType) throws ServletException, IOException
+    // GH Issue 1972: attachments skip the upload script check, so they should never open in the browser without a sandbox
+    private void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, @Nullable String alias, boolean allowInline) throws ServletException, IOException
     {
-        checkSecurityPolicy(parent);
         Connection conn = null;
         PreparedStatement stmt = null;
         ResultSet rs = null;
@@ -1284,6 +1311,9 @@ public class AttachmentServiceImpl implements AttachmentService
 
         if (alias == null)
             alias = name;
+
+        // Stored names may be extension-less content hashes, so the alias (the user-facing name) decides inlining
+        boolean inline = allowInline && MimeMap.DEFAULT.allowInlineForFilenameDefault(alias);
 
         try (Parameter.ParameterList jdbcParameters = new Parameter.ParameterList())
         {
@@ -1305,8 +1335,8 @@ public class AttachmentServiceImpl implements AttachmentService
                 if (!file.exists())
                     throw new NotFoundException("Could not find file " + alias);
 
-                if (asAttachment)
-                    writer.setContentDisposition(ContentDisposition.attachment().filename(alias, StandardCharsets.UTF_8).build());
+                writer.setContentType(PageFlowUtil.getContentTypeFor(inline ? alias : name));
+                writer.setContentDisposition((inline ? ContentDisposition.inline() : ContentDisposition.attachment()).filename(alias, StandardCharsets.UTF_8).build());
                 s = new FileInputStream(file);
             }
             else
@@ -1316,11 +1346,9 @@ public class AttachmentServiceImpl implements AttachmentService
                     throw new NotFoundException();
                 }
 
-                writer.setContentType(null != inlineContentType ? inlineContentType : rs.getString("DocumentType"));
-                if (asAttachment)
-                    writer.setContentDisposition(ContentDisposition.builder("attachment").filename(alias, StandardCharsets.UTF_8).build());
-                else
-                    writer.setContentDisposition(ContentDisposition.builder("inline").filename(alias, StandardCharsets.UTF_8).build());
+                // GH Issue 1972: DocumentType is whatever the uploading client claimed, so inline uses the type the name implies
+                writer.setContentType(inline ? PageFlowUtil.getContentTypeFor(alias) : rs.getString("DocumentType"));
+                writer.setContentDisposition((inline ? ContentDisposition.inline() : ContentDisposition.attachment()).filename(alias, StandardCharsets.UTF_8).build());
 
                 int size = rs.getInt("DocumentSize");
                 if (size > 0)
@@ -1359,16 +1387,15 @@ public class AttachmentServiceImpl implements AttachmentService
 
     // CONSIDER: Return success/failure notification so caller can take action (render a default document) in all the failure scenarios.
     @Override
-    public void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, boolean asAttachment) throws ServletException, IOException
+    public void writeDocument(DocumentWriter writer, AttachmentParent parent, String name) throws ServletException, IOException
     {
-        writeDocument(writer, parent, name, null, asAttachment, null);
+        writeDocument(writer, parent, name, null, false);
     }
 
     @Override
     @NotNull
     public InputStream getInputStream(AttachmentParent parent, String name) throws FileNotFoundException
     {
-        checkSecurityPolicy(parent);
         Connection conn = null;
         PreparedStatement stmt = null;
         ResultSet rs = null;
@@ -1468,7 +1495,7 @@ public class AttachmentServiceImpl implements AttachmentService
             if (null != attachments)
             {
                 ret += logProblemAttachments(attachments, "Orphaned", "orphaned attachment", "which likely indicates a problem with a delete method or a container listener");
-                ret += logProblemAttachments(attachments, "ContainerMismatch", "attachment whose container doesn't match its parent's",
+                ret += logProblemAttachments(attachments, "ContainerMismatch", "container-mismatched attachment",
                     "which makes them unreachable through their parents; the parent type may report a different container than the one its attachments are stored with");
             }
         }
@@ -1561,7 +1588,7 @@ public class AttachmentServiceImpl implements AttachmentService
 
     private String sqlDocument()
     {
-        return "SELECT a.Type AS DocumentType, a.Size AS DocumentSize, a.Document FROM " + coreTables().getTableInfoAttachmentPointers() + " ap INNER JOIN " +
+        return "SELECT ap.Type AS DocumentType, a.Size AS DocumentSize, a.Document FROM " + coreTables().getTableInfoAttachmentPointers() + " ap INNER JOIN " +
             coreTables().getTableInfoAttachments() + " a ON a.RowId = ap.AttachmentId WHERE ap.Container = ? AND ap.Parent = ? AND ap.Name = ?";
     }
 
@@ -1618,6 +1645,7 @@ public class AttachmentServiceImpl implements AttachmentService
         @Override
         public OutputStream getOutputStream() throws IOException
         {
+            ResponseHelper.setFileSecurityHeaders(_response);
             return _response.getOutputStream();
         }
     }
@@ -1739,12 +1767,11 @@ public class AttachmentServiceImpl implements AttachmentService
             initSearchProperties(name, displayTitle, cat);
         }
 
+        // GH Issue 1972: attachments skip the upload script check
         @Override
         public boolean allowInline()
         {
-            if (isFile() && "text/html".equals(getContentType()))
-                return false;
-            return super.allowInline();
+            return isFile() && MimeMap.DEFAULT.allowInlineForFilenameDefault(getName());
         }
 
         private void initSearchProperties(String name, @Nullable String displayTitle, @Nullable SearchService.SearchCategory cat)
@@ -2037,14 +2064,52 @@ public class AttachmentServiceImpl implements AttachmentService
         }
     }
 
-    private void checkSecurityPolicy(AttachmentParent attachmentParent) throws UnauthorizedException
+    private static final List<String> TOTALS_METRICS = List.of("pointerCount", "storedCount", "fileSystemCount", "referencedSize", "storedSize", "medianSize", "maxSize");
+
+    public static UsageMetricsProvider getMetricsProvider()
     {
-        // No-op: AttachmentParent no longer provides getSecurityPolicy()
+        return metrics -> {
+            metrics.group("attachments", "Attachments across all containers. Pointers are the attachments users see; stored attachments are the " +
+                    "deduplicated database content they share. Sizes are bytes of database content; file-system attachments are counted but not sized.")
+                .putAll(AttachmentServiceImpl::getTotalsMetrics)
+                .put("byParentType", AttachmentServiceImpl::getParentTypeMetrics);
+            return metrics;
+        };
     }
 
-    private void checkSecurityPolicy(User user, AttachmentParent attachmentParent) throws UnauthorizedException
+    private static Map<String, Long> getTotalsMetrics()
     {
-        // No-op: AttachmentParent no longer provides getSecurityPolicy()
+        CoreSchema core = CoreSchema.getInstance();
+        SQLFragment stored = SQLFragment.unsafe(" FROM ").append(core.getTableInfoAttachments(), "a").unsafeAppend(" WHERE a.Document IS NOT NULL");
+        SQLFragment sql = SQLFragment.unsafe("SELECT (SELECT COUNT(*) FROM ").append(core.getTableInfoAttachmentPointers(), "ap").unsafeAppend(") AS pointerCount, ")
+            .unsafeAppend("(SELECT COUNT(*)").append(stored).unsafeAppend(") AS storedCount, ")
+            .unsafeAppend("(SELECT COUNT(*) FROM ").append(core.getTableInfoAttachments(), "a").unsafeAppend(" WHERE a.Document IS NULL) AS fileSystemCount, ")
+            .unsafeAppend("(SELECT COALESCE(SUM(a.Size), 0) FROM ").append(core.getTableInfoAttachmentPointers(), "ap").unsafeAppend(" INNER JOIN ")
+                .append(core.getTableInfoAttachments(), "a").unsafeAppend(" ON a.RowId = ap.AttachmentId WHERE a.Document IS NOT NULL) AS referencedSize, ")
+            .unsafeAppend("(SELECT COALESCE(SUM(a.Size), 0)").append(stored).unsafeAppend(") AS storedSize, ")
+            .unsafeAppend("(SELECT COALESCE(percentile_disc(0.5) WITHIN GROUP (ORDER BY a.Size), 0)").append(stored).unsafeAppend(") AS medianSize, ")
+            .unsafeAppend("(SELECT COALESCE(MAX(a.Size), 0)").append(stored).unsafeAppend(") AS maxSize");
+
+        Map<String, Object> row = new SqlSelector(core.getSchema(), sql).getMap();
+        Map<String, Long> totals = new LinkedHashMap<>();
+        TOTALS_METRICS.forEach(name -> totals.put(name, ((Number) row.get(name)).longValue()));
+        totals.put("bytesSaved", totals.get("referencedSize") - totals.get("storedSize"));
+
+        return totals;
+    }
+
+    private static Map<String, Map<String, Long>> getParentTypeMetrics()
+    {
+        CoreSchema core = CoreSchema.getInstance();
+        SQLFragment sql = SQLFragment.unsafe("SELECT ap.ParentType, COUNT(*) AS PointerCount, COALESCE(SUM(CASE WHEN a.Document IS NULL THEN 0 ELSE a.Size END), 0) AS ReferencedSize FROM ")
+            .append(core.getTableInfoAttachmentPointers(), "ap").unsafeAppend(" INNER JOIN ").append(core.getTableInfoAttachments(), "a")
+            .unsafeAppend(" ON a.RowId = ap.AttachmentId GROUP BY ap.ParentType ORDER BY ap.ParentType");
+
+        Map<String, Map<String, Long>> byType = new LinkedHashMap<>();
+        new SqlSelector(core.getSchema(), sql).forEach(rs -> byType.put(rs.getString("ParentType"),
+            Map.of("pointerCount", rs.getLong("PointerCount"), "referencedSize", rs.getLong("ReferencedSize"))));
+
+        return byType;
     }
 
     //
@@ -2056,8 +2121,24 @@ public class AttachmentServiceImpl implements AttachmentService
     {
         private static final String _testDirName = "/_jUnitAttachment";
 
+        private AttachmentParent _first;
+        private AttachmentParent _second;
+
+        @Before
+        public void createParents()
+        {
+            _first = new TestAttachmentParent(JunitUtil.getTestContainer());
+            _second = new TestAttachmentParent(JunitUtil.getTestContainer());
+        }
+
+        @After
+        public void deleteParents()
+        {
+            AttachmentService.get().deleteAttachments(List.of(_first, _second));
+        }
+
         @Test
-        public void testDirectories() throws IOException
+        public void testDirectories() throws Exception
         {
             User user = TestContext.get().getUser();
             assertNotNull("Should have access to a user", user);
@@ -2097,6 +2178,15 @@ public class AttachmentServiceImpl implements AttachmentService
             assertNotNull(svc.getAttachment(attachParent, newName));
             // put things back as we found them...
             svc.renameAttachment(attachParent, newName, oldName, user);
+
+            // A directory file has no stored type, so the PDF sandbox exemption relies on its name
+            String pdfType = MimeMap.MimeType.PDF.getContentType();
+            svc.addAttachments(attachParent, List.of(new ByteArrayAttachmentFile("doc.pdf", "%PDF-1.4".getBytes(), pdfType)), user);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            svc.download(response, attachParent, "doc.pdf");
+            assertEquals(pdfType, response.getContentType());
+            assertFalse(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+            svc.deleteAttachment(attachParent, "doc.pdf", user);
 
 
             assertTrue(FileUtil.appendName(attachDir, UPLOAD_LOG).exists());
@@ -2292,6 +2382,81 @@ public class AttachmentServiceImpl implements AttachmentService
             }
         }
 
+        @Test
+        public void testInlineSvgDownloadBlocksScript() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            AttachmentService svc = AttachmentService.get();
+            AttachmentParent parent = new TestAttachmentParent(JunitUtil.getTestContainer());
+            byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>document.title='XSS'</script></svg>".getBytes(StringUtilsLabKey.DEFAULT_CHARSET);
+            String svgType = MimeMap.MimeType.SVG.getContentType();
+            String pdfType = MimeMap.MimeType.PDF.getContentType();
+            // Upload types are browser-declared, so xss.pdf and xss.png claim script-capable types to try to get served as them
+            Map<String, String> declaredTypes = Map.of("xss.svg", svgType, "doc.pdf", pdfType, "xss.pdf", svgType, "xss.png", MimeMap.MimeType.HTML.getContentType());
+            Set<String> inlineNames = Set.of("doc.pdf", "xss.pdf", "xss.png");
+            String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
+
+            try
+            {
+                svc.addAttachments(parent, declaredTypes.entrySet().stream()
+                        .map(e -> (AttachmentFile) new ByteArrayAttachmentFile(e.getKey(), svg, e.getValue()))
+                        .toList(), user);
+
+                for (boolean allowInline : new boolean[]{false, true})
+                {
+                    for (String name : declaredTypes.keySet())
+                    {
+                        MockHttpServletResponse response = new MockHttpServletResponse();
+                        svc.download(response, parent, name, null, allowInline);
+                        boolean inline = allowInline && inlineNames.contains(name);
+                        String label = name + (allowInline ? " with inline allowed" : "") + " served as " + response.getContentType();
+                        assertEquals(label, "nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
+                        assertTrue(label, Strings.CI.startsWith(response.getHeader("Content-Disposition"), inline ? "inline" : "attachment"));
+                        if (inline)
+                            assertTrue(label, Strings.CI.startsWith(response.getContentType(), PageFlowUtil.getContentTypeFor(name)));
+                        boolean servedAsPdf = Strings.CI.startsWith(response.getContentType(), pdfType);
+                        assertEquals(label, !servedAsPdf, response.getHeaders(cspHeader).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+                    }
+                }
+            }
+            finally
+            {
+                svc.deleteAttachments(parent);
+            }
+        }
+
+        @Test
+        public void testDownloadAudit() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            Container c = JunitUtil.getTestContainer();
+            AttachmentService svc = AttachmentService.get();
+            AttachmentParent parent = new TestAttachmentParent(c);
+            SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(AttachmentAuditProvider.COLUMN_NAME_ATTACHMENT_PARENT_ENTITY_ID), parent.getEntityId());
+            record Case(@Nullable String destination, boolean audited) {}
+
+            try
+            {
+                svc.addAttachments(parent, List.of(new ByteArrayAttachmentFile("image.png", new byte[]{1}, MimeMap.MimeType.PNG.getContentType())), user);
+                for (Case k : List.of(new Case(null, true), new Case("document", true), new Case("image", false), new Case("video", false)))
+                {
+                    int before = AuditLogService.get().getAuditEvents(c, user, ATTACHMENT_AUDIT_EVENT, filter, null).size();
+                    try (var resetter = ViewContext.pushMockViewContext(user, c, new ActionURL()))
+                    {
+                        Map<String, Object> headers = null == k.destination() ? null : Map.of(SEC_FETCH_DEST_HEADER, k.destination());
+                        resetter.getContext().setRequest(ViewServlet.mockRequest("GET", new ActionURL(), user, headers, null));
+                        svc.download(new MockHttpServletResponse(), parent, "image.png");
+                    }
+                    int after = AuditLogService.get().getAuditEvents(c, user, ATTACHMENT_AUDIT_EVENT, filter, null).size();
+                    assertEquals(String.valueOf(k.destination()), k.audited() ? 1 : 0, after - before);
+                }
+            }
+            finally
+            {
+                svc.deleteAttachments(parent);
+            }
+        }
+
         private static AttachmentFile testFile(String name)
         {
             return new ByteArrayAttachmentFile(name, name.getBytes(StringUtilsLabKey.DEFAULT_CHARSET), "text/plain");
@@ -2379,46 +2544,92 @@ public class AttachmentServiceImpl implements AttachmentService
         {
             User user = TestContext.get().getUser();
             AttachmentService svc = AttachmentService.get();
-            Container c = JunitUtil.getTestContainer();
-            AttachmentParent first = new TestAttachmentParent(c);
-            AttachmentParent second = new TestAttachmentParent(c);
             byte[] bytes = uniqueBytes("dedupe");
 
-            try
+            svc.addAttachments(_first, List.of(new ByteArrayAttachmentFile("a.txt", bytes, "text/plain")), user);
+            // The buffered path must hash identically to the reopenable one
+            svc.addAttachments(_second, List.of(new InputStreamAttachmentFile(new java.io.ByteArrayInputStream(bytes), "b.txt", "text/plain")), user);
+
+            int attachmentId = getAttachmentIds(_first).getFirst();
+            assertEquals("Identical content should be stored once", List.of(attachmentId), getAttachmentIds(_second));
+            assertEquals(DigestUtils.sha256Hex(bytes), new SqlSelector(CoreSchema.getInstance().getScope(), SQLFragment.unsafe("SELECT Hash FROM ")
+                .append(CoreSchema.getInstance().getTableInfoAttachments()).unsafeAppend(" WHERE RowId = ?", attachmentId)).getObject(String.class));
+
+            try (InputStream is = svc.getInputStream(_second, "b.txt"))
             {
-                svc.addAttachments(first, List.of(new ByteArrayAttachmentFile("a.txt", bytes, "text/plain")), user);
-                // The buffered path must hash identically to the reopenable one
-                svc.addAttachments(second, List.of(new InputStreamAttachmentFile(new java.io.ByteArrayInputStream(bytes), "b.txt", "text/plain")), user);
-
-                int attachmentId = getAttachmentIds(first).getFirst();
-                assertEquals("Identical content should be stored once", List.of(attachmentId), getAttachmentIds(second));
-                assertEquals(DigestUtils.sha256Hex(bytes), new SqlSelector(CoreSchema.getInstance().getScope(), SQLFragment.unsafe("SELECT Hash FROM ")
-                    .append(CoreSchema.getInstance().getTableInfoAttachments()).unsafeAppend(" WHERE RowId = ?", attachmentId)).getObject(String.class));
-
-                try (InputStream is = svc.getInputStream(second, "b.txt"))
-                {
-                    assertArrayEquals(bytes, is.readAllBytes());
-                }
-
-                svc.deleteAttachments(first);
-                assertTrue("Content another pointer references must survive a delete", attachmentExists(attachmentId));
-                assertNotNull(svc.getAttachment(second, "b.txt"));
-
-                svc.deleteAttachments(second);
-                assertTrue("Deletes remove only pointers", attachmentExists(attachmentId));
-
-                int deleted;
-                do
-                {
-                    deleted = UnreferencedAttachmentsMaintenanceTask.deleteBatch();
-                }
-                while (deleted > 0);
-                assertFalse("Cleanup should delete content that no pointer references", attachmentExists(attachmentId));
+                assertArrayEquals(bytes, is.readAllBytes());
             }
-            finally
+
+            svc.deleteAttachments(_first);
+            assertTrue("Content another pointer references must survive a delete", attachmentExists(attachmentId));
+            assertNotNull(svc.getAttachment(_second, "b.txt"));
+
+            svc.deleteAttachments(_second);
+            assertTrue("Deletes remove only pointers", attachmentExists(attachmentId));
+
+            int deleted;
+            do
             {
-                svc.deleteAttachments(List.of(first, second));
+                deleted = UnreferencedAttachmentsMaintenanceTask.deleteBatch();
             }
+            while (deleted > 0);
+            assertFalse("Cleanup should delete content that no pointer references", attachmentExists(attachmentId));
+        }
+
+        // The upgrade hashes existing content in the database; new uploads hash in Java, so both must agree
+        @Test
+        public void testDatabaseHashMatchesJava()
+        {
+            byte[] binary = new byte[256];
+            for (int i = 0; i < binary.length; i++)
+                binary[i] = (byte) i;
+
+            for (byte[] bytes : List.of(new byte[0], binary, uniqueBytes("hash")))
+            {
+                assertEquals(DigestUtils.sha256Hex(bytes), new SqlSelector(CoreSchema.getInstance().getScope(),
+                    SQLFragment.unsafe("SELECT encode(sha256(?), 'hex')", bytes)).getObject(String.class));
+            }
+        }
+
+        @Test
+        public void testTypePerPointer() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            AttachmentService svc = AttachmentService.get();
+            byte[] bytes = uniqueBytes("type");
+
+            svc.addAttachments(_first, List.of(new ByteArrayAttachmentFile("data.csv", bytes, "text/csv")), user);
+            svc.addAttachments(_second, List.of(new ByteArrayAttachmentFile("data.txt", bytes, "text/plain")), user);
+            assertEquals(getAttachmentIds(_first), getAttachmentIds(_second));
+            assertEquals("text/csv", new DatabaseAttachmentFile(svc.getAttachment(_first, "data.csv")).getContentType());
+            assertEquals("text/plain", new DatabaseAttachmentFile(svc.getAttachment(_second, "data.txt")).getContentType());
+
+            svc.copyAttachments(_first, _second, null, user);
+            assertEquals("A copy should keep its source's type", "text/csv", new DatabaseAttachmentFile(svc.getAttachment(_second, "data.csv")).getContentType());
+        }
+
+        @Test
+        public void testMetrics() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            AttachmentService svc = AttachmentService.get();
+            byte[] bytes = uniqueBytes("metrics");
+
+            Map<String, Long> before = getTotalsMetrics();
+            long unknownBefore = getParentTypeMetrics().getOrDefault(AttachmentParentType.UNKNOWN.getUniqueName(), Map.of("pointerCount", 0L)).get("pointerCount");
+
+            svc.addAttachments(_first, List.of(new ByteArrayAttachmentFile("a.txt", bytes, "text/plain")), user);
+            svc.addAttachments(_second, List.of(new ByteArrayAttachmentFile("b.txt", bytes, "text/plain")), user);
+
+            Map<String, Long> after = getTotalsMetrics();
+            assertEquals(2L, after.get("pointerCount") - before.get("pointerCount"));
+            assertEquals(1L, after.get("storedCount") - before.get("storedCount"));
+            assertEquals(bytes.length, after.get("bytesSaved") - before.get("bytesSaved"));
+            assertEquals(unknownBefore + 2, (long) getParentTypeMetrics().get(AttachmentParentType.UNKNOWN.getUniqueName()).get("pointerCount"));
+
+            Map<String, Object> reported = getMetricsProvider().getUsageMetrics();
+            assertEquals("Metrics should be nested under one group", Set.of("attachments"), reported.keySet());
+            assertTrue(((Map<?, ?>) reported.get("attachments")).keySet().containsAll(List.of("pointerCount", "bytesSaved", "byParentType")));
         }
 
         @Test
@@ -2450,35 +2661,27 @@ public class AttachmentServiceImpl implements AttachmentService
         {
             User user = TestContext.get().getUser();
             AttachmentService svc = AttachmentService.get();
-            Container c = JunitUtil.getTestContainer();
-            AttachmentParent source = new TestAttachmentParent(c);
-            AttachmentParent destination = new TestAttachmentParent(c);
+            AttachmentParent source = _first;
+            AttachmentParent destination = _second;
 
-            try
-            {
-                svc.addAttachments(source, List.of(new ByteArrayAttachmentFile("one.txt", uniqueBytes("one"), "text/plain"), new ByteArrayAttachmentFile("two.txt", uniqueBytes("two"), "text/plain")), user);
+            svc.addAttachments(source, List.of(new ByteArrayAttachmentFile("one.txt", uniqueBytes("one"), "text/plain"), new ByteArrayAttachmentFile("two.txt", uniqueBytes("two"), "text/plain")), user);
 
-                svc.copyAttachments(source, destination, List.of("two.txt"), user);
-                assertEquals(List.of("two.txt"), getNames(svc.getAttachments(destination)));
-                assertEquals("A copy should share content", getAttachmentIds(source).get(1), getAttachmentIds(destination).getFirst());
+            svc.copyAttachments(source, destination, List.of("two.txt"), user);
+            assertEquals(List.of("two.txt"), getNames(svc.getAttachments(destination)));
+            assertEquals("A copy should share content", getAttachmentIds(source).get(1), getAttachmentIds(destination).getFirst());
 
-                svc.copyAttachments(source, destination, List.of("one.txt"), user);
-                assertEquals(getAttachmentIds(source), getAttachmentIds(destination));
-                assertThrows(AttachmentService.DuplicateFilenameException.class, () -> svc.copyAttachments(source, destination, null, user));
+            svc.copyAttachments(source, destination, List.of("one.txt"), user);
+            assertEquals(getAttachmentIds(source), getAttachmentIds(destination));
+            assertThrows(AttachmentService.DuplicateFilenameException.class, () -> svc.copyAttachments(source, destination, null, user));
 
-                new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(CoreSchema.getInstance().getTableInfoAttachmentPointers())
-                    .unsafeAppend(" SET LastIndexed = ?", new Date()).append(pointerWhere(destination)));
-                svc.renameAttachment(destination, "one.txt", "renamed.txt", user);
-                assertNull(svc.getAttachment(destination, "one.txt"));
-                Attachment renamed = svc.getAttachment(destination, "renamed.txt");
-                assertNotNull(renamed);
-                assertNull("Rename should clear LastIndexed so the new name gets indexed", renamed.getLastIndexed());
-                assertNotNull("Renaming a copy must not affect the source", svc.getAttachment(source, "one.txt"));
-            }
-            finally
-            {
-                svc.deleteAttachments(List.of(source, destination));
-            }
+            new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("UPDATE ").append(CoreSchema.getInstance().getTableInfoAttachmentPointers())
+                .unsafeAppend(" SET LastIndexed = ?", new Date()).append(pointerWhere(destination)));
+            svc.renameAttachment(destination, "one.txt", "renamed.txt", user);
+            assertNull(svc.getAttachment(destination, "one.txt"));
+            Attachment renamed = svc.getAttachment(destination, "renamed.txt");
+            assertNotNull(renamed);
+            assertNull("Rename should clear LastIndexed so the new name gets indexed", renamed.getLastIndexed());
+            assertNotNull("Renaming a copy must not affect the source", svc.getAttachment(source, "one.txt"));
         }
 
         @Test
@@ -2499,13 +2702,56 @@ public class AttachmentServiceImpl implements AttachmentService
                 assertTrue(svc.getAttachments(impostor, List.of("secret.txt")).isEmpty());
                 assertThrows(FileNotFoundException.class, () -> svc.getInputStream(impostor, "secret.txt"));
 
-                assertEquals(1, svc.moveAttachments(ContainerManager.getRoot(), List.of(parent), user));
+                assertEquals(1, moveInTransaction(ContainerManager.getRoot(), List.of(parent), user));
                 assertTrue("Moved attachments should leave the old container", svc.getAttachments(parent).isEmpty());
                 assertEquals(List.of("secret.txt"), getNames(svc.getAttachments(impostor)));
             }
             finally
             {
                 svc.deleteAttachments(List.of(parent, impostor));
+            }
+        }
+
+        private static int moveInTransaction(Container target, List<AttachmentParent> parents, User user) throws IOException
+        {
+            try (DbScope.Transaction tx = CoreSchema.getInstance().getScope().ensureTransaction())
+            {
+                int rowsChanged = AttachmentService.get().moveAttachments(target, parents, user);
+                tx.commit();
+                return rowsChanged;
+            }
+        }
+
+        @Test
+        public void testBulkMove() throws Exception
+        {
+            User user = TestContext.get().getUser();
+            AttachmentService svc = AttachmentService.get();
+            Container source = JunitUtil.getTestContainer();
+            Container target = ContainerManager.getRoot();
+            List<AttachmentParent> parents = List.of(new TestAttachmentParent(source), new TestAttachmentParent(source), new TestAttachmentParent(source));
+            List<AttachmentParent> moved = parents.stream().map(parent -> inContainer(parent, target)).toList();
+
+            try
+            {
+                svc.addAttachments(parents.get(0), List.of(testFile("a.txt"), testFile("b.txt")), user);
+                svc.addAttachments(parents.get(1), List.of(testFile("c.txt")), user);
+                // The third parent has no attachments
+                parents.forEach(svc::getAttachments); // Populate the cache so the move must invalidate it
+
+                assertThrows(IllegalStateException.class, () -> svc.moveAttachments(target, parents, user));
+                assertEquals(3, moveInTransaction(target, parents, user));
+
+                for (int i = 0; i < parents.size(); i++)
+                {
+                    assertTrue("Moved attachments should leave the old container", svc.getAttachments(parents.get(i)).isEmpty());
+                    assertEquals(List.of(List.of("a.txt", "b.txt"), List.of("c.txt"), List.of()).get(i), getNames(svc.getAttachments(moved.get(i))));
+                }
+            }
+            finally
+            {
+                svc.deleteAttachments(moved);
+                svc.deleteAttachments(parents);
             }
         }
 

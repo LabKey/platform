@@ -25,9 +25,11 @@ import org.labkey.api.data.Selector;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.security.UserManager.UserListener;
 
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedList;
+import java.util.List;
 
 /**
  * Caches membership information for groups (their constituent users and child groups).
@@ -53,21 +55,22 @@ public class GroupMembershipCache
 
     private final static CacheLoader<String, PrincipalArray> IMMEDIATE_GROUP_MEMBERSHIPS_LOADER = (key, argument) -> {
         int groupId = (Integer)argument;
-        SqlSelector selector = new SqlSelector(CORE.getSchema(), new SQLFragment("SELECT GroupId FROM " + CORE.getTableInfoMembers() + " WHERE UserId = ?", groupId));
+        SqlSelector selector = new SqlSelector(CORE.getSchema(), SQLFragment.unsafe("SELECT GroupId FROM ").append(CORE.getTableInfoMembers()).unsafeAppend(" WHERE UserId = ?", groupId));
 
         return new PrincipalArray(selector.getCollection(Integer.class));
     };
 
     private final static CacheLoader<String, PrincipalArray> GROUP_MEMBERS_LOADER = (key, argument) -> {
         Group group = (Group)argument;
-        Selector selector = new SqlSelector(CORE.getSchema(), new SQLFragment(
-            "SELECT Members.UserId FROM " + CORE.getTableInfoMembers() + " Members" +
-            " JOIN " + CORE.getTableInfoPrincipals() + " Users ON Members.UserId = Users.UserId\n" +
-            " WHERE Members.GroupId = ?" +
-            // order: Site groups, project groups, users
-            " ORDER BY Users.Type, CASE WHEN ( Users.Container IS NULL ) THEN 1 ELSE 2 END, Users.Name", group.getUserId()));
+        Selector selector = new SqlSelector(CORE.getSchema(), SQLFragment.unsafe(
+            "SELECT Members.UserId FROM ").append(CORE.getTableInfoMembers()).unsafeAppend(" Members" +
+            " JOIN ").append(CORE.getTableInfoPrincipals()).unsafeAppend(" Users ON Members.UserId = Users.UserId\n" +
+            " WHERE Members.GroupId = ?", group.getUserId()));
 
-        return new PrincipalArray(selector.getCollection(Integer.class));
+        // The cache must hold every member, so stream past the large-collection warning rather than shrink the load
+        List<Integer> members = new ArrayList<>();
+        selector.forEach(Integer.class, members::add);
+        return new PrincipalArray(members);
     };
 
     // Return FLATTENED array of groups to which this principal belongs (recursive)
@@ -86,6 +89,12 @@ public class GroupMembershipCache
     static PrincipalArray getGroupMembers(Group group)
     {
         return CACHE.get(GROUP_MEMBERS_PREFIX + group.getUserId(), group, GROUP_MEMBERS_LOADER);
+    }
+
+    // For tests: whether this group's direct member list is currently cached, without loading it
+    static boolean isGroupMembersCached(Group group)
+    {
+        return CACHE.get(GROUP_MEMBERS_PREFIX + group.getUserId()) != null;
     }
 
     static void handleGroupChange(Group group, UserPrincipal principal)

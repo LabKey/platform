@@ -148,14 +148,12 @@ to serve the file<br>
     C:\content\homeProject\subdir\other.html
 </pre>
 assuming that subdir is the name of a folder on your LabKey server.<br><br>
-Files returned this way will be returned to the browser inside the standard LabKey template. To render content as a bare file or within an IFRAME can set the renderAs parameter on your URL to one of several values.
+Files returned this way are sent to the browser as bare files; scripts in HTML or SVG files do not run. To change how a file is shown, set the renderAs parameter on your URL to one of these values.
 <ul>
-    <li><b>?renderAs=FRAME</b> will cause the file to be rendered within an IFRAME. This is useful for returning standard HTML files</li>
-    <li><b>?renderAs=INLINE</b> will render the content of the file directly into a page. This is only useful if you have files containing fragments of HTML,  and those
-    files link to other resources on the LabKey Server, and links within the HTML will also need the renderAs=INLINE to maintain the look.</li>
     <li><b>?renderAs=TEXT</b> renders text into a page, preserves line breaks in text files</li>
     <li><b>?renderAs=IMAGE</b> for rendering an image in a page</li>
-    <li><b>?renderAs=PAGE</b> force the file to be downloaded (e.g. not framed)</li>
+    <li><b>?renderAs=PAGE</b> returns the bare file (the default)</li>
+    <li><b>?renderAs=ATTACHMENT</b> forces the file to be downloaded</li>
 </ul>
 
 <%  }%>

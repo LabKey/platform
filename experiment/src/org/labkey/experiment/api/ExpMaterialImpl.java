@@ -337,7 +337,7 @@ public class ExpMaterialImpl extends AbstractRunItemImpl<Material> implements Ex
             TableInfo ti = st.getTinfo();
             if (null != ti)
             {
-                new SqlExecutor(ti.getSchema()).execute("INSERT INTO " + ti + " (rowId, name) SELECT ?, ? WHERE NOT EXISTS (SELECT rowId FROM " + ti + " WHERE rowId = ?)", getRowId(), getName(), getRowId());
+                new SqlExecutor(ti.getSchema()).execute(SQLFragment.unsafe("INSERT INTO ").append(ti).unsafeAppend(" (rowId, name) SELECT ?, ? WHERE NOT EXISTS (SELECT rowId FROM ", getRowId(), getName()).append(ti).unsafeAppend(" WHERE rowId = ?)", getRowId()));
                 SampleTypeServiceImpl.get().refreshSampleTypeMaterializedView(st, SampleTypeServiceImpl.SampleChangeType.insert);
             }
         }
@@ -777,9 +777,9 @@ public class ExpMaterialImpl extends AbstractRunItemImpl<Material> implements Ex
             ExpMaterialTable.Column.ModifiedBy.name()));
 
     /** {@link #INDEX_COLUMNS} qualified by {@code alias}, for a select list read by {@link #readIndexMaterials} */
-    static @NotNull String getIndexColumnsSelectList(@NotNull String alias)
+    static @NotNull SQLFragment getIndexColumnsSelectList(@NotNull String alias)
     {
-        return INDEX_COLUMNS.stream().map(c -> alias + "." + c).collect(Collectors.joining(", "));
+        return new SQLFragment().append(INDEX_COLUMNS.stream().map(c -> new SQLFragment().appendIdentifier(alias + "." + c)).toList(), ", ");
     }
 
     /** Fills only {@link #INDEX_COLUMNS}, by hand, since bean reflection over every column is slow at indexing volumes */

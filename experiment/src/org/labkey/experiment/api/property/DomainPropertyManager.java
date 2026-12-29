@@ -162,13 +162,13 @@ public class DomainPropertyManager
          * There are a LOT more property descriptors than property validators, let's just sweep them all up, if we have a container
          * CONSIDER: Should PropertyValidators just be cached as part of the PropertyDescriptor?
          */
-        String sql = "SELECT PV.* " +
-                "FROM " + getTinfoValidator() + " PV " +
-                "WHERE PV.Container=?\n";
+        SQLFragment sql = SQLFragment.unsafe("SELECT PV.* " +
+                "FROM ").append(getTinfoValidator()).unsafeAppend(" PV " +
+                "WHERE PV.Container=?\n", container);
 
         final MultiValuedMap<Integer, PropertyValidatorBean> validators = new ArrayListValuedHashMap<>();
 
-        new SqlSelector(getExpSchema(), sql, container).forEach(PropertyValidatorBean.class, pv -> {
+        new SqlSelector(getExpSchema(), sql).forEach(PropertyValidatorBean.class, pv -> {
             // Warn and skip property validators have unknown type URIs. Some instances in the field failed to run
             // upgrade code that cleared out obsolete 'urn:lsid:labkey.com:PropertyValidator:length' rows.
             if (PropertyService.get().getValidatorKind(pv.getTypeURI()) == null)
@@ -265,12 +265,23 @@ public class DomainPropertyManager
     }
 
 
+    /** Clears every container's entry, since callers can't name the descriptor's container; prefer the PropertyDescriptor overload */
     public void deleteConditionalFormats(int propertyId)
     {
-        SQLFragment sql = new SQLFragment().unsafeAppend("DELETE FROM ").append(getTinfoConditionalFormat().getSQLName()).unsafeAppend(" WHERE PropertyId = ?").addAll(propertyId);
-        new SqlExecutor(getExpSchema()).execute(sql);
-        // Blow the cache
-        CONDITIONAL_FORMAT_CACHE.clear();
+        if (deleteConditionalFormatRows(propertyId) > 0)
+            CONDITIONAL_FORMAT_CACHE.clear();
+    }
+
+    public void deleteConditionalFormats(@NotNull PropertyDescriptor pd)
+    {
+        if (deleteConditionalFormatRows(pd.getPropertyId()) > 0)
+            CONDITIONAL_FORMAT_CACHE.remove(pd.getContainer());
+    }
+
+    private int deleteConditionalFormatRows(int propertyId)
+    {
+        SQLFragment sql = new SQLFragment().unsafeAppend("DELETE FROM ").append(getTinfoConditionalFormat()).unsafeAppend(" WHERE PropertyId = ?").addAll(propertyId);
+        return new SqlExecutor(getExpSchema()).execute(sql);
     }
 
     public static void clearCaches()
@@ -284,7 +295,7 @@ public class DomainPropertyManager
         if (null != prop)
         {
             // Delete them all first
-            deleteConditionalFormats(prop.getPropertyId());
+            deleteConditionalFormats(prop);
 
             // Save the new ones
             int index = 0;

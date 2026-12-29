@@ -37,10 +37,13 @@ import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.data.*;
 import org.labkey.api.data.Selector.ForEachBlock;
+import org.labkey.api.data.dialect.SqlDialect;
+import org.labkey.api.defaults.DefaultValueService;
 import org.labkey.api.exceptions.OptimisticConflictException;
 import org.labkey.api.exp.DomainNotFoundException;
 import org.labkey.api.exp.DomainURIFactory;
 import org.labkey.api.exp.ImportTypesHelper;
+import org.labkey.api.exp.OntologyManager;
 import org.labkey.api.exp.OntologyManager.ImportPropertyDescriptor;
 import org.labkey.api.exp.OntologyManager.ImportPropertyDescriptorsList;
 import org.labkey.api.exp.PropertyType;
@@ -53,6 +56,8 @@ import org.labkey.api.exp.list.ListService;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.exp.property.PropertyService;
+import org.labkey.api.gwt.client.model.GWTDomain;
+import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
 import org.labkey.api.query.BatchValidationException;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryChangeListener;
@@ -214,6 +219,30 @@ public class ListManager implements SearchService.DocumentProvider
             listDefMap.put(ownList.getName(), ownList);
 
         return listDefMap.values();
+    }
+
+    /**
+     * Returns every list on the server with an attachment field. Queries the database because loading each list's Domain
+     * issues a query per list once a server has more domains than the domain descriptor cache holds.
+     */
+    public List<ListDefinition> getListsWithAttachmentFields()
+    {
+        Set<String> attachmentUris = PropertyType.ATTACHMENT.getRecognizedURIs();
+        SqlDialect dialect = getListMetadataSchema().getSqlDialect();
+        SQLFragment sql = SQLFragment.unsafe("SELECT l.* FROM ").append(getListMetadataTable(), "l")
+            .unsafeAppend(" WHERE EXISTS (SELECT 1 FROM ").append(OntologyManager.getTinfoPropertyDomain(), "pdm")
+            .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoPropertyDescriptor(), "pd")
+            .unsafeAppend(" ON pd.PropertyId = pdm.PropertyId WHERE pdm.DomainId = l.DomainId AND (")
+            .appendInClause(SQLFragment.unsafe("pd.RangeURI"), attachmentUris, dialect)
+            .unsafeAppend(" OR ")
+            .appendInClause(SQLFragment.unsafe("pd.ConceptURI"), attachmentUris, dialect)
+            .unsafeAppend("))");
+
+        return new SqlSelector(getListMetadataSchema(), sql).stream(ListDef.class)
+            .<ListDefinition>map(ListDefinitionImpl::new)
+            // A ConceptURI can override an attachment RangeURI, so confirm the resolved type
+            .filter(list -> list.getDomain() != null && list.getDomain().getProperties().stream().anyMatch(p -> p.getPropertyType() == PropertyType.ATTACHMENT))
+            .toList();
     }
 
     /**
@@ -441,8 +470,8 @@ public class ListManager implements SearchService.DocumentProvider
                     newEntireListBodySetting != oldEntireListBodySetting
                 )
                 {
-                    SQLFragment sql = new SQLFragment("UPDATE ")
-                        .append(getListMetadataTable().getSelectName())
+                    SQLFragment sql = SQLFragment.unsafe("UPDATE ")
+                        .append(getListMetadataTable())
                         .unsafeAppend(" SET LastIndexed = NULL WHERE ListId = ? AND LastIndexed IS NOT NULL")
                         .add(list.getListId());
 
@@ -458,6 +487,20 @@ public class ListManager implements SearchService.DocumentProvider
         }, DbScope.CommitTaskOption.POSTCOMMIT);
     }
 
+    /**
+     * A list's table for server-side maintenance: container teardown, cascading row deletes and search index cleanup.
+     * These run as the search user or as whoever triggered a cascade, so the visibility gate that hides a private
+     * picklist from everyone but its creator would otherwise turn them into silent no-ops. Never hand the result to a
+     * QueryView or to a QueryUpdateService acting on the request user's behalf.
+     */
+    public static @Nullable TableInfo getMaintenanceTable(@Nullable Container container, @Nullable String listName, User user)
+    {
+        if (null == container || null == listName)
+            return null;
+
+        return ListQuerySchema.forMaintenance(user, container).getTable(listName);
+    }
+
     private void queryChangeUpdate(User user, Container c, String oldName, String updatedName)
     {
         _listDefCache.remove(c);
@@ -466,7 +509,7 @@ public class ListManager implements SearchService.DocumentProvider
 
     void deleteList(User user, @NotNull ListDefinitionImpl list, @Nullable String auditUserComment) throws DomainNotFoundException
     {
-        var table = list.getTable(user);
+        var table = getMaintenanceTable(list.getContainer(), list.getName(), user);
         var container = list.getContainer();
         var listName = list.getName();
 
@@ -518,7 +561,7 @@ public class ListManager implements SearchService.DocumentProvider
                     continue;
                 }
 
-                var table = listDef.getTable(user);
+                var table = getMaintenanceTable(listDef.getContainer(), listDef.getName(), user);
                 if (table == null)
                     continue;
 
@@ -610,8 +653,31 @@ public class ListManager implements SearchService.DocumentProvider
         }
     }
 
+    private static boolean isIndexable(ListDefinition list)
+    {
+        return list.getCategory() != ListDefinition.Category.PrivatePicklist;
+    }
+
+    private void unindexSuppressedList(ListDefinition list)
+    {
+        deleteIndexedList(list);
+
+        SQLFragment sql = SQLFragment.unsafe("UPDATE ")
+            .append(getListMetadataTable())
+            .unsafeAppend(" SET LastIndexed = NULL WHERE ListId = ? AND LastIndexed IS NOT NULL")
+            .add(list.getListId());
+
+        new SqlExecutor(getListMetadataSchema().getScope()).execute(sql);
+    }
+
     private void indexList(SearchService.TaskIndexingQueue queue, ListDefinition list, final boolean reindex)
     {
+        if (!isIndexable(list))
+        {
+            unindexSuppressedList(list);
+            return;
+        }
+
         Domain domain = list.getDomain();
 
         // List might have just been deleted
@@ -695,11 +761,11 @@ public class ListManager implements SearchService.DocumentProvider
     {
         if (list.getEachItemIndex())
         {
-            String lastIndexClause = reindex ? "(1=1) OR " : ""; //Prepend TRUE if we want to force a reindexing
+            SQLFragment lastIndexClause = SQLFragment.unsafe(reindex ? "(1=1) OR " : ""); //Prepend TRUE if we want to force a reindexing
 
             // Index all items that have never been indexed OR where either the list definition or list item itself has changed since last indexed
-            lastIndexClause += "LastIndexed IS NULL OR LastIndexed < ? OR (Modified IS NOT NULL AND LastIndexed < Modified)";
-            SimpleFilter filter = new SimpleFilter(new SimpleFilter.SQLClause(lastIndexClause, new Object[]{list.getModified()}));
+            lastIndexClause.unsafeAppend("LastIndexed IS NULL OR LastIndexed < ? OR (Modified IS NOT NULL AND LastIndexed < Modified)", list.getModified());
+            SimpleFilter filter = new SimpleFilter(new SimpleFilter.SQLClause(lastIndexClause));
 
             indexItems(queue, list, filter);
         }
@@ -825,7 +891,7 @@ public class ListManager implements SearchService.DocumentProvider
 
             // Enumerate all list rows in batches and re-index based on the value of reindex parameter
             // For now, enumerate all rows. In the future, pass in a PK filter for the single item change case?
-            SimpleFilter filter = new SimpleFilter(new SimpleFilter.SQLClause("(1=1)", null));
+            SimpleFilter filter = new SimpleFilter(new SimpleFilter.SQLClause(SQLFragment.unsafe("(1=1)")));
 
             // Need to pass non-null modifiedSince for incremental indexing, otherwise all attachments will be returned
             // TODO: Pass modifiedSince into this method?
@@ -845,7 +911,8 @@ public class ListManager implements SearchService.DocumentProvider
                     String title = titleTemplate.eval(map);
 
                     documentNames.forEach(documentName -> {
-                        ActionURL downloadUrl = ListController.getDownloadURL(list, rowEntityId, documentName);
+                        // GH Issue 1972: search hits ignore the field's "Download" format; indexing an action that looks up the current format and redirects would match the grid without reindexing
+                        ActionURL downloadUrl = ListController.getDownloadURL(list, rowEntityId, documentName).addParameter("inline", true);
 
                         //Generate searchable resource
                         String displayTitle = title + " attachment file \"" + documentName + "\"";
@@ -869,6 +936,9 @@ public class ListManager implements SearchService.DocumentProvider
 
     private void indexEntireList(SearchService.TaskIndexingQueue queue, final ListDefinition list, boolean reindex)
     {
+        if (!isIndexable(list))
+            return;
+
         if (list.getEntireListIndex())
         {
             IndexSetting setting = list.getEntireListIndexSetting();
@@ -1003,7 +1073,8 @@ public class ListManager implements SearchService.DocumentProvider
         Container listContainer = list.getContainer();
         if (null == listContainer)
             return;
-        TableInfo listTable = new ListQuerySchema(User.getSearchUser(), listContainer).getTable(list.getName());
+        // include private picklist for index clean up
+        TableInfo listTable = getMaintenanceTable(listContainer, list.getName(), User.getSearchUser());
         if (null == listTable)
             return;
 
@@ -1162,7 +1233,7 @@ public class ListManager implements SearchService.DocumentProvider
         if (null != table && null != getListTableName(table))
         {
             // Using EXISTS query should be reasonably efficient.
-            SQLFragment sql = new SQLFragment("SELECT 1 FROM ");
+            SQLFragment sql = SQLFragment.unsafe("SELECT 1 FROM ");
             sql.append(getListTableName(table));
             sql.unsafeAppend(" WHERE Modified > (SELECT LastIndexed FROM ").append(getListMetadataTable());
             sql.unsafeAppend(" WHERE ListId = ? AND Container = ?)");
@@ -1178,7 +1249,7 @@ public class ListManager implements SearchService.DocumentProvider
     private void setLastIndexed(ListDefinition list, long ms)
     {
         // list table does not have an index on listid, so we should include container in the WHERE
-        SQLFragment update = new SQLFragment("UPDATE ").append(getListMetadataTable())
+        SQLFragment update = SQLFragment.unsafe("UPDATE ").append(getListMetadataTable())
                 .unsafeAppend(" SET LastIndexed = ? WHERE Container = ? AND ListId = ?").addAll(new Timestamp(ms), list.getContainer(), list.getListId());
         new SqlExecutor(getListMetadataSchema()).execute(update);
         _listDefCache.remove(list.getContainer());
@@ -1218,7 +1289,7 @@ public class ListManager implements SearchService.DocumentProvider
         DbScope scope = listTable.getSchema().getScope();
 
         // Clear LastIndexed column of the exp.List table, which addresses the "index the entire list as a single document" case
-        clearLastIndexed(scope, listTable.getSelectName());
+        clearLastIndexed(scope, new SQLFragment().append(listTable));
 
         String listSchemaName = ListSchema.getInstance().getSchemaName();
 
@@ -1236,17 +1307,17 @@ public class ListManager implements SearchService.DocumentProvider
             if (null != domain && null != domain.getStorageTableName())
             {
                 LOG.info("List {} - {}: Set to index each item, so clearing last indexed", listDef.getContainerPath(), listDef.getName());
-                clearLastIndexed(scope, listSchemaName + "." + domain.getStorageTableName());
+                clearLastIndexed(scope, new SQLFragment().appendDottedIdentifiers(listSchemaName, domain.getStorageTableName()));
             }
         }
     }
 
-    private void clearLastIndexed(DbScope scope, String selectName)
+    private void clearLastIndexed(DbScope scope, SQLFragment table)
     {
         try
         {
             // Yes, that WHERE clause is intentional and makes a big performance improvement in some cases
-            new SqlExecutor(scope).execute("UPDATE " + selectName + " SET LastIndexed = NULL WHERE LastIndexed IS NOT NULL");
+            new SqlExecutor(scope).execute(SQLFragment.unsafe("UPDATE ").append(table).unsafeAppend(" SET LastIndexed = NULL WHERE LastIndexed IS NOT NULL"));
         }
         catch (Exception e)
         {
@@ -1575,6 +1646,27 @@ public class ListManager implements SearchService.DocumentProvider
         private Container createWorkbook(String title)
         {
             return ContainerManager.createContainer(c, null, title, null, WorkbookContainerType.NAME, u);
+        }
+
+        @Test
+        public void testCreateDomainSavesDefaultValues()
+        {
+            GWTPropertyDescriptor key = new GWTPropertyDescriptor(KEY_FIELD_NAME, PropertyType.INTEGER.getTypeUri());
+            GWTPropertyDescriptor color = new GWTPropertyDescriptor("Color", PropertyType.STRING.getTypeUri());
+            color.setDefaultValue("Blue");
+
+            GWTDomain<GWTPropertyDescriptor> gwtDomain = new GWTDomain<>();
+            gwtDomain.setName("Defaults list");
+            gwtDomain.setFields(List.of(key, color));
+
+            ListDomainKindProperties properties = new ListDomainKindProperties();
+            properties.setKeyName(KEY_FIELD_NAME);
+            properties.setKeyType(ListDefinition.KeyType.Integer.name());
+
+            ListDomainKind kind = (ListDomainKind) PropertyService.get().getDomainKindByName(IntegerListDomainKind.NAMESPACE_PREFIX);
+            Domain domain = kind.createDomain(gwtDomain, properties, c, u, null, false);
+
+            assertEquals("Blue", DefaultValueService.get().getDefaultValues(c, domain).get(domain.getPropertyByName("Color")));
         }
     }
 }

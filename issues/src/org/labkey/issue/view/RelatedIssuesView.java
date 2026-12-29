@@ -32,7 +32,7 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QuerySettings;
 import org.labkey.api.query.QueryView;
 import org.labkey.api.security.permissions.ReadPermission;
-import org.labkey.api.util.PageFlowUtil;
+import org.labkey.api.util.DOM;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.VBox;
 import org.labkey.api.view.ViewContext;
@@ -110,7 +110,7 @@ public class RelatedIssuesView extends VBox
 
             // NOTE: We could probably use FrameType.TITLE, but it adds too much padding-top
             IssueManager.EntryTypeNames names = IssueManager.getEntryTypeNames(issueListDef.lookupContainer(), issueListDef.getName());
-            addView(HtmlView.unsafe("<b>Related " + PageFlowUtil.filter(names.pluralName) + "</b>"));
+            addView(new HtmlView(DOM.B("Related " + names.pluralName)));
 
             ViewContext ctx = new ViewContext(context);
             ctx.setContainer(issueListDef.lookupContainer());

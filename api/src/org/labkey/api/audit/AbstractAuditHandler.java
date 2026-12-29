@@ -110,6 +110,12 @@ public abstract class AbstractAuditHandler implements AuditHandler
         // do nothing extra by default
     }
 
+    /** Return false to drop the detailed record of an update that changed no audited field */
+    protected boolean isUnchangedUpdateAudited(DetailedAuditTypeEvent event, Map<String, Object> row, @Nullable Map<String, Object> providedValues)
+    {
+        return true;
+    }
+
     @Override
     public void addAuditEvent(User user, Container c, TableInfo table, @Nullable AuditBehaviorType auditType, @Nullable String userComment, QueryService.AuditAction action, List<Map<String, Object>> rows, @Nullable List<Map<String, Object>> existingRows, @Nullable List<Map<String, Object>> providedValues, boolean useTransactionAuditCache)
     {
@@ -170,6 +176,7 @@ public abstract class AbstractAuditHandler implements AuditHandler
                         Map<String, Object> existingRow = null == existingRows ? Collections.emptyMap() : existingRows.get(i);
                         Map<String, Object> providedValueRow = null == providedValues || providedValues.size() <= i  ? null : providedValues.get(i);
                         DetailedAuditTypeEvent event = recordFactory.create(row, existingRow, providedValueRow, sideEffectEvents, precedingEvents);
+                        boolean changed = true;
 
                         switch (action)
                         {
@@ -190,7 +197,7 @@ public abstract class AbstractAuditHandler implements AuditHandler
                                 }
                                 else
                                 {
-                                    setOldAndNewMapsForUpdate(event, c, row, existingRow, table);
+                                    changed = setOldAndNewMapsForUpdate(event, c, row, existingRow, table);
                                 }
                                 break;
                             }
@@ -203,13 +210,16 @@ public abstract class AbstractAuditHandler implements AuditHandler
                             }
                             case UPDATE:
                             {
-                                setOldAndNewMapsForUpdate(event, c, row, existingRow, table);
+                                changed = setOldAndNewMapsForUpdate(event, c, row, existingRow, table);
                                 break;
                             }
                         }
-                        batch.add(event);
-                        if (batch.size() >= BatchSize.get(AUDIT))
-                            addBatch(auditLog, user, precedingEvents, batch, useTransactionAuditCache);
+                        if (changed || isUnchangedUpdateAudited(event, row, providedValueRow))
+                        {
+                            batch.add(event);
+                            if (batch.size() >= BatchSize.get(AUDIT))
+                                addBatch(auditLog, user, precedingEvents, batch, useTransactionAuditCache);
+                        }
                         // a row can contribute more than one side effect, so bound these separately from the row batch
                         if (sideEffectEvents.size() >= BatchSize.get(AUDIT))
                         {
@@ -217,7 +227,7 @@ public abstract class AbstractAuditHandler implements AuditHandler
                             sideEffectEvents.clear();
                         }
                     }
-                    if (!batch.isEmpty())
+                    if (!batch.isEmpty() || !precedingEvents.isEmpty())
                         addBatch(auditLog, user, precedingEvents, batch, useTransactionAuditCache);
                     addSideEffectEvents(auditLog, user, sideEffectEvents, useTransactionAuditCache);
                     recordFactory.complete();
@@ -231,7 +241,8 @@ public abstract class AbstractAuditHandler implements AuditHandler
     {
         addSideEffectEvents(auditLog, user, precedingEvents, useTransactionAuditCache);
         precedingEvents.clear();
-        auditLog.addEvents(user, batch, useTransactionAuditCache);
+        if (!batch.isEmpty())
+            auditLog.addEvents(user, batch, useTransactionAuditCache);
         batch.clear();
     }
 
@@ -248,7 +259,8 @@ public abstract class AbstractAuditHandler implements AuditHandler
                 .forEach(group -> auditLog.addEvents(user, group, useTransactionAuditCache));
     }
 
-    private void setOldAndNewMapsForUpdate(DetailedAuditTypeEvent event, Container c, Map<String, Object> row, Map<String, Object> existingRow, TableInfo table)
+    /** @return whether any audited field changed */
+    private boolean setOldAndNewMapsForUpdate(DetailedAuditTypeEvent event, Container c, Map<String, Object> row, Map<String, Object> existingRow, TableInfo table)
     {
         Pair<Map<String, Object>, Map<String, Object>> rowPair = AuditHandler.getOldAndNewRecordForMerge(row, existingRow, table.getExtraDetailedUpdateAuditFields(), table.getExcludedDetailedUpdateAuditFields(), table);
 
@@ -265,5 +277,7 @@ public abstract class AbstractAuditHandler implements AuditHandler
         String newRecord = AbstractAuditTypeProvider.encodeForDataMap(modifiedRow);
         if (newRecord != null)
             event.setNewRecordMap(newRecord, c);
+
+        return !originalRow.isEmpty() || !modifiedRow.isEmpty();
     }
 }

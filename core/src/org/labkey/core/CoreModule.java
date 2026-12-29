@@ -188,6 +188,7 @@ import org.labkey.api.util.StartupListener;
 import org.labkey.api.util.SystemMaintenance;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.UsageReportingLevel;
+import org.labkey.api.util.emailTemplate.EmailTemplateService;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.vcs.VcsService;
 import org.labkey.api.view.ActionURL;
@@ -269,6 +270,7 @@ import org.labkey.core.metrics.DeploymentMetrics;
 import org.labkey.core.metrics.SimpleMetricsServiceImpl;
 import org.labkey.core.metrics.WebSocketConnectionManager;
 import org.labkey.core.metrics.WebSocketMXBean;
+import org.labkey.core.notification.EmailPreferenceConfigManager;
 import org.labkey.core.notification.EmailPreferenceConfigServiceImpl;
 import org.labkey.core.notification.EmailPreferenceContainerListener;
 import org.labkey.core.notification.EmailPreferenceUserListener;
@@ -283,6 +285,7 @@ import org.labkey.core.project.FolderNavigationForm;
 import org.labkey.core.qc.CoreQCStateHandler;
 import org.labkey.core.qc.DataStateImporter;
 import org.labkey.core.qc.DataStateWriter;
+import org.labkey.core.query.ApiKeysTableInfo;
 import org.labkey.core.query.AttachmentAuditProvider;
 import org.labkey.core.query.CoreQuerySchema;
 import org.labkey.core.query.PostgresTableSizesTable;
@@ -292,7 +295,9 @@ import org.labkey.core.query.UserAuditProvider;
 import org.labkey.core.query.UsersDomainKind;
 import org.labkey.core.reader.DataLoaderServiceImpl;
 import org.labkey.core.reader.HTMLDataLoader;
+import org.labkey.core.reports.CoreScriptEngineProviders;
 import org.labkey.core.reports.DocumentConversionServiceImpl;
+import org.labkey.core.reports.ExternalScriptEngineDefinitionImpl;
 import org.labkey.core.reports.ScriptEngineManagerImpl;
 import org.labkey.core.script.RhinoService;
 import org.labkey.core.secrets.SecretServiceImpl;
@@ -334,7 +339,6 @@ import org.labkey.core.workbook.WorkbookQueryView;
 import org.labkey.core.workbook.WorkbookSearchView;
 import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.mitre.dsmiley.httpproxy.LabKeyProxyServlet;
-import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.impl.StdSchedulerFactory;
 import org.radeox.filter.regex.RegexFilter;
@@ -500,8 +504,10 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         WikiRenderingService.setInstance(new WikiRenderingServiceImpl());
         VcsService.setInstance(new VcsServiceImpl());
         LabKeyScriptEngineManager.setInstance(new ScriptEngineManagerImpl());
+        CoreScriptEngineProviders.register();
         DocumentConversionService.setInstance(new DocumentConversionServiceImpl());
         DbLoginService.setInstance(new DbLoginManager());
+        EmailTemplateService.get().registerTemplate(DbLoginManager.PasswordChangedEmailTemplate.class);
 
         try
         {
@@ -561,6 +567,10 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(SecurityManager.FEATUREFLAG_ALLOW_TRANSFORM_SESSION_ID,
             "Allow script authentication via legacy substitution parameters",
             "Allows pipeline/transform scripts to authenticate via legacy approaches ('LabKeyTransformSessionId', 'rLabkeySessionId', 'httpSessionId', and 'sessionCookieName' substitution parameters) instead of 'apikey' header authentication. This option will be removed in a future release of LabKey Server.",
+            false, false, FeatureType.Deprecated));
+        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX,
+            "Serve files without a sandbox",
+            "Omits the 'Content-Security-Policy: sandbox' header from files opened through '_webdav' and '/files/' URLs, including links in search results. Scripts in these files can then run as the user who opens them, unless the site's Content Security Policy blocks them.",
             false, false, FeatureType.Deprecated));
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(SecurityManager.FEATURE_FLAG_ALLOW_APIKEY_PARAMETER,
             FEATURE_FLAG_ALLOW_APIKEY_PARAMETER_DESCRIPTION,
@@ -961,8 +971,8 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             // Create all the standard containers (Home, Home/support, Shared) using an empty Collaboration folder type
             FolderType collaborationType = new CollaborationFolderType(Collections.emptyList());
 
-            // Users & guests can read from /home
-            Container home = ContainerManager.bootstrapContainer(ContainerManager.HOME_PROJECT_PATH, readerRole, readerRole);
+            // Only users can read from /home; admins who allow guest access choose what guests can see
+            Container home = ContainerManager.bootstrapContainer(ContainerManager.HOME_PROJECT_PATH, readerRole, null);
             home.setFolderType(collaborationType, null);
 
             ContainerManager.createDefaultSupportContainer().setFolderType(collaborationType, null);
@@ -1098,13 +1108,12 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             {
                 try
                 {
-                    // Halt firing of Quartz triggers
-                    Scheduler scheduler = StdSchedulerFactory.getDefaultScheduler();
-                    scheduler.standby();
+                    // In shutdownPre so running jobs finish before the DB connection closer refuses them new connections
+                    QuartzShutdown.shutdown(StdSchedulerFactory.getDefaultScheduler(), QuartzShutdown.DEFAULT_TIMEOUT);
                 }
                 catch (SchedulerException e)
                 {
-                    LOG.error("Failed to put Quartz scheduler in standby", e);
+                    LOG.error("Failed to shut down Quartz scheduler", e);
                 }
 
                 logTsv(new ActionsTsvWriter());
@@ -1127,19 +1136,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
                 }
 
                 LogManager.getLogger(writer.getClass()).info(buf.toString());
-            }
-
-            @Override
-            public void shutdownStarted()
-            {
-                try
-                {
-                    QuartzShutdown.shutdown(StdSchedulerFactory.getDefaultScheduler(), QuartzShutdown.DEFAULT_TIMEOUT);
-                }
-                catch (SchedulerException e)
-                {
-                    LOG.error("Failed to shut down Quartz scheduler", e);
-                }
             }
         });
 
@@ -1215,14 +1211,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             .filter(DataLoaderFactory::indexable)
             .forEach(ss::addDocumentParser);
 
-        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(
-            AppProps.OPTIONAL_NO_GUESTS,
-            "No Guest Account",
-            "Disable the guest account",
-            false,
-            false,
-            FeatureType.Optional
-        ));
         OptionalFeatureService.get().addExperimentalFeatureFlag(AppProps.EXPERIMENTAL_BLOCKER,
             "Block malicious clients",
             "Reject requests from clients that appear malicious. Turn this feature off if you want to run a security scanner.",
@@ -1238,10 +1226,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             false,
             FeatureType.Deprecated
         ));
-        OptionalFeatureService.get().addExperimentalFeatureFlag(DataRegion.EXPERIMENTAL_DATA_REGION_ASYNC_TOTAL_ROWS,
-            "Data Region Async Total Rows",
-            "Enable asynchronous calculation of total rows for data regions. This can improve performance for large datasets.",
-            false);
 
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(EXPERIMENTAL_LOCAL_MARKETING_UPDATE,
             "Self test marketing updates", "Test marketing updates from this local server (requires the mothership module).", false, true, FeatureType.Experimental));
@@ -1330,13 +1314,12 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
                 return Collections.unmodifiableMap(new SqlSelector(CoreSchema.getInstance().getSchema(), sql).getValueMap());
             }), "Size in bytes of each database schema, including indexes; temp excluded");
 
-            metrics.put("scriptEngines", () -> LabKeyScriptEngineManager.get().getScriptEngineMetrics(),"Configured script engines (R, Python, etc.) keyed by name, with factory and engine class, file extensions, whether each is external and enabled, and the server-side JavaScript language level");
+            metrics.put("scriptEngines", () -> LabKeyScriptEngineManager.get().getScriptEngineMetrics(),"Configured script engines (R, Python, etc.) keyed by name, with factory and engine class, file extensions, whether each is external and enabled, the count of folders that override the site default per engine context, and the server-side JavaScript language level");
             metrics.put("customLabels", () -> CustomLabelService.get().getCustomLabelMetrics(), "Custom noun labels by label provider: count of relabeled nouns and of projects that override labels");
             UsageMetricGroup roleAssignments = metrics.group("roleAssignments", "Direct assignments of designer roles to users or groups, by role, across all containers");
-            final String roleCountSql = "SELECT COUNT(*) FROM core.RoleAssignments WHERE userid > 0 AND role = ?";
-            roleAssignments.put("assayDesignerCount", () -> new SqlSelector(CoreSchema.getInstance().getSchema(), roleCountSql, "org.labkey.assay.security.AssayDesignerRole").getObject(Long.class));
-            roleAssignments.put("dataClassDesignerCount", () -> new SqlSelector(CoreSchema.getInstance().getSchema(), roleCountSql, "org.labkey.experiment.security.DataClassDesignerRole").getObject(Long.class));
-            roleAssignments.put("sampleTypeDesignerCount", () -> new SqlSelector(CoreSchema.getInstance().getSchema(), roleCountSql, "org.labkey.experiment.security.SampleTypeDesignerRole").getObject(Long.class));
+            roleAssignments.put("assayDesignerCount", () -> new SqlSelector(CoreSchema.getInstance().getSchema(), SQLFragment.unsafe("SELECT COUNT(*) FROM core.RoleAssignments WHERE userid > 0 AND role = ?", "org.labkey.assay.security.AssayDesignerRole")).getObject(Long.class));
+            roleAssignments.put("dataClassDesignerCount", () -> new SqlSelector(CoreSchema.getInstance().getSchema(), SQLFragment.unsafe("SELECT COUNT(*) FROM core.RoleAssignments WHERE userid > 0 AND role = ?", "org.labkey.experiment.security.DataClassDesignerRole")).getObject(Long.class));
+            roleAssignments.put("sampleTypeDesignerCount", () -> new SqlSelector(CoreSchema.getInstance().getSchema(), SQLFragment.unsafe("SELECT COUNT(*) FROM core.RoleAssignments WHERE userid > 0 AND role = ?", "org.labkey.experiment.security.SampleTypeDesignerRole")).getObject(Long.class));
 
             UsageMetricGroup allowListCounts = metrics.group("allowListCounts", "Entries in each site allow list, such as external redirect hosts and file extensions");
             for (AllowListType type : AllowListType.values())
@@ -1353,6 +1336,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         UsageMetricsService.get().registerUsageMetrics(getName(), SecurityManager.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), DisplayFormatAnalyzer.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), Portal.getMetricsProvider());
+        UsageMetricsService.get().registerUsageMetrics(getName(), AttachmentServiceImpl.getMetricsProvider());
         UsageMetricsService.get().registerUsageMetrics(getName(), DeploymentMetrics.getMetricsProvider());
         SystemMaintenance.addTask(new UnreferencedAttachmentsMaintenanceTask());
 
@@ -1519,9 +1503,12 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         // Must be mutable since we add the dialect tests below
         Set<Class<?>> testClasses = Sets.newHashSet
         (
+            ApiKeysTableInfo.TestCase.class,
+            AdminController.CspReportTestCase.class,
             AdminController.SchemaVersionTestCase.class,
             AdminController.SerializationTest.class,
             AdminController.TestCase.class,
+            CoreQuerySchema.TestCase.class,
             AdminController.WorkbookDeleteTestCase.class,
             AdminController.ImportFolderSourceScopingTestCase.class,
             AdminController.RevertFolderScopingTestCase.class,
@@ -1534,12 +1521,15 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             DavController.TestCase.class,
             DavController.MoveActionContainerScopingTestCase.class,
             LabKeyAssistantAgentAction.TestCase.class,
+            EmailPreferenceConfigManager.TestCase.class,
             EmailServiceImpl.TestCase.class,
             FilesSiteSettingsAction.TestCase.class,
             HealthCheckTestCase.class,
             LoggerController.TestCase.class,
             LoggingTestCase.class,
             LoginAttemptDisableLoginProvider.TestCase.class,
+            LoginController.ChangePasswordTestCase.class,
+            LoginController.ResetPasswordTestCase.class,
             LoginController.TestCase.class,
             MarkdownTestCase.class,
             ModuleInfoTestCase.class,
@@ -1587,6 +1577,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             ClassLoaderTestCase.class,
             CopyFileRootPipelineJob.TestCase.class,
             DeploymentMetrics.TestCase.class,
+            ExternalScriptEngineDefinitionImpl.TestCase.class,
             LabKeyProxyServlet.TestCase.class,
             MultiChoice.TestCase.class,
             OutOfRangeDisplayColumn.TestCase.class,
@@ -1747,7 +1738,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
     @Override
     public void indexDeleted()
     {
-        new SqlExecutor(CoreSchema.getInstance().getSchema()).execute("UPDATE core.AttachmentPointers SET LastIndexed = NULL");
+        new SqlExecutor(CoreSchema.getInstance().getSchema()).execute(SQLFragment.unsafe("UPDATE core.AttachmentPointers SET LastIndexed = NULL"));
     }
 
     /**

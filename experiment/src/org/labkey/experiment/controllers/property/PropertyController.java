@@ -96,6 +96,7 @@ import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
+import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.URLHelper;
 import org.labkey.api.util.UnexpectedException;
@@ -1444,7 +1445,7 @@ public class PropertyController extends SpringActionController
         @Override
         public void export(InferForm inferForm, HttpServletResponse response, BindException errors) throws Exception
         {
-            response.reset();
+            ResponseHelper.resetContent(response);
             response.setContentType("text/html");
 
             try (OutputStream out = response.getOutputStream(); PrintWriter writer = PrintWriters.getPrintWriter(out))
@@ -1693,6 +1694,10 @@ public class PropertyController extends SpringActionController
                 throw new NotFoundException("Could not find domain for " + domainId + ".");
 
             if (!container.equals(dom.getContainer())) // issue 38502
+                throw new NotFoundException("Could not find domain for " + domainId + " in container '" + container.getPath() + "'.");
+
+            DomainKind<?> kind = dom.getDomainKind();
+            if (null != kind && !kind.canReadDefinition(user, dom))
                 throw new NotFoundException("Could not find domain for " + domainId + " in container '" + container.getPath() + "'.");
 
             domain = DomainUtil.getDomainDescriptor(user, dom);

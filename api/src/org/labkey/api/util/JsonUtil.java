@@ -29,6 +29,8 @@ import org.apache.logging.log4j.Logger;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONParserConfiguration;
+import org.json.JSONTokener;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.action.ApiUsageException;
@@ -40,6 +42,7 @@ import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -48,6 +51,7 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Helper methods for working with Jackson, JSONObject, and JSONArray
@@ -533,6 +537,65 @@ public class JsonUtil
             assertEquals("{\"key<\\/\":\"<\\/script>\"}", DEFAULT_MAPPER.writeValueAsString(Map.of("key</","</script>")));
             // test copy() while we're here
             assertEquals("{\"key<\\/\":\"<\\/script>\"}", DEFAULT_MAPPER.copy().writeValueAsString(Map.of("key</","</script>")));
+        }
+
+        private static final String KEY_SHARING_ROWS = """
+            {
+                "rows": [
+                    {"name": "a", "count": 1, "nested": {"name": "inner", "list": [1, "name", null]}},
+                    {"name": "name", "count": 2, "nested": {"name": "inner2", "list": []}},
+                    {'name': 'single', "count": -3}
+                ]
+            }
+            """;
+
+        // Bulk API payloads rely on org.json parsing each distinct key to one shared String instance
+        @Test
+        public void testKeySharing()
+        {
+            Map<String, Supplier<JSONObject>> parsers = Map.of(
+                "JSONObject(String)", () -> new JSONObject(KEY_SHARING_ROWS),
+                "JSONObject(JSONTokener(Reader))", () -> new JSONObject(new JSONTokener(new StringReader(KEY_SHARING_ROWS))),
+                "JSONArray(String)", () -> new JSONArray("[" + KEY_SHARING_ROWS + "]").getJSONObject(0));
+
+            parsers.forEach((parser, supplier) -> {
+                JSONArray rows = supplier.get().getJSONArray("rows");
+                JSONObject first = rows.getJSONObject(0);
+                String nameKey = key(first, "name");
+                for (int i = 1; i < rows.length(); i++)
+                    assertSame(parser, nameKey, key(rows.getJSONObject(i), "name"));
+                assertSame(parser, nameKey, key(first.getJSONObject("nested"), "name"));
+                assertSame(parser, key(first, "count"), key(rows.getJSONObject(1), "count"));
+
+                // String values equal to a key must not come from the key map
+                assertNotSame(parser, nameKey, rows.getJSONObject(1).get("name"));
+                assertNotSame(parser, nameKey, first.getJSONObject("nested").getJSONArray("list").get(1));
+            });
+        }
+
+        @Test
+        public void testKeySharingCap()
+        {
+            int keyCount = JSONParserConfiguration.DEFAULT_MAXIMUM_SHARED_KEYS + 10;
+            StringBuilder sb = new StringBuilder("[");
+            for (int row = 0; row < 2; row++)
+            {
+                sb.append(row == 0 ? "{" : ",{");
+                for (int i = 0; i < keyCount; i++)
+                    sb.append(i == 0 ? "" : ",").append("\"k").append(i).append("\":").append(i);
+                sb.append("}");
+            }
+            JSONArray rows = new JSONArray(sb.append("]").toString());
+            assertSame(key(rows.getJSONObject(0), "k0"), key(rows.getJSONObject(1), "k0"));
+            String lastKey = "k" + (keyCount - 1);
+            assertNotSame(key(rows.getJSONObject(0), lastKey), key(rows.getJSONObject(1), lastKey));
+            assertEquals(keyCount - 1, rows.getJSONObject(1).getInt(lastKey));
+        }
+
+        // Returns the key instance the JSONObject holds, not the equal String passed in
+        private static String key(JSONObject obj, String name)
+        {
+            return obj.keySet().stream().filter(name::equals).findFirst().orElseThrow();
         }
 
         private Map<String, Object> getFloatRun()

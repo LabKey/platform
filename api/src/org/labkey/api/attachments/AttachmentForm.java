@@ -25,8 +25,7 @@ public class AttachmentForm implements BaseDownloadAction.InlineDownloader
 {
     private String _entityId = null;
     private String _name = null;
-
-    private boolean _inline = true;
+    private boolean _inline = false;
 
     public String getEntityId()
     {

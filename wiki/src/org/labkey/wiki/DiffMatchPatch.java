@@ -1306,9 +1306,9 @@ public class DiffMatchPatch
       switch (aDiff.operation)
       {
         case INSERT -> html.unsafeAppend("<INS STYLE=\"background:#E6FFE6;\" TITLE=\"i=").append(i)
-                .unsafeAppend("\">").append(text).unsafeAppend("</INS>");
+                .unsafeAppend("\">").append(HtmlString.unsafe(text)).unsafeAppend("</INS>");
         case DELETE -> html.unsafeAppend("<DEL STYLE=\"background:#FFE6E6;\" TITLE=\"i=").append(i)
-                .unsafeAppend("\">").append(text).unsafeAppend("</DEL>");
+                .unsafeAppend("\">").append(HtmlString.unsafe(text)).unsafeAppend("</DEL>");
         case EQUAL -> {
                 int lines = StringUtils.countMatches(text, LB);
                 if (lines > 4)
@@ -1319,7 +1319,7 @@ public class DiffMatchPatch
 
                     text = text.substring(0, start) + "<BR><SPAN STYLE=\"color:#808080;\">[" + (lines - 4) + " unchanged lines]</SPAN><BR><BR>" + text.substring(end);
                 }
-                html.unsafeAppend("<SPAN TITLE=\"i=").append(i).unsafeAppend("\">").unsafeAppend(text).unsafeAppend("</SPAN>");
+                html.unsafeAppend("<SPAN TITLE=\"i=").append(i).unsafeAppend("\">").append(HtmlString.unsafe(text)).unsafeAppend("</SPAN>");
         }
       }
       if (aDiff.operation != Operation.DELETE) {

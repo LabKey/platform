@@ -46,6 +46,7 @@ import org.labkey.api.data.RequestTestUtil;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.RequestCancellation;
 import org.labkey.api.data.RuntimeSQLException;
+import org.labkey.api.data.SQLGenerationException;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.miniprofiler.MiniProfiler;
 import org.labkey.api.module.ModuleLoader;
@@ -59,6 +60,7 @@ import org.labkey.api.settings.LookAndFeelProperties;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.BadRequestException;
+import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpStatusException;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.view.NotFoundException;
@@ -74,6 +76,7 @@ import org.labkey.api.webdav.DavException;
 import org.labkey.api.writer.PrintWriters;
 import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
@@ -104,6 +107,7 @@ import java.nio.charset.CharacterCodingException;
 import java.security.Principal;
 import java.sql.BatchUpdateException;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -115,6 +119,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.WeakHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -208,6 +213,17 @@ public class ExceptionUtil
         return ex;
     }
 
+    private static @Nullable SQLGenerationException getSqlParameterException(Throwable ex)
+    {
+        for (Throwable t = ex; t != null; t = getCause(t))
+        {
+            // SQLParameterException lives in the query module; other SQLGenerationExceptions can come from saved views or code bugs
+            if (t instanceof SQLGenerationException sge && t instanceof SkipMothershipLogging)
+                return sge;
+        }
+        return null;
+    }
+
     public static HtmlString renderException(Throwable e)
     {
         StringWriter sw = new StringWriter();
@@ -220,9 +236,8 @@ public class ExceptionUtil
 
     public static HtmlString getUnauthorizedMessage(ViewContext context)
     {
-        return HtmlString.unsafe("<table width=\"100%\"><tr><td align=left>" +
-                (context.getUser().isGuest() ? "Please sign in to see this data." : "You do not have permission to see this data.") +
-                "</td></tr></table>");
+        return DOM.createHtml(DOM.TABLE(DOM.at(DOM.Attribute.width, "100%"),
+            DOM.TR(DOM.TD(DOM.at(DOM.Attribute.align, "left"), HtmlView.notAuthorizedMessage(context.getUser())))));
     }
 
     public static WebPartView<?> getErrorWebPartView(int responseStatus, String message, Throwable ex,
@@ -719,13 +734,15 @@ public class ExceptionUtil
                 (ex instanceof IllegalStateException && "Page needs a session and none is available".equalsIgnoreCase(ex.getMessage()));
     }
 
-    /** The server stopped this request's query itself, on timeout or shutdown */
+    /** The server stopped this request itself, cancelling its query or interrupting a wait such as a lock acquire */
     private static boolean isServerCancelledQuery(Throwable ex)
     {
         for (Throwable t = ex; t != null; t = getCause(t))
         {
             if (t instanceof SQLException sqlEx && SqlDialect.isCancelException(sqlEx))
                 return RequestCancellation.getSource(Thread.currentThread()) != null || ContextListener.isShuttingDown();
+            if (t instanceof InterruptedException)
+                return RequestCancellation.getSource(Thread.currentThread()) != null;
         }
         return false;
     }
@@ -913,9 +930,9 @@ public class ExceptionUtil
         String responseStatusMessage = null;    // set to use non default status message
 
         // A request timeout or malformed upload looks like a client abort, but the client is still waiting for a response
-        if (isClientAbortException(ex) && !isRequestTimeout(ex) && !isInvalidParameterException(ex))
+        if ((isClientAbortException(ex) || (isServerCancelledQuery(ex) && !ContextListener.isShuttingDown())) && !isRequestTimeout(ex) && !isInvalidParameterException(ex))
         {
-            // The client dropped the connection. We don't care about this case,
+            // The client dropped the connection or abandoned the request. We don't care about this case,
             // and don't need to send an error back to the browser either.
             return null;
         }
@@ -931,7 +948,6 @@ public class ExceptionUtil
             try {response.flushBuffer();} catch (Exception ignored) {}
         }
 
-        // Do redirects before response.reset() otherwise we'll lose cookies (e.g., login page)
         if (ex instanceof RedirectException rex)
         {
             String url = rex.getURL();
@@ -943,24 +959,8 @@ public class ExceptionUtil
         {
             try
             {
-                // Capture security-related headers to re-apply after reset()
-                Map<String, String> securityHeaders = new HashMap<>();
-                for (String headerName : Arrays.asList(
-                        ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName(),
-                        ContentSecurityPolicyFilter.ContentSecurityPolicyType.Report.getHeaderName(),
-                        AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME,
-                        AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME,
-                        AuthFilter.REFERRER_POLICY_HEADER_NAME,
-                        AuthFilter.SERVER_HEADER_NAME))
-                {
-                    String value = response.getHeader(headerName);
-                    if (value != null)
-                        securityHeaders.put(headerName, value);
-                }
-
-                response.reset();
-
-                securityHeaders.forEach(response::setHeader);
+                ResponseHelper.resetContent(response, ResponseHelper.CACHE_HEADERS);
+                ResponseHelper.setNoCache(response);
             }
             catch (IllegalStateException x)
             {
@@ -1145,6 +1145,13 @@ public class ExceptionUtil
             if (ex instanceof TooManyRequestsException tmre)
                 headers.put("Retry-After", String.valueOf(tmre.getRetryAfterSeconds()));
 
+            unhandledException = null;
+        }
+        else if (getSqlParameterException(ex) instanceof SQLGenerationException sge)
+        {
+            responseStatus = HttpServletResponse.SC_BAD_REQUEST;
+            errorType = ErrorRenderer.ErrorType.notFound;
+            message = sge.getMessage();
             unhandledException = null;
         }
         else if (ex instanceof SQLException)
@@ -1691,6 +1698,30 @@ public class ExceptionUtil
         }
 
         @Test
+        public void testUnconvertibleParameterValue()
+        {
+            User guest = UserManager.getGuestUser();
+            String message = "Could not convert value 'abc' (String) for Integer field 'userId'";
+            class ParameterException extends SQLGenerationException implements SkipMothershipLogging
+            {
+                ParameterException() { super(message); }
+            }
+            SQLGenerationException parameterException = new ParameterException();
+
+            for (Exception ex : List.of(new UncategorizedSQLException("ExecutingSelector", null, parameterException), new RuntimeSQLException(parameterException), new ExecutionException(new RuntimeSQLException(parameterException))))
+            {
+                ExceptionResponse answer = handleIt(guest, ex);
+                assertEquals(HttpServletResponse.SC_BAD_REQUEST, answer.response.status);
+                assertFalse(answer.response.headers.containsKey("Logger.error"));
+                assertTrue(answer.body.contains("Could not convert value"));
+            }
+
+            // A bad filter value that got past SimpleFilter came from saved config or code, so it stays a server error
+            ExceptionResponse answer = handleIt(guest, new RuntimeSQLException(new SQLGenerationException(message)));
+            assertEquals(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, answer.response.status);
+        }
+
+        @Test
         public void testServerSideParameterFailures()
         {
             User guest = UserManager.getGuestUser();
@@ -1733,9 +1764,10 @@ public class ExceptionUtil
         {
             User me = TestContext.get().getUser();
 
-            // A statement cancelled by something other than the server is still an error
+            // A statement cancelled or a wait interrupted by something other than the server is still an error
             RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(null, () -> {
                 assertFalse(isIgnorable(cancelledQuery()));
+                assertFalse(isIgnorable(interruptedLock()));
                 ExceptionResponse answer = handleIt(me, cancelledQuery());
                 assertEquals(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, answer.response.status);
                 assertTrue(answer.response.headers.containsKey("Logger.error"));
@@ -1748,8 +1780,9 @@ public class ExceptionUtil
                 assertTrue(isRequestTimeout(cancelledQuery()));
                 assertTrue(isRequestTimeout(new AbortedRequestException("test")));
                 assertTrue(isRequestTimeout(new RuntimeException(new AbortedRequestException("test"))));
+                assertTrue(isRequestTimeout(interruptedLock()));
 
-                for (Exception ex : List.of(cancelledQuery(), new AbortedRequestException("test")))
+                for (Exception ex : List.of(cancelledQuery(), interruptedLock(), new AbortedRequestException("test")))
                 {
                     ExceptionResponse answer = handleIt(me, ex);
                     assertEquals(HttpServletResponse.SC_SERVICE_UNAVAILABLE, answer.response.status);
@@ -1763,15 +1796,28 @@ public class ExceptionUtil
             }));
 
             // Nobody's waiting on a disconnected client
-            RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(RequestCancellation.Source.CLIENT_DISCONNECT, () -> {
-                assertTrue(isIgnorable(cancelledQuery()));
-                assertFalse(isRequestTimeout(cancelledQuery()));
-                assertFalse(isRequestTimeout(new AbortedRequestException("test")));
+            for (RequestCancellation.Source source : List.of(RequestCancellation.Source.CLIENT_DISCONNECT, RequestCancellation.Source.WS_CLOSE))
+            {
+                RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(source, () -> {
+                    assertTrue(isIgnorable(cancelledQuery()));
+                    assertTrue(isIgnorable(interruptedLock()));
+                    assertFalse(isRequestTimeout(cancelledQuery()));
+                    assertFalse(isRequestTimeout(interruptedLock()));
+                    assertFalse(isRequestTimeout(new AbortedRequestException("test")));
 
-                ExceptionResponse answer = handleIt(me, new AbortedRequestException("test"));
-                assertEquals(0, answer.response.status);
-                assertFalse(answer.response.headers.containsKey("Logger.error"));
-            }));
+                    for (Exception ex : List.of(cancelledQuery(), interruptedLock(), new AbortedRequestException("test")))
+                    {
+                        ExceptionResponse answer = handleIt(me, ex);
+                        assertEquals(0, answer.response.status);
+                        assertFalse(answer.response.headers.containsKey("Logger.error"));
+                    }
+                }));
+            }
+        }
+
+        private static DeadlockPreventingException interruptedLock()
+        {
+            return new DeadlockPreventingException("Failed to acquire lock", new InterruptedException());
         }
 
         private record ApiError(int status, String body) {}
@@ -1802,8 +1848,9 @@ public class ExceptionUtil
             final MockServletResponse res = new MockServletResponse();
             res.setHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Report.getHeaderName(), "default-src 'self'");
             res.setHeader(AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME, "max-age=31536000");
-            final String otherHeader = "Some-Other-Header";
-            res.setHeader(otherHeader, "should-be-gone");
+            final String contentHeader = "Content-Disposition";
+            res.setHeader(contentHeader, "attachment");
+            ResponseHelper.setPublicStatic(res, Duration.ofDays(1));
 
             HttpServletRequestWrapper req = new HttpServletRequestWrapper(TestContext.get().getRequest())
             {
@@ -1824,7 +1871,8 @@ public class ExceptionUtil
 
             assertEquals("default-src 'self'", res.getHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Report.getHeaderName()));
             assertEquals("max-age=31536000", res.getHeader(AuthFilter.STRICT_TRANSPORT_SECURITY_HEADER_NAME));
-            assertNull(res.getHeader(otherHeader));
+            assertNull(res.getHeader(contentHeader));
+            assertTrue(res.getHeader("Cache-Control"), res.getHeader("Cache-Control").contains("no-store"));
         }
     }
 
@@ -2076,7 +2124,8 @@ public class ExceptionUtil
         @Override
         public Collection<String> getHeaders(String s)
         {
-            return null; // TODO
+            String value = headers.get(s);
+            return null == value ? List.of() : List.of(value);
         }
 
         @Override

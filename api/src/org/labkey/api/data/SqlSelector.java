@@ -16,6 +16,7 @@
 
 package org.labkey.api.data;
 
+import com.google.errorprone.annotations.CompileTimeConstant;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -40,7 +41,9 @@ public class SqlSelector extends SqlExecutingSelector<SqlSelector.SimpleSqlFacto
         this(scope, conn, sql, new QueryLogging());
     }
 
-    // Execute select SQL against a scope and a specific Connection
+    /** @deprecated Use {@link #SqlSelector(DbScope, Connection, SQLFragment)}. */
+    @Deprecated
+    @SuppressWarnings("removal")
     public SqlSelector(DbScope scope, @Nullable Connection conn, CharSequence sql)
     {
         this(scope, conn, new SQLFragment(sql));
@@ -57,7 +60,8 @@ public class SqlSelector extends SqlExecutingSelector<SqlSelector.SimpleSqlFacto
         this(scope, null, sql);
     }
 
-    // Execute select SQL against a scope
+    /** @deprecated Use {@link #SqlSelector(DbScope, SQLFragment)}. */
+    @Deprecated
     public SqlSelector(DbScope scope, CharSequence sql)
     {
         this(scope, null, sql);
@@ -78,22 +82,19 @@ public class SqlSelector extends SqlExecutingSelector<SqlSelector.SimpleSqlFacto
             throw new NullPointerException();
     }
 
-    // Execute select SQL against a schema; simple query with no parameters
-    public SqlSelector(DbSchema schema, CharSequence sql)
+    public SqlSelector(DbSchema schema, @CompileTimeConstant String sql)
     {
         this(schema.getScope(), sql);
     }
 
-    // Execute select SQL against a schema
-    public SqlSelector(DbSchema schema, CharSequence sql, Object... params)
+    public SqlSelector(DbSchema schema, @CompileTimeConstant String sql, Object... params)
     {
-        this(schema.getScope(), new SQLFragment(sql, params));
+        this(schema.getScope(), SQLFragment.unsafe(sql, params));
     }
 
-    // Execute select SQL against a schema
-    public SqlSelector(DbSchema schema, CharSequence sql, List<Object> params)
+    public SqlSelector(DbSchema schema, @CompileTimeConstant String sql, List<Object> params)
     {
-        this(schema.getScope(), new SQLFragment(sql, params));
+        this(schema.getScope(), SQLFragment.unsafe(sql, params));
     }
 
     @Override

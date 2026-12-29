@@ -15,12 +15,8 @@
  */
 package org.labkey.pipeline;
 
-import org.jmock.Mockery;
-import org.jmock.lib.legacy.ClassImposteriser;
 import org.junit.Assert;
-import org.junit.Before;
 import org.junit.Test;
-import org.labkey.api.pipeline.PipelineJob;
 import org.labkey.api.pipeline.cmd.BooleanToSwitch;
 import org.labkey.api.pipeline.cmd.ListToCommandArgs;
 import org.labkey.api.pipeline.cmd.RequiredSwitch;
@@ -46,15 +42,6 @@ import java.util.Map;
  */
 public class PipelineCommandTestCase extends Assert
 {
-    private Mockery _context;
-
-    @Before
-    public void setUp()
-    {
-        _context = new Mockery();
-        _context.setImposteriser(ClassImposteriser.INSTANCE);
-    }
-
     @Test
     public void testSubstitution()
     {
@@ -203,8 +190,8 @@ public class PipelineCommandTestCase extends Assert
         commandList.addConverter(test5);
         commandList.addConverter(test6);
 
-        final PipelineJob j = _context.mock(PipelineJob.class);
-        final CommandTaskImpl cmd = new CommandTaskImpl(j, new CommandTaskImpl.Factory());
+        // The converters never touch the job
+        CommandTaskImpl cmd = new CommandTaskImpl(null, new CommandTaskImpl.Factory());
 
         // expected param args to be : -a 100 -b -c testing -d testing2 100 -999
         Map<String, String> params = new HashMap<>();
@@ -226,17 +213,14 @@ public class PipelineCommandTestCase extends Assert
         assertEquals("Unexpected arg for ValueToMultiCommandArgs", "-999", args.get(8));
         assertEquals("Unexpected arg for ValueInLine", "f", args.get(9));
 
-        final PipelineJob j2 = _context.mock(PipelineJob.class, "job2");
-        final CommandTaskImpl cmd2 = new CommandTaskImpl(j2, new CommandTaskImpl.Factory());
-
-        // expected param args to be : -a 100
+        // expected param args to be : -a 100 e
         Map<String, String> params2 = new HashMap<>();
-        params.put("test, boolean to switch", "no");
-        params.put("test, value with switch", null);
-        params.put("test, value to switch with multi args", "");
-        params.put("test, inline value with default", null);
+        params2.put("test, boolean to switch", "no");
+        params2.put("test, value with switch", null);
+        params2.put("test, value to switch with multi args", "");
+        params2.put("test, inline value with default", null);
 
-        List<String> args2 = commandList.toArgs(cmd2, params2, new HashSet<>());
+        List<String> args2 = commandList.toArgs(cmd, params2, new HashSet<>());
         assertEquals("Unexpected length for args2", 3, args2.size());
         assertEquals("Unexpected arg for RequiredSwitch", "-a", args2.get(0));
         assertEquals("Unexpected arg for RequiredSwitch", "100", args2.get(1));

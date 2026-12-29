@@ -371,11 +371,11 @@ public class ListTable extends FilteredTable<ListQuerySchema> implements Updatea
         ActionURL url = ListController.getDownloadURL(_list, "${EntityId}", "${" + PageFlowUtil.encode(col.getName()) + "}");
         if (FileLinkDisplayColumn.AS_ATTACHMENT_FORMAT.equalsIgnoreCase(col.getFormat()))
         {
-            url.addParameter("inline", "false");
             col.setURLTarget(null);
         }
         else
         {
+            url.addParameter("inline", true);
             col.setURLTarget("_blank");
         }
         col.setURL(StringExpressionFactory.createURL(url));

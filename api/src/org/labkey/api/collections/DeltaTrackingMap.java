@@ -254,7 +254,8 @@ public class DeltaTrackingMap<V> implements Map<String, V>
         @Override
         protected Set<String> newTrackingSet()
         {
-            return new CaseInsensitiveHashSet();
+            // CaseInsensitiveHashSet lowercases its keys, which would leak into error messages
+            return Sets.newCaseInsensitiveHashSet();
         }
     }
 
@@ -296,6 +297,7 @@ public class DeltaTrackingMap<V> implements Map<String, V>
 
             // Case-insensitive check of the tracking set
             assertTrue(map.getAddedKeys().contains("newkey1"));
+            assertEquals(Set.of("NewKey1"), Set.copyOf(map.getAddedKeys()));
         }
 
         @Test

@@ -41,6 +41,7 @@
 <%@ page import="org.labkey.api.data.DbSchema" %>
 <%@ page import="org.labkey.api.data.JdbcType" %>
 <%@ page import="org.labkey.api.data.PropertyStorageSpec" %>
+<%@ page import="org.labkey.api.data.SQLFragment" %>
 <%@ page import="org.labkey.api.data.SimpleFilter" %>
 <%@ page import="org.labkey.api.data.Sort" %>
 <%@ page import="org.labkey.api.data.SqlSelector" %>
@@ -635,7 +636,7 @@
 
     private Map<String, Object> getRealResult(DbSchema schema, String assayResultRealTable, long resultRowId)
     {
-        Map<String, Object>[] results = new SqlSelector(schema, "SELECT * FROM assayresult." + assayResultRealTable + " WHERE rowid = '" + resultRowId + "'").getMapArray();
+        Map<String, Object>[] results = new SqlSelector(schema, SQLFragment.unsafe("SELECT * FROM ").appendDottedIdentifiers("assayresult", assayResultRealTable).unsafeAppend(" WHERE rowid = ").appendValue(resultRowId)).getMapArray();
         return results[0];
     }
 
@@ -1413,6 +1414,26 @@
             assayImportFile(c, user, provider, assayProtocol, file, false, null, allowLookupByAlternateKey);
             return counter.getCount();
         }
+    }
+
+    @Test // GH Issue 2029
+    public void testTruncateResultsRefused() throws Exception
+    {
+        var assayPair = createAssay(context, true, false);
+        var provider = assayPair.first;
+        var assayProtocol = assayPair.second;
+        var run = assayImportFile(c, user, provider, assayProtocol, createAssayDataFile("ResultProp\n100\n"), false, null);
+
+        AssayProtocolSchema schema = provider.createProtocolSchema(user, c, assayProtocol, null);
+        TableInfo resultsTable = schema.getTable(AssayProtocolSchema.DATA_TABLE_NAME);
+        SimpleFilter runFilter = new SimpleFilter(FieldKey.fromParts("Run"), run.getRowId());
+        assertEquals("Imported results", 1, new TableSelector(resultsTable, runFilter, null).getRowCount());
+        QueryUpdateService qus = resultsTable.getUpdateService();
+        assertNotNull(qus);
+
+        // Refused even for a site admin: the results table is shared by every folder using the design
+        assertThrows(UnsupportedOperationException.class, () -> qus.truncateRows(user, c, null, null));
+        assertEquals("Results should remain after a refused truncate", 1, new TableSelector(resultsTable, runFilter, null).getRowCount());
     }
 
     @Test

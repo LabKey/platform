@@ -41,6 +41,7 @@ import org.labkey.api.query.QueryService;
 import org.labkey.api.query.SchemaKey;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.permissions.ReadPermission;
+import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.util.ConfigurationException;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.MemTracker;
@@ -253,7 +254,7 @@ public class Query
 	private void _parse(String queryText, boolean skipSuggestedColumns)
     {
         // recursion can happen through lookups and never invoke resolveTable() so check here as well (issue 52088)
-		try (var qrc = queryRecursionCheck("Too many tables used in this query.  Query may be recursive.", null))
+		try (var qrc = queryRecursionCheck(NESTED_TOO_DEEPLY, null))
 		{
             // see https://www.labkey.org/issues/home/Developer/issues/details.view?issueId=15562
             if (null == getSchema())
@@ -682,16 +683,45 @@ public class Query
     // is handled as well.
     static private final ThreadLocal<AtomicInteger> resolveDepth = ThreadLocal.withInitial(() -> new AtomicInteger(0));
 
-    static final int MAX_TABLES_IN_QUERY = 200;
+    public static final int MAX_TABLES_IN_QUERY = 300;
     static final int MAX_RESOLVE_DEPTH = 40;
 
-    int _countResolvedTables = 0;
+    private static final String TOO_MANY_TABLES = "Too many tables used in this query. The limit is " + MAX_TABLES_IN_QUERY + ", including the tables used by nested queries.";
+    static final String NESTED_TOO_DEEPLY = "Queries are nested too deeply. Query may be recursive.";
+
+    // Real tables in the FROM clauses of this query and the queries nested in it, counted once per use
+    private int _countResolvedTables = 0;
     int _depth = 1;
+
+
+    /** At least 1, so that nesting queries that use no real tables is limited too */
+    int getCountResolvedTables()
+    {
+        return Math.max(1, _countResolvedTables);
+    }
 
 
     private int getTotalCountResolved()
     {
         return _countResolvedTables + (null == _parent ? 0 : _parent.getTotalCountResolved());
+    }
+
+
+    /** A saved query counts the real tables it was compiled from, including when its TableInfo comes from a cache */
+    private static int countResolvedTables(TableInfo table)
+    {
+        return table instanceof QueryTableInfo queryTable ? queryTable.getCountResolvedTables() : 1;
+    }
+
+
+    /** @return false, having reported the error, if the query being compiled now uses too many tables */
+    private boolean addResolvedTables(int count, List<QueryException> resolveExceptions, QNode node)
+    {
+        _countResolvedTables += count;
+        if (getTotalCountResolved() <= MAX_TABLES_IN_QUERY || OptionalFeatureService.get().isFeatureEnabled(QueryService.DEPRECATED_DISABLE_MAX_TABLES_CHECK))
+            return true;
+        parseError(resolveExceptions, TOO_MANY_TABLES, node);
+        return false;
     }
 
 
@@ -733,7 +763,7 @@ public class Query
         QueryDefinition[] queryDefOUT = new QueryDefinition[1];
         AbstractQueryRelation ret;
 
-        try (var recursion = queryRecursionCheck("Too many tables used in this query.  Query may be recursive.", node))
+        try (var recursion = queryRecursionCheck(NESTED_TOO_DEEPLY, node))
         {
             ret = _resolveTable(currentSchema, node, key, alias, resolveExceptions, queryDefOUT, cfType);
             if ((ret != null) && (queryDefOUT[0] == null))
@@ -826,11 +856,9 @@ public class Query
 	    FieldKey cacheKey = null==cfType ? key : key.append(" ~cf~ ", cfType.name());
         boolean trackDependency = true;
 
-        ++_countResolvedTables;
-        if (getTotalCountResolved() > MAX_TABLES_IN_QUERY || _depth > MAX_RESOLVE_DEPTH)
+        if (_depth > MAX_RESOLVE_DEPTH)
         {
-            // recursive query?
-            parseError(resolveExceptions, "Too many tables used in this query (recursive?)", node);
+            parseError(resolveExceptions, NESTED_TOO_DEEPLY, node);
             return null;
         }
 
@@ -848,12 +876,12 @@ public class Query
                 {
                     // explicit containerfilter e.g. due to SQL table annotation TABLE[ContainerFilter='Current']
                     if (cfType == cachedTableCF.getType())
-                        return new QueryTable(this, found.first, found.second, alias);
+                        return addResolvedTables(countResolvedTables(ti), resolveExceptions, node) ? new QueryTable(this, found.first, found.second, alias) : null;
                 }
                 // compare against default container filter for this query
                 else if (cachedTableCF.equals(getContainerFilter()))
                 {
-                    return new QueryTable(this, found.first, found.second, alias);
+                    return addResolvedTables(countResolvedTables(ti), resolveExceptions, node) ? new QueryTable(this, found.first, found.second, alias) : null;
                 }
             }
         }
@@ -931,6 +959,10 @@ public class Query
 
         if (t instanceof TableInfo tableInfo)
         {
+            // A linked-schema query cached by UserSchema.getTable() is a LinkedTableInfo, so it counts as 1 here rather than as the tables it uses
+            if (!addResolvedTables(countResolvedTables(tableInfo), resolveExceptions, node))
+                return null;
+
             // I don't see why Query is being roped into helping with this??? Can't this be handled on the LinkedSchema side?
             TableType tableType = lookupMetadataTable(tableInfo.getName());
             if (null != tableType && tableInfo.isMetadataOverrideable() && resolvedSchema instanceof UserSchema userSchema)
@@ -962,6 +994,9 @@ public class Query
                 resolveExceptions.addAll(query.getParseErrors());
                 return null;
             }
+
+            if (!addResolvedTables(query.getCountResolvedTables(), resolveExceptions, node))
+                return null;
 
             // merge list of QueryTable objects
             //_qtables.putAll(query._qtables);

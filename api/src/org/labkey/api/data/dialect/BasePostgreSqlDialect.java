@@ -79,6 +79,13 @@ public abstract class BasePostgreSqlDialect extends SqlDialect
     public static final String POSTGRES_LOCKS_TABLE_NAME = "pg_locks";
     public static final String POSTGRES_TABLE_SIZES_TABLE_NAME = "pg_tablesizes";
 
+    public static final String POSTGRES_STAT_ACTIVITY_SQL = """
+            SELECT
+              *,
+              CAST(pg_blocking_pids(pid) AS VARCHAR) AS blocked_by,
+              CASE WHEN (state = 'idle' OR state IS NULL) THEN NULL ELSE GREATEST(EXTRACT(EPOCH FROM (NOW() - query_start)) * 1000, 0) END AS running_time_ms
+            FROM pg_stat_activity""";
+
     private HtmlString _adminWarning = null;
 
     // Default to 9 and let newer versions be refreshed later
@@ -137,7 +144,7 @@ public abstract class BasePostgreSqlDialect extends SqlDialect
                     try
                     {
                         // Reports an already-exited backend by returning false, not by throwing
-                        boolean signalled = executor.executeWithResults(new SQLFragment("SELECT " + function + "(?)", spid), (rs, c) -> rs.next() && rs.getBoolean(1));
+                        boolean signalled = executor.executeWithResults(SQLFragment.unsafe(terminate ? "SELECT pg_terminate_backend(?)" : "SELECT pg_cancel_backend(?)", spid),(rs, c) -> rs.next() && rs.getBoolean(1));
 
                         if (!signalled)
                         {
@@ -363,11 +370,10 @@ public abstract class BasePostgreSqlDialect extends SqlDialect
     public SQLFragment concatenate(SQLFragment... args)
     {
         SQLFragment ret = new SQLFragment();
-        String op = "";
+        SQLFragment.SqlSeparator op = SQLFragment.sep("", " || ");
         for (SQLFragment arg : args)
         {
-            ret.append(op).append(arg);
-            op = " || ";
+            ret.append(op.next()).append(arg);
         }
         return ret;
     }
@@ -848,12 +854,11 @@ public abstract class BasePostgreSqlDialect extends SqlDialect
         if (assignResult)
             sb.unsafeAppend("? = ");
         sb.unsafeAppend("CALL ").append(qualifiedProcName).unsafeAppend("(");
-        String comma = "";
+        SQLFragment.SqlSeparator comma = SQLFragment.sep("", ",");
         for (int i = 0; i < paramCount; i++)
         {
-            sb.append(comma);
+            sb.append(comma.next());
             sb.unsafeAppend("?");
-            comma = ",";
         }
         sb.unsafeAppend(")}");
         return sb;

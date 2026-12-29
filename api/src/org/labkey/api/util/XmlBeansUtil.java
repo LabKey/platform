@@ -40,8 +40,11 @@ import org.xml.sax.SAXNotSupportedException;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.parsers.SAXParser;
 import javax.xml.parsers.SAXParserFactory;
 import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 import javax.xml.transform.stream.StreamSource;
 import javax.xml.validation.Schema;
 import javax.xml.validation.SchemaFactory;
@@ -162,6 +165,7 @@ public class XmlBeansUtil
     public static final XMLInputFactory XML_INPUT_FACTORY;
     public static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY;
     public static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY_ALLOWING_DOCTYPE;
+    private static final SAXParserFactory UNTRUSTED_SAX_PARSER_FACTORY;
 
     static
     {
@@ -169,11 +173,22 @@ public class XmlBeansUtil
         XML_INPUT_FACTORY = XMLInputFactory.newInstance();
         XML_INPUT_FACTORY.setProperty(XMLInputFactory.SUPPORT_DTD, false);
         XML_INPUT_FACTORY.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        // JDK 25 counts every predefined entity reference such as &gt; toward these limits, which a large Skyline audit
+        // log can exceed. With DTDs disabled, user-defined entities cannot be expanded, so these limits are unnecessary
+        // here. A value of 0 disables the limits.
+        // Only the JDK implementation recognizes these properties. Another provider, such as Woodstox, throws on them.
+        if (XML_INPUT_FACTORY.isPropertySupported("jdk.xml.maxGeneralEntitySizeLimit"))
+            XML_INPUT_FACTORY.setProperty("jdk.xml.maxGeneralEntitySizeLimit", "0");
+        if (XML_INPUT_FACTORY.isPropertySupported("jdk.xml.totalEntitySizeLimit"))
+            XML_INPUT_FACTORY.setProperty("jdk.xml.totalEntitySizeLimit", "0");
 
         try
         {
-            SAX_PARSER_FACTORY = saxParserFactory(false);
-            SAX_PARSER_FACTORY_ALLOWING_DOCTYPE = saxParserFactory(true);
+            //noinspection XMLInputFactory
+            SAX_PARSER_FACTORY = saxParserFactory(SAXParserFactory.newInstance(), false);
+            //noinspection XMLInputFactory
+            SAX_PARSER_FACTORY_ALLOWING_DOCTYPE = saxParserFactory(SAXParserFactory.newInstance(), true);
+            UNTRUSTED_SAX_PARSER_FACTORY = saxParserFactory(SAXParserFactory.newDefaultInstance(), true);
 
             DOCUMENT_BUILDER_FACTORY = documentBuilderFactory(false);
             // Use the ALLOWING_DOCTYPE variant when parsing XML that contains a <!DOCTYPE> declaration (e.g. NCBI's eSummary responses)
@@ -185,10 +200,21 @@ public class XmlBeansUtil
         }
     }
 
-    private static SAXParserFactory saxParserFactory(boolean allowDocType) throws SAXException, ParserConfigurationException
+    /**
+     * GH Issue 1972: for untrusted XML that may declare a DOCTYPE. The JDK's parser, unlike the Xerces one newInstance() finds,
+     * limits how large entity expansion grows; the limits are JDK 25's defaults, set here so a JVM-wide jdk.xml setting can't loosen them.
+     */
+    public static SAXParser newUntrustedSAXParser() throws SAXException, ParserConfigurationException
     {
-        //noinspection XMLInputFactory
-        SAXParserFactory result = SAXParserFactory.newInstance();
+        SAXParser parser = UNTRUSTED_SAX_PARSER_FACTORY.newSAXParser();
+        parser.setProperty("jdk.xml.entityExpansionLimit", "2500");
+        parser.setProperty("jdk.xml.maxGeneralEntitySizeLimit", "100000");
+        parser.setProperty("jdk.xml.totalEntitySizeLimit", "100000");
+        return parser;
+    }
+
+    private static SAXParserFactory saxParserFactory(SAXParserFactory result, boolean allowDocType) throws SAXException, ParserConfigurationException
+    {
         result.setNamespaceAware(true);
         result.setFeature("http://xml.org/sax/features/validation", false);
         result.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
@@ -546,6 +572,60 @@ public class XmlBeansUtil
             {
                 FileUtil.deleteDir(dir.toFile());
             }
+        }
+
+        // ---------- XML_INPUT_FACTORY: entity size limits ----------
+
+        /**
+         * A large Skyline audit log (.skyl) can hold more than 100,000 {@code &gt;} references, which the JDK 25
+         * default entity size limits reject.
+         */
+        @Test
+        public void xmlInputFactoryReadsMoreThan100000PredefinedEntityReferences() throws Exception
+        {
+            int count = 100_001;
+            StringBuilder xml = new StringBuilder("<r>");
+            for (int i = 0; i < count; i++)
+                xml.append("<t>a &gt; b</t>");
+            xml.append("</r>");
+
+            XMLStreamReader reader = XML_INPUT_FACTORY.createXMLStreamReader(new StringReader(xml.toString()));
+            int read = 0;
+            reader.nextTag();
+            while (reader.nextTag() == XMLStreamReader.START_ELEMENT)
+            {
+                assertEquals("Element text must have &gt; replaced by >", "a > b", reader.getElementText());
+                read++;
+            }
+
+            assertEquals("XML_INPUT_FACTORY must read a document with " + count + " predefined entity references",
+                count, read);
+        }
+
+        /**
+         * Disabling the entity size limits is safe only while DTDs are disabled, so user-defined entities cannot be
+         * expanded.
+         */
+        @Test
+        public void xmlInputFactoryDoesNotExpandEntityDeclaredInDtd() throws Exception
+        {
+            String xml = "<!DOCTYPE r [<!ENTITY x \"expanded\">]><r>&x;</r>";
+            String text = null;
+
+            try
+            {
+                XMLStreamReader reader = XML_INPUT_FACTORY.createXMLStreamReader(new StringReader(xml));
+                // nextTag() throws on the DTD event, so step past it with next()
+                while (reader.next() != XMLStreamReader.START_ELEMENT)
+                {
+                }
+                text = reader.getElementText();
+            }
+            catch (XMLStreamException ignored)
+            {
+            }
+
+            assertNotEquals("XML_INPUT_FACTORY must not expand an entity declared in a DTD", "expanded", text);
         }
 
         // ---------- helpers ----------

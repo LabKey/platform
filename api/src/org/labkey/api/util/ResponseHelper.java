@@ -18,15 +18,29 @@ package org.labkey.api.util;
 
 // place to centralize some common usages
 
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
+import org.junit.Assert;
+import org.junit.Test;
+import org.labkey.api.collections.CaseInsensitiveHashSet;
+import org.labkey.api.collections.CaseInsensitiveLinkedHashMap;
+import org.labkey.api.security.AuthFilter;
+import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.springframework.http.ContentDisposition;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.StringTokenizer;
+import java.util.function.Consumer;
 
 import static jakarta.servlet.http.HttpServletResponse.SC_NOT_MODIFIED;
 
@@ -80,6 +94,64 @@ public class ResponseHelper
         }
     }
 
+
+    /** Headers describing a response body, cleared by {@link #resetContent} */
+    public static final Set<String> CONTENT_HEADERS = Set.of("Content-Type", "Content-Disposition", "Content-Length", "Content-Encoding", "Content-Range", "ETag", "Last-Modified");
+    /** Pass to {@link #resetContent(HttpServletResponse, List)} when the caller sets its own caching */
+    public static final List<String> CACHE_HEADERS = List.of("Cache-Control", "Pragma", "Expires");
+
+    /**
+     * Use instead of {@link HttpServletResponse#reset()} before writing new content or an error: discards the body,
+     * status, and {@link #CONTENT_HEADERS}, but keeps every other header, including cookies and the security headers
+     * set by filters.
+     */
+    public static void resetContent(HttpServletResponse response)
+    {
+        resetContent(response, List.of());
+    }
+
+    /** Like {@link #resetContent(HttpServletResponse)}, but also clears {@code alsoClear}, e.g. cache headers the caller replaces */
+    public static void resetContent(HttpServletResponse response, List<String> alsoClear)
+    {
+        CaseInsensitiveHashSet headersToClear = new CaseInsensitiveHashSet(CONTENT_HEADERS);
+        headersToClear.addAll(alsoClear);
+        reset(response, headersToClear);
+    }
+
+    /** Use instead of {@link HttpServletResponse#reset()} to rewrite a body of the same type: like {@link #resetContent(HttpServletResponse)}, but keeps Content-Type */
+    public static void resetBody(HttpServletResponse response)
+    {
+        reset(response, bodyHeaders());
+    }
+
+    private static Set<String> bodyHeaders()
+    {
+        CaseInsensitiveHashSet headers = new CaseInsensitiveHashSet(CONTENT_HEADERS);
+        headers.remove("Content-Type");
+        return headers;
+    }
+
+    // reset() rather than resetBuffer(), which leaves getOutputStream() throwing after an earlier getWriter()
+    private static void reset(HttpServletResponse response, Set<String> headersToClear)
+    {
+        // The file sandbox belongs to the Content-Type being cleared, so it must not carry over to an error page
+        boolean dropFileSandbox = headersToClear.contains("Content-Type");
+        String cspHeader = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
+        Map<String, List<String>> kept = new CaseInsensitiveLinkedHashMap<>();
+        for (String name : response.getHeaderNames())
+        {
+            if (!headersToClear.contains(name) && !kept.containsKey(name))
+            {
+                Collection<String> values = response.getHeaders(name);
+                if (dropFileSandbox && cspHeader.equalsIgnoreCase(name))
+                    values = values.stream().filter(value -> !FILE_SANDBOX_POLICY.equals(value)).toList();
+                kept.put(name, List.copyOf(values));
+            }
+        }
+        //noinspection ServletResponseReset
+        response.reset();
+        kept.forEach((name, values) -> values.forEach(value -> response.addHeader(name, value)));
+    }
 
     public static void setNoCache(HttpServletResponse response)
     {
@@ -163,6 +235,30 @@ public class ResponseHelper
     public static void setContentDisposition(HttpServletResponse response, ContentDispositionType type, @NotNull String filename)
     {
         response.setHeader("Content-Disposition", type.toHeaderValue(filename));
+    }
+
+    // Without allow-scripts nothing runs; allow-same-origin keeps the session cookie on relative resources; allow-downloads lets links to other files download
+    public static final String FILE_SANDBOX_POLICY = "sandbox allow-same-origin allow-downloads";
+
+    /**
+     * GH Issue 1972: keep script in a user-supplied file (SVG, HTML, XML) from running in this origin when the browser
+     * opens it directly. Call after the content type is final and before the body is written.
+     */
+    public static void setFileSecurityHeaders(HttpServletResponse response)
+    {
+        setFileSecurityHeaders(response, true);
+    }
+
+    /** @param sandbox false only for content no user can supply or replace, or when an admin has opted out */
+    public static void setFileSecurityHeaders(HttpServletResponse response, boolean sandbox)
+    {
+        response.setHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME, "nosniff");
+        if (!sandbox)
+            return;
+        // Browser PDF viewers won't render in a sandboxed document, and PDF script can't reach the page origin
+        String baseType = StringUtils.substringBefore(StringUtils.trimToEmpty(response.getContentType()), ";").trim();
+        if (!MimeMap.MimeType.PDF.getContentType().equalsIgnoreCase(baseType))
+            response.addHeader(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName(), FILE_SANDBOX_POLICY);
     }
 
     /**
@@ -342,4 +438,91 @@ public class ResponseHelper
         return true;
     }
 
+    public static class TestCase extends Assert
+    {
+        private static final String CSP = ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName();
+        private static final String VARY = "Vary";
+        private static final String ROBOTS = "X-Robots-Tag";
+
+        private record Case(String description, Consumer<HttpServletResponse> reset, Set<String> cleared) {}
+
+        private static MockHttpServletResponse populate() throws IOException
+        {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            response.setHeader(CSP, "default-src 'self'");
+            response.addCookie(new Cookie("X-LABKEY-CSRF", "token"));
+            response.addCookie(new Cookie("JSESSIONID", "session"));
+            response.addHeader(VARY, "Cookie");
+            response.addHeader(VARY, "Accept-Encoding");
+            response.setHeader(ROBOTS, "noindex");
+            setNoCache(response);
+            response.setContentType("text/html;charset=UTF-8");
+            setContentDisposition(response, ContentDispositionType.attachment, "stale.txt");
+            response.setContentLength(5);
+            response.setHeader("ETag", "stale");
+            response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            response.getWriter().write("stale");
+            return response;
+        }
+
+        @Test
+        public void testReset() throws IOException
+        {
+            Set<String> contentAndCache = new CaseInsensitiveHashSet(CONTENT_HEADERS);
+            contentAndCache.addAll(CACHE_HEADERS);
+
+            for (Case c : List.of(
+                new Case("resetContent", ResponseHelper::resetContent, new CaseInsensitiveHashSet(CONTENT_HEADERS)),
+                new Case("resetContent with lower-case cache headers", r -> resetContent(r, CACHE_HEADERS.stream().map(String::toLowerCase).toList()), contentAndCache),
+                new Case("resetBody", ResponseHelper::resetBody, bodyHeaders())))
+            {
+                MockHttpServletResponse response = populate();
+                Map<String, List<String>> before = new CaseInsensitiveLinkedHashMap<>();
+                response.getHeaderNames().forEach(name -> before.put(name, response.getHeaders(name)));
+
+                c.reset().accept(response);
+
+                assertEquals(c.description(), HttpServletResponse.SC_OK, response.getStatus());
+                assertEquals(c.description(), 0, response.getContentAsByteArray().length);
+                before.forEach((name, values) -> {
+                    if (c.cleared().contains(name))
+                        assertNull(c.description() + ": " + name, response.getHeader(name));
+                    else
+                        assertEquals(c.description() + ": " + name, values, response.getHeaders(name));
+                });
+            }
+        }
+
+        @Test
+        public void testResetDropsFileSandbox()
+        {
+            MockHttpServletResponse response = sandboxedFileResponse();
+            resetContent(response);
+            assertEquals(List.of("default-src 'self'"), response.getHeaders(CSP));
+
+            // resetBody keeps the Content-Type, so the body it rewrites still needs the sandbox
+            response = sandboxedFileResponse();
+            resetBody(response);
+            assertEquals(List.of("default-src 'self'", FILE_SANDBOX_POLICY), response.getHeaders(CSP));
+        }
+
+        private static MockHttpServletResponse sandboxedFileResponse()
+        {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            response.setHeader(CSP, "default-src 'self'");
+            response.setContentType("text/html");
+            setFileSecurityHeaders(response);
+            assertEquals(List.of("default-src 'self'", FILE_SANDBOX_POLICY), response.getHeaders(CSP));
+            return response;
+        }
+
+        @Test
+        public void testResetBodyKeepsCharset() throws IOException
+        {
+            MockHttpServletResponse response = populate();
+            resetBody(response);
+            assertEquals("text/html;charset=UTF-8", response.getContentType());
+            assertEquals("UTF-8", response.getCharacterEncoding());
+        }
+    }
 }

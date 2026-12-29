@@ -57,8 +57,7 @@ public class AssayView extends VBox
         Container container = getViewContext().getContainer();
         if (!PipelineService.get().hasValidPipelineRoot(container))
         {
-            HtmlStringBuilder html = HtmlStringBuilder.of();
-            html.unsafeAppend("<b>Pipeline root has not been set.</b> ");
+            HtmlStringBuilder html = HtmlStringBuilder.unsafe("<b>Pipeline root has not been set.</b> ");
             if (container.hasPermission(getViewContext().getUser(), AdminPermission.class))
             {
                 ActionURL url = PageFlowUtil.urlProvider(PipelineUrls.class).urlSetup(container);

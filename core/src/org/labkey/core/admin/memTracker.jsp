@@ -195,7 +195,7 @@
                     {
                         HtmlString htmlStack = reference.getHtmlStack();
                         String[] split = htmlStack.toString().split("<br>");
-                        HtmlString secondLine = split.length >= 2 ? HtmlString.unsafe(split[2]) : HtmlString.EMPTY_STRING;
+                        HtmlString secondLine = split.length > 2 ? HtmlString.unsafe(split[2]) : HtmlString.EMPTY_STRING;
             %>
                 <tr class="<%=getShadeRowClass(counter + 1)%>">
                     <td valign=top><img id="toggleImg<%=counter%>" data-counter="<%=counter%>" src="<%=getWebappURL("_images/plus.gif")%>" alt="expand/collapse"></td>

@@ -23,6 +23,7 @@ import org.labkey.api.data.ContainerFilter;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.DbSchemaType;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.exp.property.PropertyService;
@@ -40,7 +41,6 @@ import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.usageMetrics.UsageMetricsService;
-import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.ReturnURLString;
 import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.view.BaseWebPartFactory;
@@ -130,8 +130,8 @@ public class SurveyModule extends DefaultModule
         if (null != svc)
         {
             svc.registerUsageMetrics(NAME, metrics -> {
-                metrics.put("surveyDesigns", () -> new SqlSelector(DbSchema.get("survey", DbSchemaType.Module), "SELECT COUNT(*) FROM survey.SurveyDesigns").getObject(Long.class), "Survey designs across all containers");
-                metrics.put("surveys", () -> new SqlSelector(DbSchema.get("survey", DbSchemaType.Module), "SELECT COUNT(*) FROM survey.Surveys").getObject(Long.class), "Survey responses across all containers, submitted or in progress");
+                metrics.put("surveyDesigns", () -> new SqlSelector(DbSchema.get("survey", DbSchemaType.Module), SQLFragment.unsafe("SELECT COUNT(*) FROM survey.SurveyDesigns")).getObject(Long.class), "Survey designs across all containers");
+                metrics.put("surveys", () -> new SqlSelector(DbSchema.get("survey", DbSchemaType.Module), SQLFragment.unsafe("SELECT COUNT(*) FROM survey.Surveys")).getObject(Long.class), "Survey responses across all containers, submitted or in progress");
                 return metrics;
             });
         }
@@ -176,7 +176,7 @@ public class SurveyModule extends DefaultModule
         public WebPartView getWebPartView(@NotNull ViewContext context, @NotNull Portal.WebPart webPart)
         {
             if (!context.hasPermission(AdminPermission.class))
-                return new HtmlView("Survey Designs", HtmlString.of("You do not have permission to see this data"));
+                return HtmlView.notAuthorized("Survey Designs", context.getUser());
 
             VBox view = new VBox();
             view.setTitle("Survey Designs");
@@ -185,7 +185,7 @@ public class SurveyModule extends DefaultModule
             BindException errors = new NullSafeBindException(this, "form");
             UserSchema schema = QueryService.get().getUserSchema(context.getUser(), context.getContainer(), SurveyQuerySchema.SCHEMA_NAME);
             if (schema == null)
-                return new HtmlView("Survey Designs", HtmlString.of("The 'survey' schema is not enabled for this folder."));
+                return HtmlView.of("Survey Designs", "The 'survey' schema is not enabled for this folder.");
 
             QuerySettings settings = schema.getSettings(context, QueryView.DATAREGIONNAME_DEFAULT, SurveyQuerySchema.SURVEY_DESIGN_TABLE_NAME);
             settings.setReturnUrl(new ReturnURLString(context.getActionURL().clone()));
@@ -214,20 +214,20 @@ public class SurveyModule extends DefaultModule
         public WebPartView<?> getWebPartView(@NotNull ViewContext context, @NotNull Portal.WebPart webPart)
         {
             if (!context.hasPermission(ReadPermission.class) || context.getUser().isGuest())
-                return new HtmlView("Surveys", HtmlString.of("You do not have permission to see this data"));
+                return HtmlView.notAuthorized("Surveys", context.getUser());
 
             Map<String, String> props = webPart.getPropertyMap();
 
             String designIdStr = props.get("surveyDesignId");
             SurveyDesign surveyDesign;
             if (null == designIdStr)
-                return new HtmlView("Surveys", HtmlString.of("There is no survey design selected to be displayed in this webpart."));
+                return HtmlView.of("Surveys", "There is no survey design selected to be displayed in this webpart.");
             else
             {
                 surveyDesign = SurveyManager.get().getSurveyDesignForRead(context.getContainer(), context.getUser(), Integer.parseInt(designIdStr));
 
                 if (surveyDesign == null)
-                    return new HtmlView("Surveys", HtmlString.of("The survey design configured for this webpart cannot be found and may have been deleted."));
+                    return HtmlView.of("Surveys", "The survey design configured for this webpart cannot be found and may have been deleted.");
             }
 
             try
@@ -254,7 +254,7 @@ public class SurveyModule extends DefaultModule
             }
             catch (NumberFormatException e)
             {
-                return new HtmlView("Surveys", HtmlString.of("Survey Design id is invalid"));
+                return HtmlView.of("Surveys", "Survey Design id is invalid");
             }
         }
     }

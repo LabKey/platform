@@ -175,6 +175,9 @@ public class DbScope
     /** Threads that we are attempting to cancel and shouldn't be allowed to get another DB connection */
     private static final Set<Thread> BANNED_THREADS = Collections.synchronizedSet(new HashSet<>());
 
+    /** Once shutdown starts cancelling queries, the only thread still allowed a pooled connection */
+    private static volatile @Nullable Thread _shutdownThread = null;
+
     private final DbScopeLoader _dbScopeLoader;
     private final @Nullable String _databaseName;    // Possibly null, e.g., for SAS data sources
     private final String _databaseProductName;
@@ -1293,6 +1296,58 @@ public class DbScope
     }
 
     /**
+     * Runs the task with this thread's connection pinned, so its statements share one borrow instead of taking one apiece.
+     * The task must not begin a transaction or stream a large result: either would hold a second connection or defeat
+     * the outermost borrower's JDBC caching setup.
+     */
+    public void runHoldingThreadConnection(Runnable task)
+    {
+        Connection held = holdThreadConnection();
+        try
+        {
+            task.run();
+        }
+        finally
+        {
+            releaseHeldConnection(held);
+        }
+    }
+
+    /** Null when nothing was pinned */
+    private @Nullable Connection holdThreadConnection()
+    {
+        // A banned thread's next borrow throws, which would skip the caller's work entirely
+        if (isTransactionActive() || BANNED_THREADS.contains(getEffectiveThread()))
+            return null;
+
+        try
+        {
+            return getConnection();
+        }
+        catch (SQLException | RuntimeException e)
+        {
+            LOG.debug("Proceeding without a held thread connection", e);
+            return null;
+        }
+    }
+
+    /** Logs rather than throws, since callers often run after their transaction has committed */
+    private void releaseHeldConnection(@Nullable Connection conn)
+    {
+        if (null == conn)
+            return;
+
+        try
+        {
+            conn.close();
+        }
+        catch (SQLException | RuntimeException e)
+        {
+            LOG.warn("Failed to release a held thread connection", e);
+        }
+    }
+
+    /**
      * Get a fresh connection directly from the pool... not part of the current transaction, not shared with the thread, etc.
      */
     @JsonIgnore
@@ -1467,9 +1522,16 @@ public class DbScope
 
     public ConnectionWrapper getPooledConnection(ConnectionType type, @Nullable Logger log) throws SQLException
     {
+        Thread thread = getEffectiveThread();
+        Thread shutdownThread = _shutdownThread;
+        // GH Issue 1976: a query started now would outlive the server and block its next startup. A deferral, e.g. an audit insert, is short and may finish.
+        if (shutdownThread != null && thread != shutdownThread && !TransactionFilter.isCancellationDeferred(thread))
+        {
+            throw new AbortedRequestException("Cannot get a DB connection while the server is shutting down");
+        }
+
         // If the thread is banned, release the ban so that future DB cleanup (dropping temp tables, for example) can proceed.
         // A deferral, e.g. an audit insert, is exempt; the ban waits for the thread's next connection after it.
-        Thread thread = getEffectiveThread();
         if (BANNED_THREADS.contains(thread) && !TransactionFilter.isCancellationDeferred(thread) && BANNED_THREADS.remove(thread))
         {
             throw new AbortedRequestException("Cannot get another DB connection for this thread");
@@ -2268,6 +2330,12 @@ public class DbScope
         BANNED_THREADS.add(thread);
     }
 
+    /** For the rest of the process, refuse a pooled connection to every thread except the caller, threads sharing its connections, and open cancellation deferrals */
+    static void banNewConnectionsForShutdown()
+    {
+        _shutdownThread = Thread.currentThread();
+    }
+
     /** Next connection request from the thread gets a new holder; wrappers already handed out still release through their own */
     static void detachConnectionHolders(Thread thread)
     {
@@ -2977,6 +3045,11 @@ public class DbScope
             }
         }
 
+        DbScope getScope()
+        {
+            return DbScope.this;
+        }
+
         public void setLockTimeout(int timeout, TimeUnit units)
         {
             _lockTimeout = timeout;
@@ -3178,7 +3251,9 @@ public class DbScope
         private void _testDateDiff(DbScope scope, SqlDialect dialect, String date1, String date2, int part, int expected)
         {
             SQLFragment sql = SQLFragment.unsafe("SELECT (");
-            sql.append(dialect.getDateDiff(part, "CAST('" + date1 + "' AS " + dialect.getDefaultDateTimeDataType() + ")", "CAST('" + date2 + "' AS " + dialect.getDefaultDateTimeDataType() + ")"));
+            SQLFragment value1 = SQLFragment.unsafe("CAST(").appendValue(date1, dialect).unsafeAppend(" AS ").append(dialect.getDefaultDateTimeDataTypeAsSql()).unsafeAppend(")");
+            SQLFragment value2 = SQLFragment.unsafe("CAST(").appendValue(date2, dialect).unsafeAppend(" AS ").append(dialect.getDefaultDateTimeDataTypeAsSql()).unsafeAppend(")");
+            sql.append(dialect.getDateDiff(part, value1, value2));
             sql.unsafeAppend(") AS Diff");
 
             int actual = new SqlSelector(scope, sql).getObject(Integer.class);
@@ -3449,6 +3524,51 @@ public class DbScope
             }
             assertEquals(List.of("post", "late"), order);
             assertFalse(scope.isTransactionActive());
+        }
+
+        // Replayed cache reloads share one borrow; other post-commit tasks run without a held connection, so they can open transactions safely
+        @Test
+        public void testCacheReplaySharesThreadConnection()
+        {
+            DbScope scope = getLabKeyScope();
+            assertFalse("Test thread should not already hold a connection", scope.isThreadConnectionActive());
+
+            for (boolean keepConnection : List.of(false, true))
+            {
+                List<Connection> seen = new ArrayList<>();
+                List<Boolean> plainTaskHeld = new ArrayList<>();
+                Runnable reload = () -> {
+                    try (Connection conn = scope.getConnection())
+                    {
+                        new SqlSelector(scope, "SELECT 1").getObject(Integer.class);
+                        seen.add(conn);
+                    }
+                    catch (SQLException e)
+                    {
+                        throw new RuntimeSQLException(e);
+                    }
+                };
+
+                try (Transaction t = scope.ensureTransaction())
+                {
+                    CacheReplayCommitTask replay = CacheReplayCommitTask.get(t);
+                    replay.reload("cache", "a", 10, reload);
+                    replay.reload("cache", "b", 10, reload);
+                    t.addCommitTask(() -> plainTaskHeld.add(scope.isThreadConnectionActive()), CommitTaskOption.POSTCOMMIT);
+                    if (keepConnection)
+                    {
+                        t.commitAndKeepConnection();
+                        assertTrue(scope.isTransactionActive());
+                    }
+                    t.commit();
+                }
+
+                String message = "keepConnection=" + keepConnection;
+                assertEquals(message, 2, seen.size());
+                assertSame(message + ": replayed reloads should share one borrow", seen.get(0), seen.get(1));
+                assertEquals(message, List.of(false), plainTaskHeld);
+                assertFalse(message + ": the held connection should be released", scope.isThreadConnectionActive());
+            }
         }
 
         @Test

@@ -32,6 +32,7 @@ import org.junit.runner.notification.RunListener;
 import org.labkey.api.util.CPUTimer;
 import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.TestContext;
+import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -153,6 +154,8 @@ public class JunitRunner
         }
         finally
         {
+            // Mockito keeps the last mock invocation, and its arguments, in a ThreadLocal on this long-lived request thread
+            Mockito.reset();
             TestContext.get().clearPerfResults();
             LOG.info("Completed suite: {}", description);
         }

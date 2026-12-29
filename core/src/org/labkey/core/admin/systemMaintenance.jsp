@@ -198,7 +198,7 @@
     Ext4.onReady(function(){
         var timeField = Ext4.create('Ext.form.field.Time', {
             renderTo: 'timePicker',
-            width: 400,
+            width: 420,
             fieldLabel: 'Perform system maintenance every day at',
             labelWidth: 280,
             name: 'maintenanceTime',

@@ -25,12 +25,7 @@ import org.labkey.api.view.ActionURL;
 
 import java.util.Collection;
 
-/**
- * User: arauch
- * Date: Jan 18, 2005
- * Time: 10:27:03 PM
- */
-public class ContainerTree
+public class ContainerTree implements HasHtmlString
 {
     private Container _root;
     private User _user;
@@ -82,6 +77,7 @@ public class ContainerTree
         _initialLevel = initialLevel;
     }
 
+    @Override
     public HtmlString getHtmlString()
     {
         StringBuilder html = new StringBuilder();

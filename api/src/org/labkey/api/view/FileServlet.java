@@ -23,6 +23,7 @@ import org.labkey.api.data.ContainerManager;
 import org.labkey.api.usageMetrics.ApiMetricArea;
 import org.labkey.api.usageMetrics.SimpleMetricsService;
 import org.labkey.api.util.PageFlowUtil;
+import org.labkey.api.util.Path;
 import org.labkey.api.util.URLHelper;
 
 import jakarta.servlet.RequestDispatcher;
@@ -60,7 +61,7 @@ public class FileServlet extends HttpServlet
         String fileNameParam = StringUtils.trimToNull(request.getParameter("fileName"));
         String fileName = pathInfo.substring(index + 1);
         String containerPath = pathInfo.substring(0, index);
-        Container c = ContainerManager.getForPath(containerPath);
+        Container c = ContainerManager.resolveContainer(Path.parse(containerPath));
         if (c == null)
         {
             response.setStatus(HttpServletResponse.SC_NOT_FOUND);
@@ -76,7 +77,7 @@ public class FileServlet extends HttpServlet
         }
 
         SimpleMetricsService.get().increment(ApiMetricArea.FILE_SERVLET, "urlsDispatched");
-        String dispatchUrl = containerPath + "/filecontent-sendFile.view?" + (null == fileNameParam ? "fileName=" + PageFlowUtil.encodeURIComponent(fileName) : "");
+        String dispatchUrl = c.getEncodedPath() + "filecontent-sendFile.view?" + (null == fileNameParam ? "fileName=" + PageFlowUtil.encodeURIComponent(fileName) : "");
         _log.info("FileServlet dispatching {} to {}", request.getRequestURL(), dispatchUrl);
         // NOTE other parameters seem to get magically propagated...
         RequestDispatcher r = request.getRequestDispatcher(dispatchUrl);

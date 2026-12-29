@@ -42,6 +42,7 @@ import org.labkey.api.cache.CacheLoader;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
+import org.labkey.api.collections.CsvSet;
 import org.labkey.api.collections.IntHashMap;
 import org.labkey.api.collections.LabKeyCollectors;
 import org.labkey.api.compliance.ComplianceFolderSettings;
@@ -256,6 +257,20 @@ public class StudyManager
         );
     });
 
+    private record PublishSourceKey(String publishSourceType, long publishSourceId) {}
+    private record LinkedDataset(String containerId, int datasetId) {}
+
+    // Site-wide map of publish source to linked datasets, cleared along with the dataset cache
+    private static final String LINKED_DATASETS_KEY = "LinkedDatasets";
+    private final BlockingCache<String, Map<PublishSourceKey, List<LinkedDataset>>> _linkedDatasetsCache = DatabaseCache.get(String.class, StudySchema.getInstance().getScope(), 2, "Datasets by publish source", (_, _) -> {
+        Map<PublishSourceKey, List<LinkedDataset>> map = new HashMap<>();
+        new TableSelector(StudySchema.getInstance().getTableInfoDataset(), new CsvSet("Container,DatasetId,PublishSourceType,PublishSourceId"), new SimpleFilter(FieldKey.fromParts("PublishSourceId"), null, CompareType.NONBLANK), null)
+            .forEach(rs -> map.computeIfAbsent(new PublishSourceKey(rs.getString("PublishSourceType"), rs.getLong("PublishSourceId")), _ -> new ArrayList<>())
+                .add(new LinkedDataset(rs.getString("Container"), rs.getInt("DatasetId"))));
+        map.replaceAll((_, v) -> List.copyOf(v));
+        return Collections.unmodifiableMap(map);
+    });
+
     private StudyManager()
     {
         _studyHelper = new StudyHelper();
@@ -399,6 +414,14 @@ public class StudyManager
         {
             super.clearCache(c);
             _sharedProperties.remove(c);
+            _linkedDatasetsCache.remove(LINKED_DATASETS_KEY);
+        }
+
+        @Override
+        public void clearCache()
+        {
+            super.clearCache();
+            _linkedDatasetsCache.remove(LINKED_DATASETS_KEY);
         }
 
         private @Nullable DatasetDefinition getByName(Study study, String name)
@@ -2051,21 +2074,15 @@ public class StudyManager
 
     private boolean isCohortInUse(CohortImpl cohort, Container c, TableInfo table, String... columnNames)
     {
-        List<Object> params = new ArrayList<>();
-        params.add(c.getId());
-
-        StringBuilder cols = new StringBuilder("(");
-        String or = "";
+        SQLFragment sql = SQLFragment.unsafe("SELECT * FROM ").append(table).unsafeAppend(" WHERE Container = ? AND (", c.getId());
+        SQLFragment.SqlSeparator or = SQLFragment.sep("", " OR ");
         for (String columnName : columnNames)
         {
-            cols.append(or).append(columnName).append(" = ?");
-            params.add(cohort.getRowId());
-            or = " OR ";
+            sql.append(or.next()).appendIdentifier(columnName).unsafeAppend(" = ?", cohort.getRowId());
         }
-        cols.append(")");
+        sql.unsafeAppend(")");
 
-        return new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT * FROM " +
-                table + " WHERE Container = ? AND " + cols, params).exists();
+        return new SqlSelector(StudySchema.getInstance().getSchema(), sql).exists();
     }
 
     public boolean isCohortInUse(CohortImpl cohort)
@@ -2249,6 +2266,21 @@ public class StudyManager
         return _sharedProperties.get(study.getContainer());
     }
 
+    /** Datasets in any study that are linked from the given assay protocol or sample type */
+    public @NotNull Set<DatasetDefinition> getDatasetsForPublishSource(long publishSourceId, Dataset.PublishSource publishSource)
+    {
+        Set<DatasetDefinition> result = new HashSet<>();
+        for (LinkedDataset linked : _linkedDatasetsCache.get(LINKED_DATASETS_KEY).getOrDefault(new PublishSourceKey(publishSource.name(), publishSourceId), List.of()))
+        {
+            Container c = ContainerManager.getForId(linked.containerId());
+            Study study = null == c ? null : getStudy(c);
+            DatasetDefinition def = null == study ? null : getDatasetDefinition(study, linked.datasetId());
+            if (null != def)
+                result.add(def);
+        }
+        return result;
+    }
+
     @Nullable
     public DatasetDefinition getDatasetDefinition(Study s, int id)
     {
@@ -2405,8 +2437,8 @@ public class StudyManager
         TableInfo tableVisitMap = StudySchema.getInstance().getTableInfoVisitMap();
         final HashMap<VisitMapKey,Boolean> map = new HashMap<>();
 
-        new SqlSelector(StudySchema.getInstance().getSchema(), "SELECT DatasetId, VisitRowId, Required FROM " + tableVisitMap + " WHERE Container = ?",
-                study.getContainer()).forEach(rs -> map.put(new VisitMapKey(rs.getInt(1), rs.getInt(2)), rs.getBoolean(3)));
+        new SqlSelector(StudySchema.getInstance().getSchema(), SQLFragment.unsafe("SELECT DatasetId, VisitRowId, Required FROM ").append(tableVisitMap).unsafeAppend(" WHERE Container = ?",
+                study.getContainer())).forEach(rs -> map.put(new VisitMapKey(rs.getInt(1), rs.getInt(2)), rs.getBoolean(3)));
 
         return map;
     }
@@ -2430,8 +2462,8 @@ public class StudyManager
 
         final List<VisitDataset> visitDatasets = new ArrayList<>();
 
-        new SqlSelector(StudySchema.getInstance().getSchema(), VISITMAP_JOIN_BY_VISIT,
-            visit.getContainer(), visit.getRowId()).forEach(rs -> {
+        new SqlSelector(StudySchema.getInstance().getSchema(), SQLFragment.unsafe(VISITMAP_JOIN_BY_VISIT,
+            visit.getContainer(), visit.getRowId())).forEach(rs -> {
                 int datasetId = rs.getInt("DataSetId");
                 boolean isRequired = rs.getBoolean("Required");
                 visitDatasets.add(new VisitDataset(visit.getContainer(), datasetId, visit.getRowId(), isRequired));
@@ -2445,8 +2477,8 @@ public class StudyManager
     {
         final List<VisitDataset> visitDatasets = new ArrayList<>();
 
-        new SqlSelector(StudySchema.getInstance().getSchema(), VISITMAP_JOIN_BY_DATASET,
-                dataset.getContainer(), dataset.getDatasetId()).forEach(rs -> {
+        new SqlSelector(StudySchema.getInstance().getSchema(), SQLFragment.unsafe(VISITMAP_JOIN_BY_DATASET,
+                dataset.getContainer(), dataset.getDatasetId())).forEach(rs -> {
                     int visitRowId = rs.getInt("VisitRowId");
                     boolean isRequired = rs.getBoolean("Required");
                     visitDatasets.add(new VisitDataset(dataset.getContainer(), dataset.getDatasetId(), visitRowId, isRequired));
@@ -2548,13 +2580,13 @@ public class StudyManager
             {
                 throw new RuntimeException(e);
             }
-            new SqlExecutor(StudySchema.getInstance().getSchema()).execute("DELETE FROM " + SCHEMA.getTableInfoVisitMap() + "\n" +
-                    "WHERE Container=? AND DatasetId=?", study.getContainer(), ds.getDatasetId());
+            new SqlExecutor(StudySchema.getInstance().getSchema()).execute(SQLFragment.unsafe("DELETE FROM ").append(SCHEMA.getTableInfoVisitMap()).unsafeAppend("\n" +
+                    "WHERE Container=? AND DatasetId=?", study.getContainer(), ds.getDatasetId()));
 
             // UNDONE: This is broken
             // _datasetHelper.delete(ds);
-            new SqlExecutor(StudySchema.getInstance().getSchema()).execute("DELETE FROM " + StudySchema.getInstance().getTableInfoDataset() + "\n" +
-                    "WHERE Container=? AND DatasetId=?", study.getContainer(), ds.getDatasetId());
+            new SqlExecutor(StudySchema.getInstance().getSchema()).execute(SQLFragment.unsafe("DELETE FROM ").append(StudySchema.getInstance().getTableInfoDataset()).unsafeAppend("\n" +
+                    "WHERE Container=? AND DatasetId=?", study.getContainer(), ds.getDatasetId()));
             _datasetHelper.clearCache(study.getContainer());
 
             SecurityPolicyManager.deletePolicy(ds);
@@ -4696,7 +4728,8 @@ public class StudyManager
             assertEquals(23,db.length());
             assertEquals(iso.substring(0,20), db.substring(0,20));
             String jdbc = (String)JdbcType.VARCHAR.convert(d);
-            assertEquals(jdbc, iso);
+            // VARCHAR conversion omits zero milliseconds
+            assertEquals(DateUtil.toISO(d.getTime(), false), jdbc);
         }
 
         @Test

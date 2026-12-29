@@ -1691,7 +1691,7 @@ if (!LABKEY.DataRegions) {
                     _getShowAllSelector(this).click(this.showAllRows.bind(this));
 
                     if (_isMaxRowsAllRows(this) && this.totalRows > this.maxRows) {
-                        this.addMessage('<span><b>Show all:</b> Displaying the first ' + ALL_ROWS_MAX.toLocaleString() + ' rows. Use paging to see more results.</span>');
+                        this.addMessage(_getShowAllLimitMessage());
                     }
 
                     for (var key in offsetIds) {
@@ -1799,6 +1799,10 @@ if (!LABKEY.DataRegions) {
 
     var _isMaxRowsAllRows = function(region) {
         return region.maxRows === ALL_ROWS_MAX;
+    };
+
+    var _getShowAllLimitMessage = function() {
+        return '<span><b>Show all:</b> Displaying the first ' + ALL_ROWS_MAX.toLocaleString() + ' rows. Use paging to see more results.</span>';
     };
 
     /**
@@ -3828,6 +3832,7 @@ if (!LABKEY.DataRegions) {
             method: 'POST',
             containerPath: region.containerPath,
             filterArray: LABKEY.Filter.getFiltersFromParameters({ ...params, ...jsonData.filters }, params.dataRegionName),
+            ignoreFilter: region.ignoreViewFilter,
             sort: undefined,
             maxRows: 0, // GH Issue 1607: with includeTotalCount, returns only the row count
             offset: 0,
@@ -3847,6 +3852,11 @@ if (!LABKEY.DataRegions) {
                     if (showLast) {
                         _getShowLastSelector(region).parent('li').removeClass('disabled');
                         _getShowAllSelector(region).parent('li').removeClass('disabled');
+                    }
+
+                    // msgbox directly, since addMessage would close an open panel
+                    if (_isMaxRowsAllRows(region) && region.totalRows > region.maxRows && region.msgbox) {
+                        region.msgbox.addMessage(_getShowAllLimitMessage());
                     }
                 }
                 // note: use _getFormSelector instead of _getBarSelector so that we get the floating header as well
@@ -4227,7 +4237,8 @@ if (!LABKEY.DataRegions) {
             locked = false,
             lastLeft = 0,
             pos = [ 0, 0, 0, 0 ],
-            domObserver = null;
+            domObserver = null,
+            resizeObserver = null;
 
         // init
         var floatRow = headerRow
@@ -4300,6 +4311,11 @@ if (!LABKEY.DataRegions) {
                 domObserver.disconnect();
                 domObserver = null;
             }
+
+            if (resizeObserver) {
+                resizeObserver.disconnect();
+                resizeObserver = null;
+            }
         };
 
         /**
@@ -4333,6 +4349,8 @@ if (!LABKEY.DataRegions) {
                 left: pos[0] - window.pageXOffset + floatRow.width() - floatPaging.width(),
                 top: floatRow.height()
             });
+
+            onScroll();
         };
 
         /**
@@ -4421,6 +4439,10 @@ if (!LABKEY.DataRegions) {
                     m.addedNodes.forEach(domTask);
                 }));
         domObserver.observe(document,{childList: true, subtree: true}); // Issue 13121, 50939
+
+        // Catches layout shifts that add no nodes, like the animated panel drawer above the grid
+        resizeObserver = new ResizeObserver(function() { resizeTask(); });
+        resizeObserver.observe(document.body);
 
         // ensure that resize/scroll fire at the end of initialization
         domTask();

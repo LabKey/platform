@@ -157,6 +157,15 @@ public class RateLimiter
         return _updateCounts(count);
     }
 
+    /** Atomically accumulate {@code count} units only if the current delay is at most {@code maxDelay} ms. Returns whether it accumulated. */
+    public synchronized boolean tryAddIfDelayAtMost(long count, long maxDelay)
+    {
+        if (getDelay() > maxDelay)
+            return false;
+        _updateCounts(count);
+        return true;
+    }
+
     /** @deprecated Use {@link #add(long)} or {@link #tryAdd(long)} */
     @Deprecated
     public synchronized long add(long count, boolean wait)
@@ -285,6 +294,17 @@ public class RateLimiter
             l.tryAdd(7);
             l.tryAdd(3);
             assertEquals(10, l.getCount());
+        }
+
+        @org.junit.Test
+        public void testTryAddIfDelayAtMost()
+        {
+            RateLimiter l = new RateLimiter("test", new Rate(1, TimeUnit.SECONDS), 5000, 500);
+            assertTrue(l.tryAddIfDelayAtMost(5, 0));
+            assertFalse("Over the delay threshold, nothing should accumulate", l.tryAddIfDelayAtMost(1, 1000));
+            assertEquals(5, l.getCount());
+            assertTrue(l.tryAddIfDelayAtMost(1, 10_000));
+            assertEquals(6, l.getCount());
         }
     }
 }

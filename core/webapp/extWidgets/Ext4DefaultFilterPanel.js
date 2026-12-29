@@ -388,7 +388,7 @@ Ext4.define('LABKEY.ext4.DefaultFilterPanel', {
         var clonedFilters = [];
 
         if (this.filterArray) {
-            Ext.each(this.filterArray, function(filter) {
+            Ext4.each(this.filterArray, function(filter) {
                 clonedFilters.push(LABKEY.Filter.create(filter.getColumnName(), filter.getValue(), filter.getFilterType()));
             });
         }
