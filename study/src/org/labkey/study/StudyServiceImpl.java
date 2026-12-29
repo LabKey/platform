@@ -43,7 +43,6 @@ import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.exp.property.Domain;
-import org.labkey.api.exp.property.DomainKind;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.module.Module;
 import org.labkey.api.qc.QCStateManager;
@@ -65,8 +64,6 @@ import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.specimen.SpecimenSchema;
 import org.labkey.api.specimen.location.LocationManager;
-import org.labkey.api.specimen.model.SpecimenDomainKind;
-import org.labkey.api.specimen.model.VialDomainKind;
 import org.labkey.api.study.Dataset;
 import org.labkey.api.study.DatasetTable;
 import org.labkey.api.study.Location;
@@ -163,6 +160,17 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
     @Override
     public StudyImpl createStudy(Container container, User user, String name, TimepointType timepointType, boolean editableDatasets)
     {
+        return createStudy(container, user, name, timepointType, editableDatasets, "Participant", "Participants", "ParticipantId");
+    }
+
+    @Override
+    public StudyImpl createStudy(Container container, User user, String name, TimepointType timepointType, boolean editableDatasets,
+                                 String subjectNounSingular, String subjectNounPlural, String subjectColumnName)
+    {
+        checkValid(getSubjectNounSingularValidationErrorMessage(container, subjectNounSingular));
+        checkValid(getSubjectNounPluralValidationErrorMessage(container, subjectNounPlural));
+        checkValid(getSubjectColumnNameValidationErrorMessage(container, subjectColumnName));
+
         // Needed for study creation from VISC module. We might want to remove this when we don't need the old study design tool.
 
         // We no longer check for admin permissions due to Issue 14493, permissions are checked earlier during folder creation,
@@ -172,15 +180,21 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
             StudyImpl study = new StudyImpl(container, name);
 
             study.setTimepointType(timepointType);
-            study.setSubjectColumnName("ParticipantId");
-            study.setSubjectNounSingular("Participant");
-            study.setSubjectNounPlural("Participants");
+            study.setSubjectColumnName(subjectColumnName);
+            study.setSubjectNounSingular(subjectNounSingular);
+            study.setSubjectNounPlural(subjectNounPlural);
             study.setStartDate(new Date());
 
             if (editableDatasets)
                 study.setSecurityType(SecurityType.BASIC_WRITE);
 
             return StudyManager.getInstance().createStudy(user, study);
+    }
+
+    private static void checkValid(@Nullable String errorMessage)
+    {
+        if (errorMessage != null)
+            throw new IllegalArgumentException(errorMessage);
     }
 
     @Override
@@ -676,14 +690,14 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
     public TableInfo getSpecimenTableUnion(QuerySchema qsDefault, Set<Container> containers,
                         @NotNull Map<Container, SQLFragment> filterFragments, boolean dontAliasColumns, boolean useParticipantIdName)
     {
-        return getOneOfSpecimenTablesUnion(qsDefault, containers, filterFragments, new SpecimenDomainKind(),
+        return getOneOfSpecimenTablesUnion(qsDefault, containers, filterFragments,
                 SimpleSpecimenTable.class, dontAliasColumns, useParticipantIdName);
     }
 
     @Override
     public TableInfo getVialTableUnion(QuerySchema qsDefault, Set<Container> containers)
     {
-        return getOneOfSpecimenTablesUnion(qsDefault, containers, new HashMap<>(), new VialDomainKind(),
+        return getOneOfSpecimenTablesUnion(qsDefault, containers, new HashMap<>(),
                 VialTable.class, false, true);
     }
 
@@ -691,7 +705,7 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
     public TableInfo getSpecimenDetailTableUnion(QuerySchema qsDefault, Set<Container> containers,
                         @NotNull Map<Container, SQLFragment> filterFragments, boolean dontAliasColumns, boolean useParticipantIdName)
     {
-        return getOneOfSpecimenTablesUnion(qsDefault, containers, filterFragments, new SpecimenDomainKind(),
+        return getOneOfSpecimenTablesUnion(qsDefault, containers, filterFragments,
                 SpecimenDetailTable.class, dontAliasColumns, useParticipantIdName);
     }
 
@@ -699,7 +713,7 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
     public TableInfo getSpecimenWrapTableUnion(QuerySchema qsDefault, Set<Container> containers,
                         @NotNull Map<Container, SQLFragment> filterFragments, boolean dontAliasColumns, boolean useParticipantIdName)
     {
-        return getOneOfSpecimenTablesUnion(qsDefault, containers, filterFragments, new SpecimenDomainKind(),
+        return getOneOfSpecimenTablesUnion(qsDefault, containers, filterFragments,
                 SpecimenWrapTable.class, dontAliasColumns, useParticipantIdName);
     }
 
@@ -707,12 +721,12 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
     public TableInfo getSpecimenSummaryTableUnion(QuerySchema qsDefault, Set<Container> containers,
                         @NotNull Map<Container, SQLFragment> filterFragments, boolean dontAliasColumns, boolean useParticipantIdName)
     {
-        return getOneOfSpecimenTablesUnion(qsDefault, containers, filterFragments, new SpecimenDomainKind(),
+        return getOneOfSpecimenTablesUnion(qsDefault, containers, filterFragments,
                 SpecimenSummaryTable.class, dontAliasColumns, useParticipantIdName);
     }
 
     private TableInfo getOneOfSpecimenTablesUnion(QuerySchema qsDefault, Set<Container> containers, @NotNull Map<Container, SQLFragment> filterFragments,
-                                                  DomainKind kind, Class<? extends BaseStudyTable> tableClass,
+                                                  Class<? extends BaseStudyTable> tableClass,
                                                   boolean dontAliasColumns, boolean useParticipantIdName)
     {
         if (!(qsDefault instanceof StudyQuerySchema schemaDefault))
@@ -727,10 +741,10 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
 
        for (Container c : containers)
         {
-            Study s = StudyManager.getInstance().getStudy(c);
+            StudyImpl s = StudyManager.getInstance().getStudy(c);
             if (null != s)
             {
-                StudyQuerySchema schema = StudyQuerySchema.createSchema((StudyImpl) s, user, RoleManager.getRole(ReaderRole.class));
+                StudyQuerySchema schema = StudyQuerySchema.createSchema(s, user, RoleManager.getRole(ReaderRole.class));
                 BaseStudyTable t = constructStudyTable(tableClass, schema);
                 t.setPublic(false);
                 tables.put(c, t);
@@ -745,12 +759,12 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
             t.setPublic(false);
             return t;
         }
-        return createUnionTable(schemaDefault, tables.values(), null, tables.keySet(), publicName, kind, filterFragmentMap,
+        return createUnionTable(schemaDefault, tables.values(), null, tables.keySet(), publicName, filterFragmentMap,
                 dontAliasColumns, useParticipantIdName);
     }
 
-    public TableInfo createUnionTable(StudyQuerySchema schemaDefault, Collection<BaseStudyTable> terms, @Nullable Set<String> allowedColumnNames, final Set<Container> containers, String tableName, DomainKind kind,
-                     @NotNull Map<TableInfo, SQLFragment> filterFragmentMap, boolean dontAliasColumns, boolean useParticipantIdName)
+    public TableInfo createUnionTable(StudyQuerySchema schemaDefault, Collection<BaseStudyTable> terms, @Nullable Set<String> allowedColumnNames, final Set<Container> containers, String tableName,
+                                      @NotNull Map<TableInfo, SQLFragment> filterFragmentMap, boolean dontAliasColumns, boolean useParticipantIdName)
     {
         if (null == terms || terms.isEmpty())
             return null;
@@ -841,8 +855,7 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
                             @Override
                             public TableInfo getLookupTableInfo()
                             {
-                                var ret = new VisitTable(schemaDefault, new ContainerFilter.SimpleContainerFilter(containers));
-                                return ret;
+                                return new VisitTable(schemaDefault, new ContainerFilter.SimpleContainerFilter(containers));
                             }
                         };
                         fk.addJoin(new FieldKey(null, "Container"), "Folder", false);
@@ -914,10 +927,10 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
 
         for (Container c : containers)
         {
-            Study s = StudyManager.getInstance().getStudy(c);
+            StudyImpl s = StudyManager.getInstance().getStudy(c);
             if (null != s)
             {
-                StudyQuerySchema schema = StudyQuerySchema.createSchema((StudyImpl) s, user, RoleManager.getRole(ReaderRole.class));
+                StudyQuerySchema schema = StudyQuerySchema.createSchema(s, user, RoleManager.getRole(ReaderRole.class));
                 BaseStudyTable t = constructStudyTable(tableClass, schema);
                 t.setPublic(false);
                 tables.put(c, t);
@@ -988,7 +1001,7 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
         SQLFragment sqlf = new SQLFragment();
         var union = SQLFragment.sep("", "\nUNION ALL\n");
         int counter = 1;
-        for (TableInfo t : terms)
+        for (AbstractTableInfo t : terms)
         {
             UserSchema userSchema = t.getUserSchema();
             assert null != userSchema;
@@ -1002,7 +1015,7 @@ public class StudyServiceImpl implements StudyService, ContainerSecurableResourc
             for (ColumnInfo colUnion : unionColumns.values())
             {
                 // NOTE: getColumn() can be _really_ slow if there are lots of misses, use resolveIfNeeded=false
-                ColumnInfo col = ((AbstractTableInfo)t).getColumn(colUnion.getName(), false);
+                ColumnInfo col = t.getColumn(colUnion.getName(), false);
                 sqlf.append(comma.next());
                 if (null == col && colUnion.getName().equalsIgnoreCase("ParticipantId"))
                     col = t.getColumn(((StudyQuerySchema)userSchema).getSubjectColumnName());
