@@ -597,7 +597,7 @@ public class SearchController extends SpringActionController
     public class JsonAction extends ReadOnlyApiAction<SearchForm>
     {
         @Override
-        public ApiResponse execute(SearchForm form, BindException errors)
+        public ApiResponse execute(SearchForm form, BindException errors) throws Exception
         {
             SearchService ss = SearchService.get();
 
@@ -629,6 +629,8 @@ public class SearchController extends SpringActionController
                 }
                 catch (Exception x)
                 {
+                    if (ExceptionUtil.isRequestTimeout(x))
+                        throw x;
                     errors.rejectValue("q", ERROR_MSG,x.getMessage());
                     return null;
                 }

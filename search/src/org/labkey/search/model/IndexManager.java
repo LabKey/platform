@@ -19,6 +19,8 @@ import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.SearcherManager;
 import org.apache.lucene.store.Directory;
 import org.jetbrains.annotations.NotNull;
+import org.labkey.api.data.TransactionFilter;
+import org.labkey.api.util.QuietCloser;
 
 import java.io.IOException;
 
@@ -41,6 +43,19 @@ abstract class IndexManager
 
     public void releaseSearcher(IndexSearcher searcher) throws IOException
     {
-        _manager.release(searcher);
+        // Releasing can delete old index files, and an interrupt during that closes the write lock's channel, which kills the IndexWriter
+        try (QuietCloser ignored = TransactionFilter.deferCancellation())
+        {
+            boolean interrupted = Thread.interrupted();
+            try
+            {
+                _manager.release(searcher);
+            }
+            finally
+            {
+                if (interrupted)
+                    Thread.currentThread().interrupt();
+            }
+        }
     }
 }

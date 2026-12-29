@@ -2683,6 +2683,35 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
             assertEquals(1, _manager.getIndexWriter().getDocStats().numDocs);
         }
 
+        /** Releasing the last reference to an old reader deletes files, which checks the write lock's channel */
+        @Test
+        public void testInterruptedReleaseLeavesWriterOpen() throws IOException
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                _manager.index("test:" + i, newDocument("test:" + i));
+                _manager.commit();
+            }
+
+            IndexSearcher searcher = _manager.getSearcher();
+            _manager.getIndexWriter().forceMerge(1);
+            _manager.commit();
+
+            Thread.currentThread().interrupt();
+            try
+            {
+                _manager.releaseSearcher(searcher);
+            }
+            finally
+            {
+                assertTrue("Interrupt was lost", Thread.interrupted());
+            }
+
+            _manager.index("test:after", newDocument("test:after"));
+            _manager.commit();
+            assertEquals(4, _manager.getIndexWriter().getDocStats().numDocs);
+        }
+
         @Test
         public void testIsDiskFull()
         {
