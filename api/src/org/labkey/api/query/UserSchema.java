@@ -252,7 +252,7 @@ abstract public class UserSchema extends AbstractSchema implements MemTrackable
     // may know which ContainerFilter is _actually_ going to be returned for a given requested ContainerFilter
     protected String cacheKey(String name, ContainerFilter cf)
     {
-        String cfKey = null == cf ? "~defaultCF~" : cf.getCacheKey();
+        String cfKey = ContainerFilter.cacheKey(cf);
         if (cfKey == null)
             return null;
         return getClass().getSimpleName() + "/" + name.toUpperCase() + "/" + cfKey;
