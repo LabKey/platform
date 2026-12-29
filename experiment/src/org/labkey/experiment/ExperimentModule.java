@@ -1151,6 +1151,7 @@ public class ExperimentModule extends SpringModule
             DomainImpl.TestCase.class,
             DomainUtil.LookupScopeTestCase.class,
             DomainPropertyImpl.TestCase.class,
+            ExpDataClassType.TestCase.class,
             ExpDataTableImpl.TestCase.class,
             ExpMaterialTableImpl.IncrementalUpdateTestCase.class,
             ExpQCFlagTableImpl.TestCase.class,

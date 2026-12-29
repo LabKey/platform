@@ -59,6 +59,7 @@ import org.labkey.api.data.DataRegionSelection;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.defaults.ClearDefaultValuesAction;
@@ -132,6 +133,7 @@ import org.labkey.list.model.ListSchema;
 import org.labkey.list.model.ListWriter;
 import org.labkey.list.view.ListDefinitionForm;
 import org.labkey.list.view.ListItemAttachmentParent;
+import org.labkey.list.view.ListItemType;
 import org.labkey.list.view.ListQueryForm;
 import org.labkey.list.view.ListQueryView;
 import org.springframework.beans.PropertyValue;
@@ -333,7 +335,9 @@ public class ListController extends SpringActionController
             if (isPicklist)
             {
                 boolean isOwnPicklist = listDef.getCreatedBy() == getUser().getUserId() && list.getContainer().hasPermission(getUser(), ManagePicklistsPermission.class);
-                return isOwnPicklist || (listDef.getCategory() == ListDefinition.Category.PublicPicklist && list.getContainer().hasPermission(getUser(), AdminPermission.class));
+                if (listDef.getCategory() == ListDefinition.Category.PublicPicklist)
+                    return isOwnPicklist || list.getContainer().hasPermission(getUser(), AdminPermission.class);
+                return isOwnPicklist || getUser().hasRootAdminPermission();
             }
 
             return list.getContainer().hasPermission(getUser(), DesignListPermission.class);
@@ -562,6 +566,7 @@ public class ListController extends SpringActionController
                 throw new NotFoundException("List does not exist in this container");
 
             ListQueryView view = new ListQueryView(form, errors);
+            view.setShowPaginationCountAsync(true);
 
             TableInfo ti = view.getTable();
             if (ti != null)
@@ -1343,6 +1348,42 @@ public class ListController extends SpringActionController
                     assertDownload(url.getLocalURIString(), get(url, getAdmin()), name, expectInline(name, param, true));
                 }
             }
+        }
+
+        @Test
+        public void testAttachmentParentSql() throws Exception
+        {
+            Container c = createContainer("B");
+            ListDefinition withAttachments = createList(c);
+            Map<String, String> entityIds = insertRows(c, withAttachments);
+            ListDefinition withShortUri = createSingleFieldList(c, "shortUri", "attachment");
+            ListDefinition plain = createSingleFieldList(c, "plain", PropertyType.STRING.getTypeUri());
+
+            SQLFragment parents = ListItemType.get().getSelectEntityIdContainerAndDescriptionSql();
+            assertTrue(parents.getRawSQL().contains(getStorageTableName(withShortUri)));
+            assertFalse(parents.getRawSQL().contains(getStorageTableName(plain)));
+
+            SQLFragment sql = SQLFragment.unsafe("SELECT EntityId FROM (").append(parents).unsafeAppend(") x WHERE Container = ?", c);
+            List<String> actual = new SqlSelector(ListSchema.getInstance().getSchema(), sql).getArrayList(String.class);
+            assertEquals(entityIds.size(), actual.size());
+            assertEquals(Set.copyOf(entityIds.values()), Set.copyOf(actual));
+        }
+
+        private ListDefinition createSingleFieldList(Container c, String prefix, String rangeURI) throws Exception
+        {
+            ListDefinition list = ListService.get().createList(c, prefix + "-" + GUID.makeGUID(), ListDefinition.KeyType.AutoIncrementInteger);
+            list.setKeyName("Key");
+            DomainProperty dp = Objects.requireNonNull(list.getDomain()).addProperty();
+            dp.setName("Field");
+            dp.setRangeURI(rangeURI);
+            dp.setPropertyURI(ListDomainKind.createPropertyURI(list.getName(), dp.getName(), c, list.getKeyType()).toString());
+            list.save(getAdmin());
+            return list;
+        }
+
+        private String getStorageTableName(ListDefinition list)
+        {
+            return Objects.requireNonNull(Objects.requireNonNull(list.getDomain()).getStorageTableName());
         }
 
         private ListDefinition createList(Container c) throws Exception
