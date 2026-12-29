@@ -77,6 +77,7 @@ import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.EditorRole;
 import org.labkey.api.security.roles.ReaderRole;
+import org.labkey.api.util.AbortedRequestException;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.MultiPhaseCPUTimer;
@@ -111,6 +112,7 @@ public class SecurityQuery extends Query
 
     private final HashMap<String, Set<String>> _categoryContainers = new HashMap<>();
     private final Map<String, Container> _containerIds;
+    /** Still needed for contexts past MAX_CACHED_CONTEXTS; not size-limited */
     private final HashMap<String, Boolean> _securableResourceIds = new HashMap<>();
     private final HashMap<BytesRef, Boolean> _readableContexts = new HashMap<>();
     private final InvocationTimer<SearchService.SEARCH_PHASE> _iTimer;
@@ -233,9 +235,9 @@ public class SecurityQuery extends Query
     /** Cancelling a request interrupts its thread, which Lucene ignores */
     private static void throwIfCancelled()
     {
-        // Not an IOException, which search.jsp swallows. ExceptionUtil recognizes the cause as a cancelled request.
+        // Not an IOException, which search.jsp swallows
         if (Thread.currentThread().isInterrupted())
-            throw new RuntimeException("Search was cancelled", new InterruptedException());
+            throw new AbortedRequestException("Search was cancelled");
     }
 
     private boolean isReadable(BytesRef securityContext)
@@ -640,15 +642,10 @@ public class SecurityQuery extends Query
         public void testCancelledSearchStops() throws Exception
         {
             Query query = createQuery(_user, SearchScope.FolderAndSubfolders, _project);
+            String sessionId = GUID.makeGUID();
             String tabId = GUID.makeGUID();
             String requestId = GUID.makeGUID();
-            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/test");
-            request.addHeader(RequestCancellation.TAB_ID_HEADER, tabId);
-            request.addHeader(RequestCancellation.REQUEST_ID_HEADER, requestId);
-            request.setAttribute(TransactionFilter.READ_ONLY_ATTRIBUTE_NAME, true);
-            request.setUserPrincipal(_admin);
-            String sessionId = GUID.makeGUID();
-            request.setRequestedSessionId(sessionId);
+            MockHttpServletRequest request = RequestTestUtil.cancellableRequest("GET", sessionId, tabId, requestId);
             CountDownLatch searching = new CountDownLatch(1);
 
             try (ExecutorService executor = Executors.newSingleThreadExecutor())
