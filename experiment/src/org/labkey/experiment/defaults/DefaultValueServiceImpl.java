@@ -356,6 +356,46 @@ public class DefaultValueServiceImpl implements DefaultValueService
         if (kind != null && !kind.allowDefaultValues())
             return;
 
+        List<Long> parentIds = findUserDefaultsParentIds(container, domain);
+        if (parentIds.isEmpty())
+            return;
+
+        // A parent's LSID carries the domain type URI's object id, which for an assay design is only its ordinal
+        // within its own folder, so two designs can share one parent. Pick this domain's children out by their own
+        // object id and leave a parent that still owns someone else's.
+        DbSchema schema = ExperimentService.get().getSchema();
+        SQLFragment sql = new SQLFragment().unsafeAppend("SELECT ObjectId, ObjectURI, OwnerObjectId FROM ")
+            .append(OntologyManager.getTinfoObject().getSQLName())
+            .unsafeAppend(" WHERE Container = ? AND ").add(container)
+            .appendInClause("OwnerObjectId", parentIds, schema.getSqlDialect());
+
+        List<Long> children = new ArrayList<>();
+        Set<Long> parentsStillOwning = new HashSet<>();
+        new SqlSelector(schema, sql).forEach(rs -> {
+            if (ownedByDomain(rs.getString("ObjectURI"), domain))
+                children.add(rs.getLong("ObjectId"));
+            else
+                parentsStillOwning.add(rs.getLong("OwnerObjectId"));
+        });
+
+        deleteObjects(container, children);
+        deleteObjects(container, parentIds.stream().filter(id -> !parentsStillOwning.contains(id)).toList());
+    }
+
+    private static boolean ownedByDomain(String childUri, Domain domain)
+    {
+        String objectId = new Lsid(childUri).getObjectId();
+        return objectId.equals(domain.getName()) || objectId.startsWith(domain.getName() + ".");
+    }
+
+    private static void deleteObjects(Container container, List<Long> objectIds)
+    {
+        if (!objectIds.isEmpty())
+            OntologyManager.deleteOntologyObjects(container, true, objectIds.stream().mapToLong(Long::longValue).toArray());
+    }
+
+    private List<Long> findUserDefaultsParentIds(Container container, Domain domain)
+    {
         Lsid domainLsid = new Lsid(domain.getTypeURI());
         String qualifiedPrefix = qualifyByDomainKind(USER_DEFAULT_VALUE_DOMAIN_PARENT, domainLsid);
 
@@ -374,6 +414,7 @@ public class DefaultValueServiceImpl implements DefaultValueService
         }
 
         DbSchema schema = ExperimentService.get().getSchema();
+        List<Long> parentIds = new ArrayList<>();
         // Chunked so each lookup stays on the inline IN path, which probes UQ_Object; a temp table join wouldn't
         for (List<String> chunk : ListUtils.partition(parentLsids, SqlDialect.TEMP_TABLE_GENERATOR_MIN_SIZE - 1))
         {
@@ -381,10 +422,9 @@ public class DefaultValueServiceImpl implements DefaultValueService
                 .append(OntologyManager.getTinfoObject().getSQLName())
                 .unsafeAppend(" WHERE Container = ? AND ").add(container)
                 .appendInClause("ObjectURI", chunk, schema.getSqlDialect());
-            List<Long> objectIds = new SqlSelector(schema, sql).getArrayList(Long.class);
-            if (!objectIds.isEmpty())
-                OntologyManager.deleteOntologyObjects(container, true, objectIds.stream().mapToLong(Long::longValue).toArray());
+            parentIds.addAll(new SqlSelector(schema, sql).getArrayList(Long.class));
         }
+        return parentIds;
     }
 
     public void clearDefaultValues(User user)
@@ -532,6 +572,7 @@ public class DefaultValueServiceImpl implements DefaultValueService
         private User _otherUser;
         private boolean _createdOtherUser;
         private final List<Domain> _domains = new ArrayList<>();
+        private final String _ordinalSuffix = GUID.makeHash();
 
         @Before
         public void setUp() throws Exception
@@ -656,6 +697,32 @@ public class DefaultValueServiceImpl implements DefaultValueService
             assertNull(ontologyObject(childLsid));
         }
 
+        @Test
+        public void clearLeavesAnotherDomainSharingTheParent() throws Exception
+        {
+            // Two assay designs that are each the Nth in their own folder share a parent, because the parent LSID
+            // keeps the type URI's object id but replaces its namespace with the container and user
+            Domain cleared = createDomain(sharedOrdinalURI("Folder-" + _container.getRowId()), "ClearedDesign Fields");
+            Domain kept = createDomain(sharedOrdinalURI("Folder-Other"), "KeptDesign Fields");
+            String parent = _service.getQualifiedUserDefaultsParentLSID(getNamespaceSuffix(_container, _user), cleared);
+            assertEquals("Test needs both domains to resolve to one parent", parent,
+                _service.getQualifiedUserDefaultsParentLSID(getNamespaceSuffix(_container, _user), kept));
+            saveDefaults(cleared, _user, SCOPE);
+            saveDefaults(kept, _user, SCOPE);
+
+            DefaultValueService.get().clearDefaultValues(_container, cleared);
+
+            assertNull(ontologyObject(_service.getUserDefaultsLSID(_container, _user, cleared, SCOPE)));
+            assertNotNull("The other design's defaults went with the shared parent",
+                ontologyObject(_service.getUserDefaultsLSID(_container, _user, kept, SCOPE)));
+            assertNotNull("The shared parent is still owned by the other design", ontologyObject(parent));
+
+            DefaultValueService.get().clearDefaultValues(_container, kept);
+
+            assertNull(ontologyObject(_service.getUserDefaultsLSID(_container, _user, kept, SCOPE)));
+            assertNull("The parent outlived its last child", ontologyObject(parent));
+        }
+
         /** allowDefaultValues() is what makes clearUserDefaultValues skip these kinds. */
         @Test
         public void skippedKindsStillAllowNoDefaultValues()
@@ -667,6 +734,24 @@ public class DefaultValueServiceImpl implements DefaultValueService
                 assertFalse(kindName + " now allows default values, so clearUserDefaultValues can't skip it",
                     kind.allowDefaultValues());
             }
+        }
+
+        /** A subclass inherits allowDefaultValues(), so the flag has to be re-asserted wherever defaults are offered. */
+        @Test
+        public void noSkippedKindOffersDefaultValueSettings()
+        {
+            for (DomainKind<?> kind : PropertyService.get().getDomainKinds())
+            {
+                if (!kind.allowDefaultValues())
+                    assertFalse(kind.getClass().getName() + " offers default value settings but is skipped by clearUserDefaultValues",
+                        kind.showDefaultValueSettings());
+            }
+        }
+
+        /** Same object id under a different namespace, so both domains build the same parent LSID. */
+        private String sharedOrdinalURI(String folder)
+        {
+            return new Lsid("Vocabulary." + folder, "sharedOrdinal" + _ordinalSuffix).toString();
         }
 
         private String vocabularyURI(String name)
