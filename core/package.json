@@ -16,7 +16,7 @@
     "lint-fix": "eslint --fix"
   },
   "dependencies": {
-    "@labkey/components": "7.87.1-fb-export-tools-dec29.0",
+    "@labkey/components": "7.87.2-fb-export-tools-dec29.0",
     "@labkey/themes": "1.10.0"
   },
   "devDependencies": {
