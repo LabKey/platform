@@ -38,7 +38,7 @@ public class Constants
      */
     public static double getLowestSchemaVersion()
     {
-        return 26.000;
+        return 27.000;
     }
 
     /**
