@@ -30,6 +30,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 import org.labkey.api.audit.AuditLogService;
 import org.labkey.api.audit.AuditTypeEvent;
+import org.labkey.api.cache.Throttle;
 import org.labkey.api.collections.IntHashMap;
 import org.labkey.api.data.Aggregate;
 import org.labkey.api.data.ButtonBar;
@@ -100,6 +101,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.labkey.api.security.permissions.AbstractActionPermissionTest.APPLICATION_ADMIN_EMAIL;
@@ -609,19 +611,37 @@ public class UserManager
         void complete(int count);
     }
 
-    public static void handleSessionsForUser(@Nullable User user, SessionHandler handler)
+    public static void handleSessionsForUser(@NotNull User user, SessionHandler handler)
+    {
+        handleSessions(info -> info.user().equals(user), "user " + user, handler);
+    }
+
+    public static void handleAllSessions(SessionHandler handler)
+    {
+        handleSessions(info -> true, "all users", handler);
+    }
+
+    private static void handleSessions(Predicate<SessionInformation> filter, String description, SessionHandler handler)
     {
         MutableInt count = new MutableInt();
 
         Set<SessionInformation> infos = _activeSessions.values().stream()
-            .filter(info -> info.user().equals(user))
+            .filter(filter)
             .collect(Collectors.toSet());
-        LOG.debug("Handling the following sessions for user {}: [{}]", user, infos.stream()
+        LOG.debug("Handling the following sessions for {}: [{}]", description, infos.stream()
             .map(info -> info.session().getId())
             .collect(Collectors.joining(", ")));
         infos.forEach(info -> {
-            if (handler.handleSession(info.session()))
-                count.increment();
+            try
+            {
+                if (handler.handleSession(info.session()))
+                    count.increment();
+            }
+            catch (IllegalStateException e)
+            {
+                // Invalidated since the snapshot; skip it rather than abandon every other session
+                LOG.debug("Skipping invalidated session {}", info.session().getId());
+            }
         });
 
         handler.complete(count.intValue());
@@ -822,11 +842,15 @@ public class UserManager
         return null;
     }
 
-    /** Record that a user logged in */
+    private static final Throttle<Integer> LAST_LOGIN_THROTTLE = new Throttle<>(Integer.class, "LastLogin updates", 1000, AuthenticationManager.AUTH_LOGGING_THROTTLE_TTL, userId -> {
+        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(CORE.getTableInfoUsersData()).unsafeAppend(" SET LastLogin = ? WHERE UserId = ?", new Date(), userId);
+        new SqlExecutor(CORE.getSchema()).execute(sql);
+    });
+
+    /** Record that a user logged in, at most once per ten minutes for each user */
     public static void updateLogin(User user)
     {
-        SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(CORE.getTableInfoUsersData()).unsafeAppend(" SET LastLogin = ? WHERE UserId = ?", new Date(), user.getUserId());
-        new SqlExecutor(CORE.getSchema()).execute(sql);
+        LAST_LOGIN_THROTTLE.execute(user.getUserId());
     }
 
     /** Clear the ExpirationDate field for the given user */

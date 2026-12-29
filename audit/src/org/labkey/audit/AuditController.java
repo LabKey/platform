@@ -154,7 +154,8 @@ public class AuditController extends SpringActionController
         {
             // Troubleshooters don't have read permission, so add Reader as a contextual role to placate DataRegion's
             // and ButtonBar's render-time permissions check. See #39638
-            if (!getContainer().hasPermission(getUser(), ReadPermission.class))
+            boolean canRead = getContainer().hasPermission(getUser(), ReadPermission.class);
+            if (!canRead)
                 getViewContext().addContextualRole(ReaderRole.class);
 
             String selected = form.getView();
@@ -166,7 +167,10 @@ public class AuditController extends SpringActionController
             QuerySettings settings = new QuerySettings(getViewContext(), QueryView.DATAREGIONNAME_DEFAULT, selected);
             settings.setContainerFilterName(ContainerFilter.Type.AllFolders.name());
 
-            return schema.createView(getViewContext(), settings, errors);
+            QueryView view = schema.createView(getViewContext(), settings, errors);
+            // the separate count request wouldn't get the contextual Reader role
+            view.setShowPaginationCountAsync(canRead);
+            return view;
         }
 
         @Override

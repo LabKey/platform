@@ -59,8 +59,7 @@ public class StrongPasswordValidator extends EntropyPasswordValidator
         return _fullRuleHtml;
     }
 
-    private final HtmlString _tipsIntro = HtmlStringBuilder.of()
-        .append("Secure passwords are long and use multiple character types. The password strength gauge will turn green when your new password meets the complexity requirements.")
+    private final HtmlString _tipsIntro = HtmlStringBuilder.of("Secure passwords are long and use multiple character types. The password strength gauge will turn green when your new password meets the complexity requirements.")
         .append(HtmlString.BR)
         .getHtmlString();
 
@@ -75,7 +74,7 @@ public class StrongPasswordValidator extends EntropyPasswordValidator
         .attributes(Map.of(DOM.Attribute.tabindex.name(), "5"))
         .onClick(_tipsLinkOnClick);
 
-    private final HtmlString _tips = DOM.createHtml(
+    private final DOM.Renderable _tips =
         DIV(id("passwordTips").at(DOM.Attribute.style, "display:none;"),
             DOM.UL(
                 DOM.LI("Use " + getCharacterCountEstimate() + " characters or more"),
@@ -84,7 +83,6 @@ public class StrongPasswordValidator extends EntropyPasswordValidator
                 DOM.LI("Avoid repeated characters and sequences, personal information (email, name), and common sequences (\"abc\", \"123\")")
             ),
             "We recommend using a password manager to generate a unique password for every website."
-        )
     );
 
     @Override
@@ -92,7 +90,7 @@ public class StrongPasswordValidator extends EntropyPasswordValidator
     {
         // We have to re-render the link on every request because of per-page handling of the onClick event for CSP purposes
         return HtmlStringBuilder.of(_tipsIntro)
-            .append(_tipsLink.getHtmlString())
+            .append(_tipsLink)
             .append(_tips)
             .getHtmlString();
     }

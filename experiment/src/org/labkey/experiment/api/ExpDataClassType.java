@@ -15,34 +15,36 @@
  */
 package org.labkey.experiment.api;
 
-import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.junit.Test;
 import org.labkey.api.attachments.AttachmentParentType;
 import org.labkey.api.data.Container;
-import org.labkey.api.data.ContainerManager;
+import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.SQLFragment;
+import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
-import org.labkey.api.data.TableSelector;
 import org.labkey.api.data.dialect.SqlDialect;
 import org.labkey.api.exp.Lsid;
+import org.labkey.api.exp.OntologyManager;
 import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.api.ExpDataClass;
 import org.labkey.api.exp.api.ExperimentService;
+import org.labkey.api.exp.property.ConceptURIVocabularyDomainProvider;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.exp.query.DataClassUserSchema;
-import org.labkey.api.security.User;
-import org.labkey.api.util.PageFlowUtil;
+import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
+import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.util.Pair;
-import org.labkey.api.util.logging.LogHelper;
 
-import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 
 public class ExpDataClassType implements AttachmentParentType
 {
     private static final AttachmentParentType INSTANCE = new ExpDataClassType();
-    private static final Logger LOG = LogHelper.getLogger(ExpDataClassType.class, "Issues selecting entityIds");
 
     private ExpDataClassType()
     {
@@ -62,67 +64,108 @@ public class ExpDataClassType implements AttachmentParentType
     @Override
     public @NotNull SQLFragment getSelectEntityIdContainerAndDescriptionSql()
     {
-        TableInfo tableInfo = ExperimentService.get().getTinfoDataClass();
-        SqlDialect dialect = tableInfo.getSqlDialect();
+        Set<Long> classIds = getClassIdsWithAttachmentFields();
+        if (classIds.isEmpty())
+            return NO_ROWS;
 
-        // Get an expression that can extract an ObjectId from the LSID column and a WHERE clause to filter the rows
-        // to LSIDs containing ObjectIds
-        Pair<SQLFragment, SQLFragment> pair = Lsid.getSqlExpressionToExtractObjectId(SQLFragment.unsafe("LSID"));
-        SQLFragment expressionToExtractObjectId = pair.first;
-        SQLFragment where = pair.second;
+        TableInfo dataClassTable = ExperimentService.get().getTinfoDataClass();
+        SqlDialect dialect = dataClassTable.getSqlDialect();
 
-        List<SQLFragment> selectStatements = new LinkedList<>();
+        // ExpDataClass attachments use the LSID's ObjectId as the attachment parent EntityId
+        Pair<SQLFragment, SQLFragment> objectId = Lsid.getSqlExpressionToExtractObjectId(SQLFragment.unsafe("d.LSID"));
 
-        // Enumerate the rows in exp.DataClass
-        new TableSelector(tableInfo, PageFlowUtil.set("Container", "LSID")).forEach(rs->{
-            // Look up the associated domain for this ExpDataClass by Container and LSID
-            Container c = ContainerManager.getForId(rs.getString("Container"));
-            String lsid = rs.getString("LSID");
-            Domain domain = PropertyService.get().getDomain(c, lsid);
+        return SQLFragment.unsafe("SELECT ")
+            .append(objectId.first)
+            .unsafeAppend(" AS EntityId, d.Container, ")
+            .append(dialect.concatenate(SQLFragment.unsafe("dc.Name"), SQLFragment.unsafe("':'"), SQLFragment.unsafe("d.Name")))
+            .unsafeAppend(" AS Description FROM ")
+            .append(ExperimentService.get().getTinfoData(), "d")
+            .unsafeAppend(" INNER JOIN ")
+            .append(dataClassTable, "dc")
+            .unsafeAppend(" ON dc.RowId = d.ClassId WHERE ")
+            .appendInClause(SQLFragment.unsafe("d.ClassId"), classIds, dialect)
+            .unsafeAppend(" AND ")
+            .append(objectId.second);
+    }
 
-            if (null != domain)
+    private record PropertyRow(long rowId, String lsid, String name, String rangeURI, String conceptURI)
+    {
+        boolean isAttachment()
+        {
+            return PropertyType.getFromURI(conceptURI, rangeURI) == PropertyType.ATTACHMENT;
+        }
+    }
+
+    /**
+     * RowIds of the data classes with an attachment field, either their own or one supplied by a vocabulary domain (e.g.,
+     * Structure2D on SMILES fields). Building every data class TableInfo to inspect its columns takes seconds on servers
+     * with many data classes.
+     */
+    private static Set<Long> getClassIdsWithAttachmentFields()
+    {
+        DbSchema schema = ExperimentService.get().getSchema();
+        SQLFragment sql = SQLFragment.unsafe("SELECT dc.RowId, dc.LSID, pd.Name, pd.RangeURI, pd.ConceptURI FROM ")
+            .append(ExperimentService.get().getTinfoDataClass(), "dc")
+            .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoDomainDescriptor(), "dd").unsafeAppend(" ON dd.DomainURI = dc.LSID")
+            .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoPropertyDomain(), "pdm").unsafeAppend(" ON pdm.DomainId = dd.DomainId")
+            .unsafeAppend(" INNER JOIN ").append(OntologyManager.getTinfoPropertyDescriptor(), "pd").unsafeAppend(" ON pd.PropertyId = pdm.PropertyId")
+            .unsafeAppend(" WHERE ").appendInClause(SQLFragment.unsafe("pd.RangeURI"), PropertyType.ATTACHMENT.getRecognizedURIs(), schema.getSqlDialect())
+            .unsafeAppend(" OR pd.ConceptURI IS NOT NULL");
+
+        Set<Long> classIds = new TreeSet<>();
+        new SqlSelector(schema, sql).stream(PropertyRow.class)
+            .filter(row -> row.isAttachment() || hasVocabularyAttachment(row))
+            .forEach(row -> classIds.add(row.rowId()));
+
+        return classIds;
+    }
+
+    private static boolean hasVocabularyAttachment(PropertyRow row)
+    {
+        ConceptURIVocabularyDomainProvider provider = row.conceptURI() == null ? null : PropertyService.get().getConceptUriVocabularyDomainProvider(row.conceptURI());
+        if (provider == null)
+            return false;
+
+        ExpDataClass dataClass = ExperimentService.get().getDataClass(row.lsid());
+        String domainURI = dataClass == null ? null : provider.getDomainURI(row.name(), dataClass);
+        Domain domain = domainURI == null ? null : PropertyService.get().getDomain(dataClass.getContainer(), domainURI);
+
+        return domain != null && domain.getProperties().stream().anyMatch(dp -> dp.getPropertyType() == PropertyType.ATTACHMENT);
+    }
+
+    public static class TestCase extends AbstractContainerScopingTest
+    {
+        // Biologics registers a vocabulary provider for this concept that supplies an attachment field
+        private static final String SMILES_CONCEPT_URI = "http://www.labkey.org/exp/xml#smiles";
+
+        @Test
+        public void testClassIdsWithAttachmentFields() throws Exception
+        {
+            Container c = createContainer("A");
+            GWTPropertyDescriptor smiles = new GWTPropertyDescriptor("Smiles", PropertyType.STRING.getTypeUri());
+            smiles.setConceptURI(SMILES_CONCEPT_URI);
+            ExpDataClass withAttachment = createDataClass(c, "WithAttachment", new GWTPropertyDescriptor("File", PropertyType.ATTACHMENT.getTypeUri()));
+            ExpDataClass withShortUri = createDataClass(c, "WithShortUri", new GWTPropertyDescriptor("File", "attachment"));
+            ExpDataClass plain = createDataClass(c, "Plain", new GWTPropertyDescriptor("Notes", PropertyType.STRING.getTypeUri()));
+            ExpDataClass withSmiles = createDataClass(c, "WithSmiles", smiles);
+
+            Set<Long> classIds = getClassIdsWithAttachmentFields();
+            assertTrue(classIds.contains(withAttachment.getRowId()));
+            assertTrue(classIds.contains(withShortUri.getRowId()));
+            assertFalse(classIds.contains(plain.getRowId()));
+
+            DataClassUserSchema schema = new DataClassUserSchema(c, getAdmin());
+            for (ExpDataClass dataClass : List.of(withAttachment, withShortUri, plain, withSmiles))
             {
-                ExpDataClass dataClass = ExperimentService.get().getDataClass(lsid);
-                // Enumerate columns on the data class TableInfo since it includes the vocabulary domain columns.
-                // For example, Compound has a built-in Structure2D attachment column supplied by a vocabulary domain.
-                TableInfo dataClassTable = new DataClassUserSchema(c, User.getSearchUser()).getTable(domain.getName());
-
-                if (dataClassTable == null)
-                {
-                    LOG.warn("DataClass table not found for {}", domain.getName());
-                }
-                else if (dataClass == null)
-                {
-                    LOG.warn("DataClass not found for {}", domain.getName());
-                }
-                else if (dataClassTable.getColumns().stream().anyMatch(col -> col.getPropertyType() == PropertyType.ATTACHMENT))
-                {
-                    // Add a select for the ObjectIds in this ExpDataClass if the table includes an attachment column.
-                    // ExpDataClass attachments use the LSID's ObjectId as the attachment parent EntityId, so we need
-                    // to use a SQL expression to extract it.
-                    selectStatements.add(
-                        SQLFragment.unsafe("\n    SELECT ")
-                            .append(expressionToExtractObjectId)
-                            .unsafeAppend(" AS EntityId, Container, ")
-                            .append(dialect.concatenate(
-                                SQLFragment.unsafe("?", domain.getName()),
-                                SQLFragment.unsafe("':'"),
-                                SQLFragment.unsafe("Name")
-                            ))
-                            .unsafeAppend(" AS Description FROM ")
-                            .append(ExperimentService.get().getTinfoData())
-                            .unsafeAppend(" WHERE classid = ")
-                            .appendValue(dataClass.getRowId())
-                            .unsafeAppend(" AND ")
-                            .append(where)
-                    );
-                }
+                boolean expected = Objects.requireNonNull(schema.getTable(dataClass.getName())).getColumns().stream()
+                    .anyMatch(col -> col.getPropertyType() == PropertyType.ATTACHMENT);
+                assertEquals(dataClass.getName(), expected, classIds.contains(dataClass.getRowId()));
             }
-        });
+        }
 
-        return selectStatements.isEmpty() ?
-            NO_ROWS : // No ExpDataClasses with attachment columns
-            SQLFragment.join(selectStatements, SQLFragment.unsafe("\n    UNION"));
+        private ExpDataClass createDataClass(Container c, String name, GWTPropertyDescriptor property) throws Exception
+        {
+            return ExperimentService.get().createDataClass(c, getAdmin(), name, null, List.of(property), List.of(), null, null);
+        }
     }
 }
-

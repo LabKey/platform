@@ -28,8 +28,8 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.Writer;
 
-import static org.labkey.api.util.DOM.I;
 import static org.labkey.api.util.DOM.LI;
+import static org.labkey.api.util.DOM.LK.FA;
 import static org.labkey.api.util.DOM.UL;
 import static org.labkey.api.util.DOM.cl;
 
@@ -136,14 +136,14 @@ public class PopupMenuView extends HttpView<PopupMenu>
 
                     LI(
                         cl("dropdown-submenu"),
-                        LinkBuilder.simpleLink(HtmlStringBuilder.of(child.getText()).append(DOM.createHtmlFragment(I(cl("fa fa-chevron-right")))))
+                        LinkBuilder.simpleLink(HtmlStringBuilder.of(child.getText()).append(FA("chevron-right")))
                             .addClass("subexpand")
                             .addClass("subexpand-icon")
                             .tabindex(0),
                         UL(
                             cl("dropdown-layer-menu"),
                             LI(
-                                LinkBuilder.simpleLink(HtmlStringBuilder.of(DOM.createHtmlFragment(I(cl("fa fa-chevron-left")))).append(child.getText()))
+                                LinkBuilder.simpleLink(HtmlStringBuilder.of(FA("chevron-left")).append(child.getText()))
                                     .addClass("subcollapse")
                                     .tabindex(0)
                             ),

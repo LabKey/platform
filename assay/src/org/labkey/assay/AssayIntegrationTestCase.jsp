@@ -1416,6 +1416,26 @@
         }
     }
 
+    @Test // GH Issue 2029
+    public void testTruncateResultsRefused() throws Exception
+    {
+        var assayPair = createAssay(context, true, false);
+        var provider = assayPair.first;
+        var assayProtocol = assayPair.second;
+        var run = assayImportFile(c, user, provider, assayProtocol, createAssayDataFile("ResultProp\n100\n"), false, null);
+
+        AssayProtocolSchema schema = provider.createProtocolSchema(user, c, assayProtocol, null);
+        TableInfo resultsTable = schema.getTable(AssayProtocolSchema.DATA_TABLE_NAME);
+        SimpleFilter runFilter = new SimpleFilter(FieldKey.fromParts("Run"), run.getRowId());
+        assertEquals("Imported results", 1, new TableSelector(resultsTable, runFilter, null).getRowCount());
+        QueryUpdateService qus = resultsTable.getUpdateService();
+        assertNotNull(qus);
+
+        // Refused even for a site admin: the results table is shared by every folder using the design
+        assertThrows(UnsupportedOperationException.class, () -> qus.truncateRows(user, c, null, null));
+        assertEquals("Results should remain after a refused truncate", 1, new TableSelector(resultsTable, runFilter, null).getRowCount());
+    }
+
     @Test
     public void testDomainFieldConfiguration() throws Exception
     {

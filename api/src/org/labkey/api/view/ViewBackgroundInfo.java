@@ -96,8 +96,8 @@ public class ViewBackgroundInfo implements Serializable, ContainerUser
         if (user == null)
             user = UserManager.getGuestUser();
 
-        // Leave _userEmail null if guest, #29159
-        if (!user.isGuest())
+        // Leave _userEmail null if guest or service user, #29159
+        if (!user.isGuest() && !user.isServiceUser())
             _userEmail = user.getEmail();
 
         _userId = user.getUserId();

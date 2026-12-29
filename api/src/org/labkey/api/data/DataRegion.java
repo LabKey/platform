@@ -49,7 +49,6 @@ import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.permissions.UpdatePermission;
 import org.labkey.api.settings.AppProps;
-import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.stats.AnalyticsProviderRegistry;
 import org.labkey.api.stats.ColumnAnalyticsProvider;
 import org.labkey.api.util.DOM;
@@ -124,6 +123,7 @@ import static org.labkey.api.util.DOM.TR;
 import static org.labkey.api.util.DOM.UL;
 import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.util.DOM.cl;
+import static org.labkey.api.util.DOM.LK.errorClass;
 
 /** Shared across a variety of different views of a TableInfo, such as grid, details, insert, and update. Knows
  * about buttons that might appear in the view, the columns to be shown, etc. */
@@ -149,8 +149,6 @@ public class DataRegion extends DisplayElement
     public static final String DEFAULTTIME = "Time";
     public static final String DEFAULTDATE = "Date";
     public static final String DEFAULTDATETIME = "DateTime";
-
-    public static final String EXPERIMENTAL_DATA_REGION_ASYNC_TOTAL_ROWS = "dataregionAsyncTotalRows";
 
     private final String _domId = "lk-region-" + UniqueID.getServerSessionScopedUID(); // TODO: Consider using UniqueID.getRequestScopedUID(request) instead
     private final List<FormField> _hiddenFormFields = new ArrayList<>();   // Hidden params to be posted (e.g., to pass a query string along with selected grid rows)
@@ -187,6 +185,7 @@ public class DataRegion extends DisplayElement
     private boolean _showSurroundingBorder = true;
     private boolean _showPagination = true;
     private boolean _showPaginationCount = true;
+    private boolean _showPaginationCountAsync = false;
     private boolean _horizontalGroups = true;
     private boolean _errorCreatingResults = false;
     private Long _totalRows = null; // total rows in the query or null if unknown
@@ -1182,7 +1181,7 @@ public class DataRegion extends DisplayElement
         }
 
         renderHeaderScript(ctx, out, messages, showRecordSelectors);
-        renderAnalyticsProvidersScripts(ctx, out);
+        renderAnalyticsProvidersScripts(ctx, out, renderers);
 
         renderFormEnd(ctx, out);
     }
@@ -1332,7 +1331,7 @@ public class DataRegion extends DisplayElement
         return out;
     }
 
-    private void renderAnalyticsProvidersScripts(RenderContext ctx, HtmlWriter out)
+    private void renderAnalyticsProvidersScripts(RenderContext ctx, HtmlWriter out, List<DisplayColumn> renderers)
     {
         AnalyticsProviderRegistry registry = AnalyticsProviderRegistry.get();
         boolean disableAnalytics = BooleanUtils.toBoolean(ctx.getViewContext().getActionURL().getParameter(ctx.getCurrentRegion().getName() + ".disableAnalytics"));
@@ -1345,7 +1344,8 @@ public class DataRegion extends DisplayElement
                 ColumnAnalyticsProvider analyticsProvider = registry.getColumnAnalyticsProvider(analyticsProviderItem.getName());
                 ColumnInfo colInfo = ctx.getFieldMap().get(analyticsProviderItem.getFieldKey());
 
-                if (colInfo != null && analyticsProvider != null && !analyticsProvider.requiresPageReload())
+                // Only a rendered column's own providers load their client dependencies, so a script for any other would fail
+                if (colInfo != null && analyticsProvider != null && !analyticsProvider.requiresPageReload() && isRendered(renderers, colInfo, analyticsProvider))
                 {
                     scripts.add(analyticsProvider.getScript(ctx, getSettings(), colInfo));
                 }
@@ -1359,6 +1359,11 @@ public class DataRegion extends DisplayElement
                 }).appendTo(out);
             }
         }
+    }
+
+    private static boolean isRendered(List<DisplayColumn> renderers, ColumnInfo col, ColumnAnalyticsProvider analyticsProvider)
+    {
+        return renderers.stream().anyMatch(dc -> dc.getColumnInfo() != null && col.getFieldKey().equals(dc.getColumnInfo().getFieldKey()) && dc.getAnalyticsProviders().contains(analyticsProvider));
     }
 
     @Nullable
@@ -1462,9 +1467,8 @@ public class DataRegion extends DisplayElement
         dataRegionJSON.put("rowCount", _rowCount);
         dataRegionJSON.put("showPagination", getShowPagination());
         dataRegionJSON.put("showPaginationCount", getShowPaginationCount());
-        if (getShowPaginationCount() && OptionalFeatureService.get().isFeatureEnabled(EXPERIMENTAL_DATA_REGION_ASYNC_TOTAL_ROWS))
+        if (isShowPaginationCountAsync())
         {
-            // Issue 51036: load totalRows count async for DataRegions
             dataRegionJSON.put("showPaginationCount", false);
             dataRegionJSON.put("showPaginationCountAsync", true);
         }
@@ -1646,11 +1650,7 @@ public class DataRegion extends DisplayElement
 
     private void renderAggregatesTableRow(RenderContext ctx, HtmlWriter out, boolean showRecordSelectors, List<DisplayColumn> renderers)
     {
-        // Issue 51036: load totalRows count async for DataRegions
-        boolean asyncTotalRows = OptionalFeatureService.get().isFeatureEnabled(EXPERIMENTAL_DATA_REGION_ASYNC_TOTAL_ROWS);
-        boolean showPaginationCount = getShowPaginationCount() && !asyncTotalRows;
-
-        Map<String, List<Aggregate.Result>> aggregateResults = getAggregateResults(ctx, showPaginationCount);
+        Map<String, List<Aggregate.Result>> aggregateResults = getAggregateResults(ctx, getShowPaginationCount() && !isShowPaginationCountAsync());
 
         if (!aggregateResults.isEmpty())
         {
@@ -1719,7 +1719,7 @@ public class DataRegion extends DisplayElement
                     ":"
                 ),
                 HtmlString.NBSP,
-                value.error() ? SPAN(cl("labkey-error"), value.value()) : value.value()
+                value.error() ? SPAN(errorClass(), value.value()) : value.value()
             ).appendTo(app);
         }
 
@@ -3008,6 +3008,17 @@ public class DataRegion extends DisplayElement
     public void setShowPaginationCount(boolean showPaginationCount)
     {
         _showPaginationCount = showPaginationCount;
+    }
+
+    /** Issue 51036: the client loads the total row count in a separate query API request */
+    public boolean isShowPaginationCountAsync()
+    {
+        return _showPaginationCount && _showPaginationCountAsync;
+    }
+
+    public void setShowPaginationCountAsync(boolean showPaginationCountAsync)
+    {
+        _showPaginationCountAsync = showPaginationCountAsync;
     }
 
     public enum ButtonBarPosition

@@ -706,7 +706,7 @@ public class PublishResultsQueryView extends QueryView
                 // If we found a specimen based on the Specimen ID
                 if (userInputMatchesTargetSpecimen != null)
                 {
-                    sb.append("The Participant ID, ");
+                    sb.append("<p>The Participant ID, ");
                     sb.append(timepointType == TimepointType.VISIT ? "Visit ID" : "Date");
                     sb.append(", and Specimen ID in this row ");
                     if (userInputMatchesTargetSpecimen.booleanValue())
@@ -758,8 +758,7 @@ public class PublishResultsQueryView extends QueryView
                 }
             }
 
-            HtmlStringBuilder builder = HtmlStringBuilder.of()
-                .unsafeAppend("<p>The Sample ID in this row does");
+            HtmlStringBuilder builder = HtmlStringBuilder.unsafe("<p>The Sample ID in this row does");
             if (!isSampleMatched)
                 builder.unsafeAppend(" <strong>not</strong>");
             builder.unsafeAppend(" match a sample in the study.</p>");

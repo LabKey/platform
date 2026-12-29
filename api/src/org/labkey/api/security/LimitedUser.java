@@ -80,10 +80,12 @@ public class LimitedUser extends ClonedUser
         }
     }
 
+    // A service user built on the guest keeps its roles even when guest access is disabled (which deactivates the guest)
     @SafeVarargs
     public LimitedUser(User user, Class<? extends Role>... roleClasses)
     {
-        super(user, new LimitedUserPermissionContext(getRoles(roleClasses)));
+        super(user.getEmail(), user.getUserId(), user.getFriendlyName(), user.getFirstName(), user.getLastName(), user.isGuest() || user.isActive(),
+            user.getLastLogin(), user.getPhone(), user.getLastActivity(), new LimitedUserPermissionContext(getRoles(roleClasses)));
     }
 
     @JsonCreator
@@ -176,7 +178,6 @@ public class LimitedUser extends ClonedUser
             // Test serialize/deserialize of some special users
             testRoundTripping(User.getSearchUser());
             testRoundTripping(User.guest);
-            testRoundTripping(User.nobody);
         }
 
         private void testRoundTripping(User user) throws JsonProcessingException

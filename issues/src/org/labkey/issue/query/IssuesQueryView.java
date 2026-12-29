@@ -53,6 +53,8 @@ public class IssuesQueryView extends QueryView
         setShowInsertNewButton(false);
         setShowImportDataButton(false);
         setShowUpdateColumn(false);
+        // Folder admins hold DeletePermission for truncate, but row delete isn't supported
+        setShowDeleteButton(false);
     }
 
     @NotNull

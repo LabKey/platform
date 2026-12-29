@@ -23,6 +23,7 @@ import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.collections.CaseInsensitiveHashSet;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.ColumnLogging;
+import org.labkey.api.data.ColumnLoggingException;
 import org.labkey.api.data.ContainerFilter;
 import org.labkey.api.data.Filter;
 import org.labkey.api.data.QueryLogging;
@@ -339,7 +340,7 @@ public class QuerySelectView extends AbstractQueryRelation
                 for (var required : queryLogging.getDataLoggingColumns())
                 {
                     if (!selectedFieldKeys.contains(required.getFieldKey()))
-                        queryLogging.setExceptionToThrowIfLoggingIsEnabled(new UnauthorizedException("Unable to locate required logging column '" + required.getFieldKey().toString() + "'."));
+                        queryLogging.setExceptionToThrowIfLoggingIsEnabled(new ColumnLoggingException(ColumnLogging.missingLoggingColumnMessage(required.getFieldKey(), null, null)));
                 }
             }
         }
@@ -492,7 +493,7 @@ public class QuerySelectView extends AbstractQueryRelation
                 }
                 else
                 {
-                    queryLogging.setExceptionToThrowIfLoggingIsEnabled(new UnauthorizedException("Unable to locate required logging column '" + fieldKey.toString() + "'."));
+                    queryLogging.setExceptionToThrowIfLoggingIsEnabled(new ColumnLoggingException(ColumnLogging.missingLoggingColumnMessage(fieldKey, table.getName(), shouldLogNameToDataLoggingMapEntry.getKey().getFieldKey())));
                 }
             }
         }

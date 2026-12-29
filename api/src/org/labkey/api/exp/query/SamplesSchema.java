@@ -19,6 +19,10 @@ package org.labkey.api.exp.query;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
 import org.labkey.api.collections.CaseInsensitiveTreeMap;
 import org.labkey.api.data.AbstractTableInfo;
 import org.labkey.api.data.ColumnInfo;
@@ -26,11 +30,14 @@ import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerFilter;
 import org.labkey.api.data.ForeignKey;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.exp.ExperimentException;
 import org.labkey.api.exp.api.ExpSampleType;
 import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.exp.api.ExperimentUrls;
 import org.labkey.api.exp.api.SampleTypeService;
+import org.labkey.api.exp.api.SampleTypeTestHelper;
 import org.labkey.api.exp.property.DomainProperty;
+import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
 import org.labkey.api.module.Module;
 import org.labkey.api.query.DefaultSchema;
 import org.labkey.api.query.LookupForeignKey;
@@ -46,7 +53,10 @@ import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.study.Dataset;
 import org.labkey.api.study.publish.StudyPublishService;
+import org.labkey.api.util.GUID;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.StringExpression;
+import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.view.NotFoundException;
@@ -54,6 +64,7 @@ import org.labkey.api.view.ViewContext;
 import org.springframework.validation.BindException;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -247,8 +258,10 @@ public class SamplesSchema extends AbstractExpSchema implements UserSchema.HasCo
     {
         final String tableName = null == st ? ExpSchema.TableType.Materials.toString() : st.getName();
         final String schemaName = null == st ? ExpSchema.SCHEMA_NAME : SamplesSchema.SCHEMA_NAME;
+        // Text lookups join on Name; chosen here because getCachedLookupTableInfo() skips createLookupTableInfo() on a hit
+        final String pkColumnName = (domainProperty != null && domainProperty.getPropertyType().getJdbcType().isText() ? ExpMaterialTable.Column.Name : ExpMaterialTable.Column.RowId).name();
 
-        return new LookupForeignKey(null, null, schemaName, tableName, "RowId", null)
+        return new LookupForeignKey(null, null, schemaName, tableName, pkColumnName, null)
         {
             @Override
             public @Nullable TableInfo getLookupTableInfo()
@@ -260,10 +273,6 @@ public class SamplesSchema extends AbstractExpSchema implements UserSchema.HasCo
 
             private TableInfo createLookupTableInfo()
             {
-                // Hack to support lookup via RowId or Name
-                if (domainProperty != null && domainProperty.getPropertyType().getJdbcType().isText())
-                    _columnName = "Name";
-
                 // GitHub Issue #688
                 if (st != null)
                     return getTable(tableName, getLookupContainerFilter());
@@ -318,5 +327,49 @@ public class SamplesSchema extends AbstractExpSchema implements UserSchema.HasCo
     public boolean hasRegisteredSchemaLinks()
     {
         return true;
+    }
+
+    public static class TestCase extends Assert
+    {
+        private static final String TEXT_FIELD = "TextLookup";
+        private static final String INT_FIELD = "IntLookup";
+
+        private Container _c;
+        private User _user;
+        private ExpSampleType _st;
+
+        @Before
+        public void setUp() throws ExperimentException
+        {
+            _c = JunitUtil.getTestContainer();
+            _user = TestContext.get().getUser();
+            _st = SampleTypeTestHelper.create(_c, _user, "LookupFK" + GUID.makeHash(), new GWTPropertyDescriptor(TEXT_FIELD, "string"), new GWTPropertyDescriptor(INT_FIELD, "int"));
+        }
+
+        @After
+        public void tearDown()
+        {
+            if (null != _st)
+                _st.delete(_user);
+        }
+
+        @Test
+        public void testLookupColumnSurvivesCacheHit()
+        {
+            record Case(String field, ExpMaterialTable.Column expected) {}
+
+            SamplesSchema schema = new SamplesSchema(_user, _c);
+            for (Case c : List.of(new Case(TEXT_FIELD, ExpMaterialTable.Column.Name), new Case(INT_FIELD, ExpMaterialTable.Column.RowId)))
+            {
+                DomainProperty dp = _st.getDomain().getPropertyByName(c.field());
+                ForeignKey first = schema.materialIdForeignKey(_st, dp);
+                ForeignKey second = schema.materialIdForeignKey(_st, dp);
+                TableInfo table = first.getLookupTableInfo();
+                assertNotNull(c.field(), table);
+                assertSame(c.field() + ": second FK should hit the lookup cache", table, second.getLookupTableInfo());
+                assertEquals(c.field() + " first FK", c.expected().name(), first.getLookupColumnName());
+                assertEquals(c.field() + " second FK", c.expected().name(), second.getLookupColumnName());
+            }
+        }
     }
 }

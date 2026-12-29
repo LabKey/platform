@@ -80,15 +80,23 @@ public class Readers
      */
     public static Reader getBOMDetectingUnbufferedReader(InputStream in) throws IOException
     {
+        return getBOMDetectingUnbufferedReader(in, ByteOrderMark.UTF_8, ByteOrderMark.UTF_16BE, ByteOrderMark.UTF_16LE, ByteOrderMark.UTF_32BE, ByteOrderMark.UTF_32LE);
+    }
+
+    /**
+     * Decodes as a browser would, per <a href="https://encoding.spec.whatwg.org/#bom-sniff">WHATWG Encoding BOM sniff</a>:
+     * no UTF-32, so FF FE 00 00 is UTF-16LE. Use for content a browser renders.
+     */
+    public static Reader getBrowserBOMDetectingUnbufferedReader(InputStream in) throws IOException
+    {
+        return getBOMDetectingUnbufferedReader(in, ByteOrderMark.UTF_8, ByteOrderMark.UTF_16BE, ByteOrderMark.UTF_16LE);
+    }
+
+    private static Reader getBOMDetectingUnbufferedReader(InputStream in, ByteOrderMark... boms) throws IOException
+    {
         BOMInputStream bos = BOMInputStream.builder()
             .setInputStream(in)
-            .setByteOrderMarks(
-                ByteOrderMark.UTF_8,
-                ByteOrderMark.UTF_16BE,
-                ByteOrderMark.UTF_16LE,
-                ByteOrderMark.UTF_32BE,
-                ByteOrderMark.UTF_32LE
-            )
+            .setByteOrderMarks(boms)
             .get();
         Charset charset = bos.hasBOM() ? Charset.forName(bos.getBOM().getCharsetName()) : StringUtilsLabKey.DEFAULT_CHARSET;
         return new InputStreamReader(bos, charset);

@@ -22,6 +22,7 @@ import org.labkey.api.attachments.AttachmentService;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.Entity;
+import org.labkey.api.security.WikiTermsOfUseProvider;
 import org.labkey.api.view.ActionURL;
 import org.labkey.wiki.WikiController;
 import org.labkey.wiki.WikiController.ManageAction;
@@ -210,6 +211,16 @@ public class Wiki extends Entity implements Serializable
         _shouldIndex = shouldIndex;
     }
 
+    /** Unlike {@link #isShouldIndex()}, the persisted author setting, this also excludes pages that are never searchable. */
+    public boolean isSearchable()
+    {
+        return isSearchable(_name, _shouldIndex);
+    }
+
+    public static boolean isSearchable(String name, boolean shouldIndex)
+    {
+        return shouldIndex && !WikiTermsOfUseProvider.TERMS_OF_USE_WIKI_NAME.equals(name);
+    }
 
     @Override
     public String toString()

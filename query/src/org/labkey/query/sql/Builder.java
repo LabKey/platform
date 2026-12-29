@@ -104,7 +104,7 @@ public class Builder extends SQLFragment
         }
     }
 
-    @Deprecated
+    @Deprecated(forRemoval=true)
     @Override
     public Builder append(CharSequence cs)
     {

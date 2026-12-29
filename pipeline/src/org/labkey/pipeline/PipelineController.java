@@ -332,8 +332,7 @@ public class PipelineController extends SpringActionController
                     ActionURL urlOverride = getViewContext().cloneActionURL();
                     urlOverride.addParameter(Params.overrideRoot, "1");
                     ActionURL urlEditParent = urlSetup(root.getContainer());
-                    HtmlStringBuilder html = HtmlStringBuilder.of();
-                    html.unsafeAppend("<p>This folder inherits its pipeline root settings from the folder '");
+                    HtmlStringBuilder html = HtmlStringBuilder.unsafe("<p>This folder inherits its pipeline root settings from the folder '");
                     html.append(root.getContainer().getPath());
                     html.unsafeAppend("'.<br>You can either ");
                     html.append(LinkBuilder.labkeyLink("override", urlOverride));

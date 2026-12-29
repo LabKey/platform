@@ -40,6 +40,7 @@ import org.labkey.api.security.SecurableResource;
 import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.services.ServiceRegistry;
+import org.labkey.api.settings.AppProps;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.Pair;
@@ -351,6 +352,9 @@ public interface SearchService extends SearchMXBean
 
         public String fullHref(Path contextPath)
         {
+            // File hrefs parse as controller-first ActionURLs without throwing
+            if (url.startsWith("files/") || url.startsWith(contextPath.encode("/", "/") + "files/"))
+                return AppProps.getInstance().getBaseServerUrl() + normalizeHref(contextPath);
             try
             {
                 ActionURL action = new ActionURL(this.url);
@@ -384,18 +388,21 @@ public interface SearchService extends SearchMXBean
 
             try
             {
-            if (null != c && href.startsWith("/"))
-            {
+                if (null != c && href.startsWith("/"))
+                {
                     URLHelper url = new URLHelper(href);
                     Path path = url.getParsedPath();
-                if (path.startsWith(contextPath))
-                {
-                    int pos = path.size() - 2; // look to see if second to last path part is GUID
-                    if (pos>=0 && c.getId().equals(path.get(pos)))
+                    if (path.startsWith(contextPath))
                     {
-                        path = path.subpath(0,pos)
-                                .append(c.getParsedPath())
-                                .append(path.subpath(pos+1,path.size()));
+                        // GUID follows "files" in file URLs (/files/<guid>/@files/...); ActionURLs put it second to last
+                        int filesPos = contextPath.size();
+                        boolean isFiles = path.size() > filesPos + 2 && "files".equals(path.get(filesPos));
+                        int pos = isFiles ? filesPos + 1 : path.size() - 2;
+                        if (pos >= 0 && c.getId().equals(path.get(pos)))
+                        {
+                            path = path.subpath(0, pos)
+                                    .append(c.getParsedPath())
+                                    .append(path.subpath(pos + 1, path.size()));
                             url.setPath(path);
                             return url.getLocalURIString(false);
                         }

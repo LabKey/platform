@@ -351,14 +351,14 @@ public class Table
         }
     }
 
-    static void batchExecute1String(DbSchema schema, String sql, Iterable<String> paramList) throws SQLException
+    static void batchExecute1String(DbSchema schema, SQLFragment sql, Iterable<String> paramList) throws SQLException
     {
         Connection conn = schema.getScope().getConnection();
         PreparedStatement stmt = null;
 
         try
         {
-            stmt = conn.prepareStatement(sql);
+            stmt = conn.prepareStatement(sql.getRawSQL());
             int paramCounter = 0;
             for (String s : paramList)
             {
@@ -381,7 +381,7 @@ public class Table
                     e = e.getNextException();
             }
 
-            logException(new SQLFragment(sql), conn, e, Level.WARN);
+            logException(sql, conn, e, Level.WARN);
             throw(e);
         }
         finally
@@ -390,17 +390,17 @@ public class Table
         }
     }
 
-    public static void batchExecute1Integer(DbSchema schema, @NotNull String sql1, @Nullable String sql100, List<Integer> paramList) throws SQLException
+    public static void batchExecute1Integer(DbSchema schema, @NotNull SQLFragment sql1, @Nullable SQLFragment sql100, List<Integer> paramList) throws SQLException
     {
         _batchExecute1Integer(Integer.class, schema, sql1, sql100, paramList);
     }
 
-    public static void batchExecute1Long(DbSchema schema, @NotNull String sql1, @Nullable String sql100, List<Long> paramList) throws SQLException
+    public static void batchExecute1Long(DbSchema schema, @NotNull SQLFragment sql1, @Nullable SQLFragment sql100, List<Long> paramList) throws SQLException
     {
         _batchExecute1Integer(Long.class, schema, sql1, sql100, paramList);
     }
 
-    public static <T> void _batchExecute1Integer(Class<T> clazz, DbSchema schema, @NotNull String sql1, @Nullable String sql100, List<T> paramList) throws SQLException
+    public static <T> void _batchExecute1Integer(Class<T> clazz, DbSchema schema, @NotNull SQLFragment sql1, @Nullable SQLFragment sql100, List<T> paramList) throws SQLException
     {
         boolean useInteger = clazz == Integer.class;
 
@@ -414,7 +414,7 @@ public class Table
                 int outerIndex = 0;
                 if (null != sql100 && paramList.size() >= 100)
                 {
-                    try (PreparedStatement stmt100 = conn.prepareStatement(sql100))
+                    try (PreparedStatement stmt100 = conn.prepareStatement(sql100.getRawSQL()))
                     {
                         for (; outerIndex < paramList.size() - 100; outerIndex += 100)
                         {
@@ -445,7 +445,7 @@ public class Table
                 }
 
                 // insert by 1's
-                try (PreparedStatement stmt1 = conn.prepareStatement(sql1))
+                try (PreparedStatement stmt1 = conn.prepareStatement(sql1.getRawSQL()))
                 {
                     for (int index = outerIndex; index < paramList.size(); index++)
                     {
@@ -477,7 +477,7 @@ public class Table
                         e = e.getNextException();
                 }
 
-                logException(new SQLFragment(sql1), conn, e, Level.WARN);
+                logException(sql1, conn, e, Level.WARN);
                 throw (e);
             }
         }
@@ -1253,8 +1253,9 @@ public class Table
     public static void truncate(TableInfo table)
     {
         assert assertInDb(table);
-        SqlExecutor sqlExecutor = new SqlExecutor(table.getSchema());
-        sqlExecutor.execute(table.getSqlDialect().getTruncateSql(table.getSelectName()));
+        SQLFragment sql = new SQLFragment();
+        sql.setSqlUnsafe(table.getSqlDialect().getTruncateSql(table.getSelectName()));
+        new SqlExecutor(table.getSchema()).execute(sql);
     }
 
     public static SQLFragment getSelectSQL(TableInfo table, @Nullable Collection<ColumnInfo> columns, @Nullable Filter filter, @Nullable Sort sort)

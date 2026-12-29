@@ -358,18 +358,6 @@ public class SimpleFilter implements Filter
         private final SQLFragment _fragment;
         private final List<FieldKey> _fieldKeys;
 
-        /** @deprecated Use {@link #SQLClause(SQLFragment, FieldKey...)}. */
-        @Deprecated
-        public SQLClause(String fragment, @Nullable Object[] paramVals, FieldKey... fieldKeys)
-        {
-            _needsTypeConversion = false;
-            if (null == paramVals)
-                _fragment = new SQLFragment(fragment);
-            else
-                _fragment = new SQLFragment(fragment, paramVals);
-            _fieldKeys = Arrays.asList(fieldKeys);
-        }
-
         public SQLClause(SQLFragment fragment, FieldKey... fieldKeys)
         {
             _needsTypeConversion = false;
@@ -1334,14 +1322,6 @@ public class SimpleFilter implements Filter
             addCondition(fieldKey, value1, CompareType.GTE);
             addCondition(fieldKey, value2, CompareType.LTE);
         }
-        return this;
-    }
-
-    /** @deprecated Use {@link #addWhereClause(SQLFragment, FieldKey...)}. */
-    @Deprecated
-    public SimpleFilter addWhereClause(String fragment, Object[] paramVals, FieldKey... fieldKeys)
-    {
-        _clauses.add(new SQLClause(fragment, paramVals, fieldKeys));
         return this;
     }
 

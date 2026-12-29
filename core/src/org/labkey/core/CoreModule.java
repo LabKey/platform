@@ -188,6 +188,7 @@ import org.labkey.api.util.StartupListener;
 import org.labkey.api.util.SystemMaintenance;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.UsageReportingLevel;
+import org.labkey.api.util.emailTemplate.EmailTemplateService;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.vcs.VcsService;
 import org.labkey.api.view.ActionURL;
@@ -269,6 +270,7 @@ import org.labkey.core.metrics.DeploymentMetrics;
 import org.labkey.core.metrics.SimpleMetricsServiceImpl;
 import org.labkey.core.metrics.WebSocketConnectionManager;
 import org.labkey.core.metrics.WebSocketMXBean;
+import org.labkey.core.notification.EmailPreferenceConfigManager;
 import org.labkey.core.notification.EmailPreferenceConfigServiceImpl;
 import org.labkey.core.notification.EmailPreferenceContainerListener;
 import org.labkey.core.notification.EmailPreferenceUserListener;
@@ -283,6 +285,7 @@ import org.labkey.core.project.FolderNavigationForm;
 import org.labkey.core.qc.CoreQCStateHandler;
 import org.labkey.core.qc.DataStateImporter;
 import org.labkey.core.qc.DataStateWriter;
+import org.labkey.core.query.ApiKeysTableInfo;
 import org.labkey.core.query.AttachmentAuditProvider;
 import org.labkey.core.query.CoreQuerySchema;
 import org.labkey.core.query.PostgresTableSizesTable;
@@ -504,6 +507,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         CoreScriptEngineProviders.register();
         DocumentConversionService.setInstance(new DocumentConversionServiceImpl());
         DbLoginService.setInstance(new DbLoginManager());
+        EmailTemplateService.get().registerTemplate(DbLoginManager.PasswordChangedEmailTemplate.class);
 
         try
         {
@@ -563,6 +567,10 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(SecurityManager.FEATUREFLAG_ALLOW_TRANSFORM_SESSION_ID,
             "Allow script authentication via legacy substitution parameters",
             "Allows pipeline/transform scripts to authenticate via legacy approaches ('LabKeyTransformSessionId', 'rLabkeySessionId', 'httpSessionId', and 'sessionCookieName' substitution parameters) instead of 'apikey' header authentication. This option will be removed in a future release of LabKey Server.",
+            false, false, FeatureType.Deprecated));
+        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(WebdavService.FEATURE_FLAG_DISABLE_FILE_SANDBOX,
+            "Serve files without a sandbox",
+            "Omits the 'Content-Security-Policy: sandbox' header from files opened through '_webdav' and '/files/' URLs, including links in search results. Scripts in these files can then run as the user who opens them, unless the site's Content Security Policy blocks them.",
             false, false, FeatureType.Deprecated));
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(SecurityManager.FEATURE_FLAG_ALLOW_APIKEY_PARAMETER,
             FEATURE_FLAG_ALLOW_APIKEY_PARAMETER_DESCRIPTION,
@@ -963,8 +971,8 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             // Create all the standard containers (Home, Home/support, Shared) using an empty Collaboration folder type
             FolderType collaborationType = new CollaborationFolderType(Collections.emptyList());
 
-            // Users & guests can read from /home
-            Container home = ContainerManager.bootstrapContainer(ContainerManager.HOME_PROJECT_PATH, readerRole, readerRole);
+            // Only users can read from /home; admins who allow guest access choose what guests can see
+            Container home = ContainerManager.bootstrapContainer(ContainerManager.HOME_PROJECT_PATH, readerRole, null);
             home.setFolderType(collaborationType, null);
 
             ContainerManager.createDefaultSupportContainer().setFolderType(collaborationType, null);
@@ -1203,14 +1211,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             .filter(DataLoaderFactory::indexable)
             .forEach(ss::addDocumentParser);
 
-        OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(
-            AppProps.OPTIONAL_NO_GUESTS,
-            "No Guest Account",
-            "Disable the guest account",
-            false,
-            false,
-            FeatureType.Optional
-        ));
         OptionalFeatureService.get().addExperimentalFeatureFlag(AppProps.EXPERIMENTAL_BLOCKER,
             "Block malicious clients",
             "Reject requests from clients that appear malicious. Turn this feature off if you want to run a security scanner.",
@@ -1226,10 +1226,6 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             false,
             FeatureType.Deprecated
         ));
-        OptionalFeatureService.get().addExperimentalFeatureFlag(DataRegion.EXPERIMENTAL_DATA_REGION_ASYNC_TOTAL_ROWS,
-            "Data Region Async Total Rows",
-            "Enable asynchronous calculation of total rows for data regions. This can improve performance for large datasets.",
-            false);
 
         OptionalFeatureService.get().addFeatureFlag(new OptionalFeatureFlag(EXPERIMENTAL_LOCAL_MARKETING_UPDATE,
             "Self test marketing updates", "Test marketing updates from this local server (requires the mothership module).", false, true, FeatureType.Experimental));
@@ -1507,9 +1503,12 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         // Must be mutable since we add the dialect tests below
         Set<Class<?>> testClasses = Sets.newHashSet
         (
+            ApiKeysTableInfo.TestCase.class,
+            AdminController.CspReportTestCase.class,
             AdminController.SchemaVersionTestCase.class,
             AdminController.SerializationTest.class,
             AdminController.TestCase.class,
+            CoreQuerySchema.TestCase.class,
             AdminController.WorkbookDeleteTestCase.class,
             AdminController.ImportFolderSourceScopingTestCase.class,
             AdminController.RevertFolderScopingTestCase.class,
@@ -1522,12 +1521,15 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             DavController.TestCase.class,
             DavController.MoveActionContainerScopingTestCase.class,
             LabKeyAssistantAgentAction.TestCase.class,
+            EmailPreferenceConfigManager.TestCase.class,
             EmailServiceImpl.TestCase.class,
             FilesSiteSettingsAction.TestCase.class,
             HealthCheckTestCase.class,
             LoggerController.TestCase.class,
             LoggingTestCase.class,
             LoginAttemptDisableLoginProvider.TestCase.class,
+            LoginController.ChangePasswordTestCase.class,
+            LoginController.ResetPasswordTestCase.class,
             LoginController.TestCase.class,
             MarkdownTestCase.class,
             ModuleInfoTestCase.class,

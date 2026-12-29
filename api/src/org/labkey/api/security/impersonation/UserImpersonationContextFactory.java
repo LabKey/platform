@@ -177,6 +177,10 @@ public class UserImpersonationContextFactory extends AbstractImpersonationContex
     // Keep in sync with getValidImpersonationUsers() above
     private static void verifyPermissions(@Nullable Container project, User impersonatedUser, User adminUser, ImpersonationContextFactory factory)
     {
+        // GH Issue 1925: attemptAuthentication() treats a guest session user as unauthenticated, so the admin would just lose their session
+        if (impersonatedUser.isGuest())
+            throw new UnauthorizedImpersonationException("Can't impersonate the guest user; sign out instead", factory);
+
         if (impersonatedUser.equals(adminUser))
             throw new UnauthorizedImpersonationException("Can't impersonate yourself", factory);
 

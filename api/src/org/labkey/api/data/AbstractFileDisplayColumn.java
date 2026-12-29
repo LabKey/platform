@@ -115,7 +115,7 @@ public abstract class AbstractFileDisplayColumn extends DataColumn
             {
                 A(
                     at(title, "Download attached file")
-                    .at(getLinkTarget() != null && MimeMap.DEFAULT.canInlineFor(fileValue), target, getLinkTarget())
+                    .at(getLinkTarget(fileValue) != null, target, getLinkTarget(fileValue))
                     .at(href, url),
                     (Renderable) ret -> {
                         renderPopup(renderHelper, url, fileIconUrl, displayName, fileValue, thumbnail, isImage, out);
@@ -132,6 +132,12 @@ public abstract class AbstractFileDisplayColumn extends DataColumn
         {
             out.write(HtmlString.NBSP);
         }
+    }
+
+    /** The link target, or null when the file downloads rather than opens in the browser */
+    protected @Nullable String getLinkTarget(String filename)
+    {
+        return MimeMap.DEFAULT.allowInlineForFilenameDefault(filename) ? getLinkTarget() : null;
     }
 
     private void renderPopup(FileImageRenderHelper renderHelper, String url, @Nullable String fileIconUrl, String displayName, String filename, boolean thumbnail, boolean isImage, HtmlWriter out)
@@ -241,9 +247,10 @@ public abstract class AbstractFileDisplayColumn extends DataColumn
             {
                 return null;
             }
-            if (getLinkTarget() != null)
+            String linkTarget = getLinkTarget(_filename);
+            if (linkTarget != null)
             {
-                return "window.open(" + jsString(_url) + "," + jsString(getLinkTarget()) + ", 'noopener,noreferrer')";
+                return "window.open(" + jsString(_url) + "," + jsString(linkTarget) + ", 'noopener,noreferrer')";
             }
             return "window.location = " + jsString(_url);
         }

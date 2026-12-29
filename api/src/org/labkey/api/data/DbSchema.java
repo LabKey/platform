@@ -825,11 +825,12 @@ public class DbSchema
 
             new SqlSelector(coreSchema, selectSql).forEach(rs -> {
                 modulesOfOrphans.add(ModuleLoader.getInstance().getModule(rs.getString(3)));
-                String sql = "UPDATE " + rs.getString(1) + " SET Container = ? WHERE Container = ?";
+                SQLFragment sql = SQLFragment.unsafe("UPDATE ").appendIdentifier(rs.getString(1))
+                        .unsafeAppend(" SET Container = ? WHERE Container = ?", recovered.getId(), rs.getString(2));
 
                 try
                 {
-                    executor.execute(sql, recovered.getId(), rs.getString(2));
+                    executor.execute(sql);
 
                     //remove the ACLs that were there
                     SecurityPolicyManager.removeAll(recovered);

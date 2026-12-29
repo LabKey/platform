@@ -124,7 +124,10 @@ public class QueryColumnLogging extends ColumnLogging
             {
                 var mapped = FieldKey.remap(fk, null, remap);
                 if (null == mapped)
-                    return ColumnLogging.error(_shouldLogName, _selectQueryAuditProvider, "Unable to find required logging column " + fk.getName() + (null==_originalTableName ? "" : (" for table " + _originalTableName)));
+                {
+                    String tableName = null != columnLogging.getOriginalTableName() ? columnLogging.getOriginalTableName() : _originalTableName;
+                    return ColumnLogging.error(_shouldLogName, _selectQueryAuditProvider, ColumnLogging.missingLoggingColumnMessage(fk, tableName, columnLogging.getOriginalColumnFieldKey()));
+                }
                 dataLoggingColumns.add(mapped);
             }
         }

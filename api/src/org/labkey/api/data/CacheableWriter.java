@@ -18,15 +18,21 @@ package org.labkey.api.data;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.time.FastDateFormat;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.attachments.DocumentWriter;
+import org.labkey.api.security.AuthFilter;
 import org.labkey.api.util.ResponseHelper;
+import org.labkey.filters.ContentSecurityPolicyFilter;
 import org.springframework.http.ContentDisposition;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Calendar;
 import java.util.TimeZone;
 
@@ -105,6 +111,8 @@ public class CacheableWriter implements DocumentWriter
     {
         ResponseHelper.resetContent(response, ResponseHelper.CACHE_HEADERS);
         response.setContentType(_contentType);
+        // GH Issue 1972: these are uploads (logos, favicons, background images), so a scripted SVG opened directly must not run
+        ResponseHelper.setFileSecurityHeaders(response);
         if (expires != null)
         {
             String expiration = FastDateFormat.getInstance("EEE, dd MMM yyyy HH:mm:ss zzz", TimeZone.getTimeZone("GMT")).format(expires);
@@ -116,5 +124,18 @@ public class CacheableWriter implements DocumentWriter
         }
         response.setContentLength(_size);
         response.getOutputStream().write(getBytes());
+    }
+
+    public static class TestCase extends Assert
+    {
+        @Test
+        public void testWriteToResponseSandboxes() throws IOException
+        {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            new CacheableWriter("image/svg+xml", "<svg/>".getBytes(StandardCharsets.UTF_8)).writeToResponse(response, null);
+            assertEquals("nosniff", response.getHeader(AuthFilter.X_CONTENT_TYPE_OPTIONS_HEADER_NAME));
+            assertTrue(response.getHeaders(ContentSecurityPolicyFilter.ContentSecurityPolicyType.Enforce.getHeaderName()).contains(ResponseHelper.FILE_SANDBOX_POLICY));
+            assertEquals("<svg/>", response.getContentAsString());
+        }
     }
 }

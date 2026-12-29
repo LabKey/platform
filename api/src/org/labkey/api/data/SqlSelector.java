@@ -16,6 +16,7 @@
 
 package org.labkey.api.data;
 
+import com.google.errorprone.annotations.CompileTimeConstant;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -42,6 +43,7 @@ public class SqlSelector extends SqlExecutingSelector<SqlSelector.SimpleSqlFacto
 
     /** @deprecated Use {@link #SqlSelector(DbScope, Connection, SQLFragment)}. */
     @Deprecated
+    @SuppressWarnings("removal")
     public SqlSelector(DbScope scope, @Nullable Connection conn, CharSequence sql)
     {
         this(scope, conn, new SQLFragment(sql));
@@ -80,25 +82,19 @@ public class SqlSelector extends SqlExecutingSelector<SqlSelector.SimpleSqlFacto
             throw new NullPointerException();
     }
 
-    /** @deprecated Use {@link #SqlSelector(DbSchema, SQLFragment)}. */
-    @Deprecated
-    public SqlSelector(DbSchema schema, CharSequence sql)
+    public SqlSelector(DbSchema schema, @CompileTimeConstant String sql)
     {
         this(schema.getScope(), sql);
     }
 
-    /** @deprecated Use {@link #SqlSelector(DbSchema, SQLFragment)}. */
-    @Deprecated
-    public SqlSelector(DbSchema schema, CharSequence sql, Object... params)
+    public SqlSelector(DbSchema schema, @CompileTimeConstant String sql, Object... params)
     {
-        this(schema.getScope(), new SQLFragment(sql, params));
+        this(schema.getScope(), SQLFragment.unsafe(sql, params));
     }
 
-    /** @deprecated Use {@link #SqlSelector(DbSchema, SQLFragment)}. */
-    @Deprecated
-    public SqlSelector(DbSchema schema, CharSequence sql, List<Object> params)
+    public SqlSelector(DbSchema schema, @CompileTimeConstant String sql, List<Object> params)
     {
-        this(schema.getScope(), new SQLFragment(sql, params));
+        this(schema.getScope(), SQLFragment.unsafe(sql, params));
     }
 
     @Override

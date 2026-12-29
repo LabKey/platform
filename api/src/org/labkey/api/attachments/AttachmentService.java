@@ -59,10 +59,22 @@ public interface AttachmentService
         return ServiceRegistry.get().getService(AttachmentService.class);
     }
 
-    /** @param alias name sent to the browser and used to decide inlining; callers must not pass unvalidated user input */
-    void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias, boolean inlineIfPossible) throws ServletException, IOException;
+    /** Always sets Content-Disposition: attachment; audited unless a browser loaded it as an image, video, or audio */
+    default void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias) throws ServletException, IOException
+    {
+        download(response, parent, filename, alias, false);
+    }
 
-    void download(HttpServletResponse response, AttachmentParent parent, String name, boolean inlineIfPossible) throws ServletException, IOException;
+    /**
+     * With allowInline, a {@link org.labkey.api.util.MimeMap#allowInlineForFilenameDefault} file is sent inline as the type its name implies
+     * @param alias name sent to the browser and used to decide inlining; callers must not pass unvalidated user input
+     */
+    void download(HttpServletResponse response, AttachmentParent parent, String filename, @Nullable String alias, boolean allowInline) throws ServletException, IOException;
+
+    default void download(HttpServletResponse response, AttachmentParent parent, String name) throws ServletException, IOException
+    {
+        download(response, parent, name, (String) null);
+    }
 
     HttpView<?> getHistoryView(ViewContext context, AttachmentParent parent, BindException errors);
 
@@ -139,7 +151,8 @@ public interface AttachmentService
      */
     Map<String, Attachment> getAttachments(AttachmentParent parent, Collection<String> names);
 
-    void writeDocument(DocumentWriter writer, AttachmentParent parent, String name, boolean asAttachment) throws ServletException, IOException;
+    /** Always sets Content-Disposition: attachment */
+    void writeDocument(DocumentWriter writer, AttachmentParent parent, String name) throws ServletException, IOException;
 
     @NotNull
     InputStream getInputStream(AttachmentParent parent, String name) throws FileNotFoundException;

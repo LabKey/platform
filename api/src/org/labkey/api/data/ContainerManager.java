@@ -60,6 +60,7 @@ import org.labkey.api.module.FolderType;
 import org.labkey.api.module.FolderTypeManager;
 import org.labkey.api.module.Module;
 import org.labkey.api.module.ModuleLoader;
+import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.portal.ProjectUrls;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.SimpleValidationError;
@@ -79,7 +80,6 @@ import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.permissions.SampleWorkflowJobPermission;
 import org.labkey.api.security.roles.AuthorRole;
-import org.labkey.api.security.roles.ReaderRole;
 import org.labkey.api.security.roles.Role;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.settings.AppProps;
@@ -131,6 +131,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -162,6 +163,7 @@ public class ContainerManager
 
     public static final String HOME_PROJECT_PATH = "/home";
     public static final String DEFAULT_SUPPORT_PROJECT_PATH = HOME_PROJECT_PATH + "/support";
+    public static final String PERMALINK_ROWID_PREFIX = "__r";
 
     private static final Cache<Path, Container> CACHE_PATH = CacheManager.getCache(Path.class, Constants.getMaxContainers(), CacheManager.DAY, "Containers by Path");
     private static final Cache<GUID, Container> CACHE_ENTITY_ID = CacheManager.getCache(GUID.class, Constants.getMaxContainers(), CacheManager.DAY, "Containers by EntityId");
@@ -2606,12 +2608,8 @@ public class ContainerManager
     public static Container createDefaultSupportContainer()
     {
         LOG.info("Creating default support container: " + DEFAULT_SUPPORT_PROJECT_PATH);
-        // create a "support" container. Admins can do anything,
-        // Users can read/write, Guests can read.
-        return bootstrapContainer(DEFAULT_SUPPORT_PROJECT_PATH,
-            RoleManager.getRole(AuthorRole.class),
-            RoleManager.getRole(ReaderRole.class)
-        );
+        // Admins can do anything, users can read and write, guests get nothing
+        return bootstrapContainer(DEFAULT_SUPPORT_PROJECT_PATH, RoleManager.getRole(AuthorRole.class), null);
     }
 
     public static void removeDefaultSupportContainer(User user)
@@ -2634,6 +2632,44 @@ public class ContainerManager
         return Collections.unmodifiableList(new SqlSelector(CORE.getSchema(),
                 SQLFragment.unsafe("SELECT Path FROM ").append(CORE.getTableInfoContainerAliases()).unsafeAppend(" WHERE ContainerRowId = ? ORDER BY Path",
                         c.getRowId())).getArrayList(String.class));
+    }
+
+    /** Resolves a URL's container segment: a folder path, a permalink, or a folder alias, in that order */
+    public static @Nullable Container resolveContainer(@NotNull Path path)
+    {
+        Container c = getForPath(path);
+        if (null == c)
+            c = getForPermalink(path);
+        if (null == c)
+            c = resolveContainerPathAlias(path);
+        return c;
+    }
+
+    /** Resolves a single-segment permalink: an entityId or "__r" followed by a rowId */
+    public static @Nullable Container getForPermalink(@NotNull Path path)
+    {
+        if (path.size() != 1)
+            return null;
+
+        String name = path.getName();
+        Container c = getForId(name);
+        if (null == c && name.startsWith(PERMALINK_ROWID_PREFIX))
+        {
+            try
+            {
+                c = getForRowId(Integer.parseInt(name.substring(PERMALINK_ROWID_PREFIX.length())));
+            }
+            catch (NumberFormatException e)
+            {
+                // Not a permalink
+            }
+        }
+        return c;
+    }
+
+    public static @Nullable Container resolveContainerPathAlias(@NotNull Path path)
+    {
+        return resolveContainerPathAlias(path.toString("/", ""));
     }
 
     @Nullable
@@ -3068,7 +3104,7 @@ public class ContainerManager
         }
 
         @Test
-        public void testFolderType()
+        public void testFolderType() throws InterruptedException
         {
             // Test all folder types
             List<FolderType> folderTypes = new ArrayList<>(FolderTypeManager.get().getAllFolderTypes());
@@ -3079,7 +3115,20 @@ public class ContainerManager
             }
         }
 
-        private void testOneFolderType(FolderType folderType)
+        // Some folder types (e.g., Biologics) queue a job that populates the folder; deleting it mid-run breaks FKs
+        private static void waitForPipelineJobs(Container root) throws InterruptedException
+        {
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
+            while (getAllChildren(root).stream().anyMatch(c -> !PipelineService.get().getQueuedStatusFiles(c).isEmpty()))
+            {
+                if (System.currentTimeMillis() > deadline)
+                    fail("Pipeline jobs still active under " + root.getPath() + " after 30 seconds");
+                //noinspection BusyWait
+                Thread.sleep(100);
+            }
+        }
+
+        private void testOneFolderType(FolderType folderType) throws InterruptedException
         {
             LOG.info("testOneFolderType({}): creating container", folderType.getName());
             Container newFolder = createContainer(_testRoot, "folderTypeTest", TestContext.get().getUser());
@@ -3097,6 +3146,7 @@ public class ContainerManager
             assertEquals(newFolderFromCache.getFolderType().getName(), folderType.getName());
             assertEquals(newFolderFromCache.getFolderType().getDescription(), folderType.getDescription());
 
+            waitForPipelineJobs(newFolder);
             LOG.info("testOneFolderType({}): deleteAll", folderType.getName());
             deleteAll(newFolder, TestContext.get().getUser());          // There might be subfolders because of container tabs
             LOG.info("testOneFolderType({}): deleteAll complete", folderType.getName());

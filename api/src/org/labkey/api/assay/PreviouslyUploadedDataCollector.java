@@ -107,8 +107,7 @@ public class PreviouslyUploadedDataCollector<ContextType extends AssayRunUploadC
     public HtmlString getHiddenFormElementHTML(Container container, String formElementName, FileLike file)
     {
         PipeRoot pipeRoot = getPipelineRoot(container);
-        HtmlStringBuilder sb = HtmlStringBuilder.of();
-        sb.unsafeAppend("<input name=\"");
+        HtmlStringBuilder sb = HtmlStringBuilder.unsafe("<input name=\"");
         sb.append(_type.getPathFormElementName());
         sb.unsafeAppend("\" type=\"hidden\" value=\"");
         sb.append(pipeRoot.relativePath(file.toNioPathForRead()).replace('\\', '/'));

@@ -99,6 +99,19 @@ public abstract class AbstractWebdavResolver implements WebdavResolver
             return false;
         }
 
+        // The base versions check the securable resource directly, and an unbound path has none
+        @Override
+        public boolean canWrite(User user, boolean forWrite)
+        {
+            return false;
+        }
+
+        @Override
+        public boolean canCreate(User user, boolean forCreate)
+        {
+            return false;
+        }
+
         @Override
         public WebdavResource find(Path.Part name)
         {

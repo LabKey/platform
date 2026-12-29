@@ -173,9 +173,9 @@ public class FileLinkDisplayColumn extends AbstractFileDisplayColumn
             sb.append(pkFieldKey);
             sb.append("}");
             sb.append("&modified=${Modified}");
-            if (AS_ATTACHMENT_FORMAT.equalsIgnoreCase(col.getFormat()))
+            if (!AS_ATTACHMENT_FORMAT.equalsIgnoreCase(col.getFormat()))
             {
-                sb.append("&inline=false");
+                sb.append("&inline=true");
             }
             ContainerContext context = new ContainerContext.FieldKeyContext(new FieldKey(pkFieldKey.getParent(), "Folder"));
             setURLExpression(DetailsURL.fromString(sb.toString(), context));
@@ -194,12 +194,9 @@ public class FileLinkDisplayColumn extends AbstractFileDisplayColumn
             // Don't stomp over an explicitly configured URL on this column
 
             ActionURL baseUrl = PageFlowUtil.urlProvider(CoreUrls.class).getDownloadFileLinkBaseURL(container, pd);
-            if (AS_ATTACHMENT_FORMAT.equalsIgnoreCase(col.getFormat()))
+            if (!AS_ATTACHMENT_FORMAT.equalsIgnoreCase(col.getFormat()))
             {
-                baseUrl.addParameter("inline", "false");
-            }
-            else
-            {
+                baseUrl.addParameter("inline", true);
                 setLinkTarget("_blank");
             }
             DetailsURL url = new DetailsURL(baseUrl, "objectURI", objectURIFieldKey);

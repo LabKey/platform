@@ -23,14 +23,29 @@ import org.labkey.api.data.Container;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.User;
 import org.labkey.api.security.permissions.AdminPermission;
+import org.labkey.api.util.DOM;
 import org.labkey.api.util.HtmlString;
-import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.view.ActionURL;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 
 import java.util.HashSet;
 import java.util.Set;
+
+import static org.labkey.api.util.DOM.Attribute.align;
+import static org.labkey.api.util.DOM.Attribute.colspan;
+import static org.labkey.api.util.DOM.Attribute.name;
+import static org.labkey.api.util.DOM.Attribute.selected;
+import static org.labkey.api.util.DOM.Attribute.value;
+import static org.labkey.api.util.DOM.Attribute.width;
+import static org.labkey.api.util.DOM.OPTION;
+import static org.labkey.api.util.DOM.SELECT;
+import static org.labkey.api.util.DOM.TABLE;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TH;
+import static org.labkey.api.util.DOM.TR;
+import static org.labkey.api.util.DOM.at;
+import static org.labkey.api.util.DOM.cl;
 
 @RequiresPermission(AdminPermission.class)
 public abstract class AbstractManageQCStatesAction<FORM extends AbstractManageDataStatesForm> extends FormViewAction<FORM>
@@ -177,19 +192,21 @@ public abstract class AbstractManageQCStatesAction<FORM extends AbstractManageDa
 
     protected HtmlString getQcStateHtml(Container container, DataStateHandler<FORM> qcStateHandler, String selectName, Long qcStateId)
     {
-        HtmlStringBuilder qcStateHtml = HtmlStringBuilder.of();
-        qcStateHtml.unsafeAppend("          <td>");
-        qcStateHtml.unsafeAppend("              <select name=\"").append(selectName).unsafeAppend("\">");
-        qcStateHtml.unsafeAppend("                  <option value=\"\">[none]</option>");
-        for (DataState state : qcStateHandler.getStates(container))
-        {
-            boolean selected = (qcStateId != null) && (qcStateId == state.getRowId());
-            String selectedText = (selected) ? " selected" : "";
-            qcStateHtml.unsafeAppend("              <option value=\"").append(state.getRowId()).unsafeAppend("\"").append(selectedText).unsafeAppend(">").append(state.getLabel()).unsafeAppend("</option>");
-        }
-        qcStateHtml.unsafeAppend("              </select>");
-        qcStateHtml.unsafeAppend("          </td>");
+        return DOM.createHtml(TD(SELECT(at(name, selectName),
+            OPTION(at(value, ""), "[none]"),
+            qcStateHandler.getStates(container).stream().map(state -> OPTION(
+                at(value, state.getRowId()).at(qcStateId != null && qcStateId == state.getRowId(), selected, true),
+                state.getLabel()))
+        )));
+    }
 
-        return qcStateHtml.getHtmlString();
+    protected static HtmlString fieldsPanel(String description, DOM.Renderable... rows)
+    {
+        return DOM.createHtml(TABLE(cl("lk-fields-table"), TR(TD(at(colspan, 2), description)), rows));
+    }
+
+    protected static DOM.Renderable labeledRow(String label, DOM.Renderable cell)
+    {
+        return TR(TH(at(align, "right", width, "300px"), label), cell);
     }
 }

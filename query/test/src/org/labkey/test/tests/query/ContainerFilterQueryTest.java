@@ -22,7 +22,6 @@ import org.junit.experimental.categories.Category;
 import org.labkey.remoteapi.CommandException;
 import org.labkey.remoteapi.Connection;
 import org.labkey.test.BaseWebDriverTest;
-import org.labkey.test.Locators;
 import org.labkey.test.categories.Daily;
 import org.labkey.test.params.FieldDefinition;
 import org.labkey.test.util.APIContainerHelper;
@@ -31,7 +30,7 @@ import org.labkey.test.util.DataRegionTable;
 import org.labkey.test.util.PermissionsHelper;
 import org.labkey.test.util.SchemaHelper;
 import org.labkey.test.util.TestDataGenerator;
-import org.openqa.selenium.WebElement;
+import org.labkey.test.pages.query.SourceQueryPage;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -91,11 +90,11 @@ public class ContainerFilterQueryTest extends BaseWebDriverTest
         String queryName = "testInvalidContainerFilterAnnotation";
 
         createQuery(getProjectName(), queryName, "core", sql, null, false);
-        setCodeEditorValue("queryText", invalidSql);
-        clickButton("Save", 0);
+        SourceQueryPage sourceQueryPage = new SourceQueryPage(getDriver());
+        sourceQueryPage.setSource(invalidSql);
 
-        WebElement error = waitForElement(Locators.labkeyError);
-        assertThat("Wrong error message.", error.getText(),
+        sourceQueryPage.clickSave();
+        assertThat("Wrong error message.", String.join("; ", sourceQueryPage.getParseErrors()),
             containsString("Unrecognized container filter type"));
     }
 

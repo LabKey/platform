@@ -115,7 +115,7 @@ public class IssueServiceImpl implements IssueService
                 // convert from email addresses & display names to userids before we hit the database
                 issueObject.parseNotifyList(issueObject.getNotifyList());
 
-                ChangeSummary changeSummary = ChangeSummary.createChangeSummary(context, issueListDef,
+                ChangeSummary changeSummary = ChangeSummary.createChangeSummary(issueListDef,
                         issueObject, prevIssue, duplicateOf, container, user, action, issueObject.getComment(), ccc);
                 IssueManager.saveIssue(user, container, issueObject);
 

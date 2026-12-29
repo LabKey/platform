@@ -1362,7 +1362,7 @@ public class QuerySelect extends AbstractQueryRelation implements Cloneable
             @Override
             public SQLFragment getFromSQL(String alias)
             {
-                try (var recursion = Query.queryRecursionCheck("Too many tables used in this query.  Query may be recursive.", null))
+                try (var recursion = Query.queryRecursionCheck(Query.NESTED_TOO_DEEPLY, null))
                 {
                     SQLFragment f = new SQLFragment();
                     if (_sqlAllColumns == null)

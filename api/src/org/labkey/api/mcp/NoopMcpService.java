@@ -21,6 +21,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -140,5 +141,41 @@ class NoopMcpService implements McpService
     @Override
     public void resetVectorStore()
     {
+    }
+
+    @Override
+    public void registerPromptResource(String contextKey, String resource)
+    {
+
+    }
+
+    @Override
+    public boolean hasPromptResource(String contextKey)
+    {
+        return false;
+    }
+
+    @Override
+    public @Nullable String getPromptResourcePath(String contextKey)
+    {
+        return null;
+    }
+
+    @Override
+    public @Nullable String getPromptResourceFromResourcePath(String resourcePath)
+    {
+        return null;
+    }
+
+    @Override
+    public @Nullable String getPromptResource(String contextKey)
+    {
+        return null;
+    }
+
+    @Override
+    public List<Message> getMessages(ChatClient chat)
+    {
+        return List.of();
     }
 }

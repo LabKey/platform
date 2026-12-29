@@ -130,6 +130,25 @@ public class SampleProvidedAmountAuditTestCase extends Assert
         assertProvidedAmounts(st, expected);
     }
 
+    // GH Issue 1884: an amount re-entered in other units changes no stored field, but its event keeps what was entered
+    @Test
+    public void testUnchangedAmountKeepsProvidedAmountEvent() throws Exception
+    {
+        ExpSampleType st = createSampleType("ProvidedAmountUnchanged");
+        Object rowId = SampleTypeTestHelper.insert(_c, _user, st, List.of(sampleRow("S-1", 1000))).getFirst().get("RowId");
+
+        SampleTypeTestHelper.update(_c, _user, st, List.of(CaseInsensitiveHashMap.of("RowId", rowId, "name", "S-1", StoredAmount.name(), 1, Units.name(), "mL")));
+        QueryUpdateServiceTestUtil.merge(SampleTypeTestHelper.getTable(_c, _user, st), _user, _c, List.of(sampleRow("S-1", 1000)));
+
+        AbstractAuditTypeProvider provider = (AbstractAuditTypeProvider) AuditLogService.get().getAuditProvider(SampleTimelineAuditEvent.EVENT_TYPE);
+        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts(SAMPLE_TYPE_ID_COLUMN_NAME), st.getRowId());
+        List<String> provided = new TableSelector(provider.createStorageTableInfo(), Collections.singleton(METADATA_COLUMN_NAME), filter, new Sort(COLUMN_NAME_ROW_ID))
+            .getArrayList(String.class).stream()
+            .map(metadata -> PageFlowUtil.mapFromQueryString(metadata).get(PROVIDED_AMOUNT_KEY))
+            .toList();
+        assertEquals("Provided amount on each timeline event", List.of("1000 uL", "1 mL", "1000 uL"), provided);
+    }
+
     private static Map<String, Object> sampleRow(String name, int amount)
     {
         return CaseInsensitiveHashMap.of("name", name, StoredAmount.name(), amount, Units.name(), "uL");

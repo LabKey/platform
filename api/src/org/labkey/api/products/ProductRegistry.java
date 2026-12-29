@@ -39,7 +39,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,7 +55,7 @@ public class ProductRegistry
     private static final Map<String, ProductMenuProvider> _sectionMap = new ConcurrentCaseInsensitiveSortedMap<>();
     private static final ProductRegistry _instance = new ProductRegistry();
     private static final Map<String, Product>  _products = new ConcurrentHashMap<>();
-    private static final Set<String> _productFeaturesCache = new HashSet<>();
+    private static volatile @Nullable Set<String> _productFeaturesCache = null;
 
     private ProductRegistry()
     {
@@ -80,7 +79,7 @@ public class ProductRegistry
 
     public static void clearProductFeatureSetCache()
     {
-        _productFeaturesCache.clear();
+        _productFeaturesCache = null;
     }
 
     @Nullable
@@ -99,29 +98,30 @@ public class ProductRegistry
         return getPrimaryProductIdForContainer(container);
     }
 
+    /** The configured product, else the highest product enabled by the server's modules */
+    public static @Nullable Product getCurrentProduct()
+    {
+        Product configured = new ProductConfiguration().getCurrentProduct();
+        if (configured != null)
+            return configured;
+
+        return getProducts(true, false).stream().filter(Product::isEnabled).findFirst().orElse(null);
+    }
+
     public static Set<String> getProductFeatureSet()
     {
-        if (_productFeaturesCache.isEmpty())
+        Set<String> features = _productFeaturesCache;
+        if (features == null)
         {
-            Set<String> productFeatures = new HashSet<>();
-            String productKey = new ProductConfiguration().getCurrentProductKey();
-            if (productKey != null && _products.containsKey(productKey))
-                _productFeaturesCache.addAll(_products.get(productKey).getFeatureFlags());
-            else
-            {
-                // if no product is specifically configured, we'll return the feature set
-                // for the highest product that is enabled based on the modules on the server
-                for (Product product : getProducts(true, false))
-                {
-                    if (product.isEnabled())
-                    {
-                        _productFeaturesCache.addAll(product.getFeatureFlags());
-                        return productFeatures;
-                    }
-                }
-            }
+            Product product = getCurrentProduct();
+            // Not cached, so a call before products register doesn't stick
+            if (product == null)
+                return Set.of();
+
+            features = Set.copyOf(product.getFeatureFlags());
+            _productFeaturesCache = features;
         }
-        return _productFeaturesCache;
+        return features;
     }
 
     public static Collection<Product> getProducts()

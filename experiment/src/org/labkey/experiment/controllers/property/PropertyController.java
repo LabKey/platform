@@ -1696,6 +1696,10 @@ public class PropertyController extends SpringActionController
             if (!container.equals(dom.getContainer())) // issue 38502
                 throw new NotFoundException("Could not find domain for " + domainId + " in container '" + container.getPath() + "'.");
 
+            DomainKind<?> kind = dom.getDomainKind();
+            if (null != kind && !kind.canReadDefinition(user, dom))
+                throw new NotFoundException("Could not find domain for " + domainId + " in container '" + container.getPath() + "'.");
+
             domain = DomainUtil.getDomainDescriptor(user, dom);
         }
         else

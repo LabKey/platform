@@ -15,6 +15,7 @@
  */
 package org.labkey.api.data;
 
+import com.google.errorprone.annotations.CompileTimeConstant;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -65,7 +66,7 @@ public class SqlExecutor extends JdbcCommand<SqlExecutor>
 
     /** @deprecated Use {@link #execute(SQLFragment)}. */
     @Deprecated
-    public int execute(CharSequence sql, Object... params)
+    public int execute(@CompileTimeConstant String sql, Object... params)
     {
         return execute(new SQLFragment(sql, params));
     }

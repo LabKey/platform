@@ -410,13 +410,6 @@ public class CrosstabTable extends VirtualTable implements CrosstabTableInfo
                     + member.getValueSQLAlias(getSqlDialect()) + COL_SORT_PATTERN;
     }
 
-    /** @deprecated Use {@link #addMemberCase(SQLFragment, CrosstabMember, String, SQLFragment, SQLFragment, String)}. */
-    @Deprecated
-    protected void addMemberCase(SQLFragment sql, CrosstabMember member, String queryAlias, String ifSql, String elseSql, String alias)
-    {
-        addMemberCase(sql, member, queryAlias, new SQLFragment(ifSql), new SQLFragment(elseSql), alias);
-    }
-
     protected void addMemberCase(SQLFragment sql, CrosstabMember member, String queryAlias, SQLFragment ifSql, SQLFragment elseSql, String alias)
     {
         CrosstabDimension colDimension = getSettings().getColumnAxis().getDimensions().getFirst();

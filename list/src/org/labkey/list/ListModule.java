@@ -246,7 +246,8 @@ public class ListModule extends SpringModule
             ListQueryUpdateService.GetRowsTestCase.class,
             ListQueryUpdateService.MergeTestCase.class,
             ListQueryUpdateService.BatchedDeleteTestCase.class,
-            ListQueryUpdateService.RowContainerCheckTestCase.class
+            ListQueryUpdateService.RowContainerCheckTestCase.class,
+            ListController.AttachmentDownloadTestCase.class
         );
     }
 }

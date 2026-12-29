@@ -19,6 +19,7 @@ package org.labkey.experiment.api;
 import org.apache.commons.collections4.ListUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.math3.util.Precision;
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
@@ -1700,7 +1701,8 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 .addIndex(Index.on("container"))
                 .addDeferredIndex(Index.on("rootmaterialrowid"))
                 // Deferred despite being UNIQUE. Source data guarantees uniqueness, and this is very expensive to build
-                .addDeferredIndex(Index.uniqueOn("lsid"));
+                .addDeferredIndex(Index.uniqueOn("lsid"))
+                .addDeferredIndex(Index.on("name"));
 
             getDomainIndexes().forEach(builder::addDeferredIndex);
 
@@ -1913,6 +1915,12 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
         protected boolean isObsolete()
         {
             return _materializedQueries.peek(_lsid) != this;
+        }
+
+        @Override
+        protected boolean isSourceDropped()
+        {
+            return !new TableSelector(ExperimentService.get().getTinfoSampleType(), new SimpleFilter(FieldKey.fromParts("LSID"), _lsid), null).exists();
         }
 
         @Override
@@ -3214,6 +3222,63 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
             }
         }
 
+        @Test
+        public void testRefreshAfterSampleTypeDelete() throws Exception
+        {
+            // GH Issue 1904: a refresh queued behind its sample type's delete reaches the dropped table once the delete commits
+            ExpSampleType st = createSampleType("IncrUpdDroppedType");
+            insertRoots(st, "R1");
+            ExpMaterialTableImpl table = getSamplesTable(st);
+            assertCacheMatchesFreshDerivation(table, st.getLSID());
+            _MaterializedQueryHelper mqh = table.getOrCreateMQH();
+
+            SampleTypeService.get().deleteSampleType(st.getRowId(), _c, _user, null);
+            // Background indexing reads through the view and can apply a real insert's refresh before the delete
+            getInvalidateCounters(st.getLSID()).insert.incrementAndGet();
+
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> mqh.getFromSql("_bg_"));
+            assertTrue("Expected a missing-table failure, got " + failure, SqlDialect.isObjectNotFoundException(failure));
+            assertTrue("A deleted sample type's missing table must not be treated as an error", mqh.isDroppedSourceFailure(failure));
+            assertFalse("A failed refresh must drop the cached view", isMaterialized(st.getLSID()));
+
+            ExpSampleType live = createSampleType("IncrUpdLiveType");
+            assertFalse("A live sample type's missing table must be treated as an error", getSamplesTable(live).getOrCreateMQH().isDroppedSourceFailure(failure));
+        }
+
+        @Test
+        public void testBuildAfterSampleTypeDelete() throws Exception
+        {
+            // GH Issue 1904: a first build queued behind its sample type's delete reaches the dropped table the same way
+            ExpSampleType st = createSampleType("IncrUpdDroppedUnbuilt");
+            insertRoots(st, "R1");
+            _MaterializedQueryHelper mqh = getSamplesTable(st).getOrCreateMQH();
+
+            SampleTypeService.get().deleteSampleType(st.getRowId(), _c, _user, null);
+            // Background indexing reads through the view and may have built it already
+            mqh.uncache(null);
+
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> mqh.getFromSql("_bg_"));
+            assertTrue("Expected a missing-table failure, got " + failure, SqlDialect.isObjectNotFoundException(failure));
+            assertTrue("A deleted sample type's missing table must not be treated as an error", mqh.isDroppedSourceFailure(failure));
+        }
+
+        @Test
+        public void testDroppedSourceCheckInTransaction() throws Exception
+        {
+            _MaterializedQueryHelper mqh = getSamplesTable(createSampleType("IncrUpdLookupInTx")).getOrCreateMQH();
+            DbScope scope = ExperimentServiceImpl.getExpSchema().getScope();
+            try (DbScope.Transaction ignored = scope.ensureTransaction())
+            {
+                // Aborts the transaction, so a dropped-source lookup would fail and log its own error
+                RuntimeException failure = assertThrows(RuntimeException.class, () ->
+                    new SqlExecutor(scope).setLogLevel(Level.OFF).execute(SQLFragment.unsafe("SELECT 1 FROM temp.incrupd_no_such_table")));
+                assertTrue("Expected a missing-table failure, got " + failure, SqlDialect.isObjectNotFoundException(failure));
+
+                assertFalse("A failure inside a transaction must be reported as usual", mqh.isDroppedSourceFailure(failure));
+                assertEquals("No lookup should run in an aborted transaction", 0, failure.getSuppressed().length);
+            }
+        }
+
         /** Pins the exact indexes built on the materialized table, including mirrored domain indices. */
         @Test
         public void testMaterializedIndexes() throws Exception
@@ -3253,6 +3318,7 @@ public class ExpMaterialTableImpl extends ExpRunItemTableImpl<ExpMaterialTable.C
                 "CREATE INDEX # ON " + qualified + " USING btree (container)",
                 "CREATE INDEX # ON " + qualified + " USING btree (rootmaterialrowid)",
                 "CREATE UNIQUE INDEX # ON " + qualified + " USING btree (lsid)",
+                "CREATE INDEX # ON " + qualified + " USING btree (name)",
                 "CREATE INDEX # ON " + qualified + " USING btree (" + quoted + ")",
                 "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ")",
                 "CREATE INDEX # ON " + qualified + " USING btree (" + plain + ", " + quoted + ")");

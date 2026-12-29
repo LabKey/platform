@@ -29,7 +29,7 @@ public interface LoginUrls extends UrlProvider
 {
     ActionURL getConfigureURL();
     ActionURL getVerificationURL(Container c, User user, String verification, @Nullable List<Pair<String, String>> extraParameters);
-    ActionURL getChangePasswordURL(Container c, User user, URLHelper returnUrl, @Nullable String message);
+    ActionURL getChangePasswordURL(Container c, @Nullable URLHelper returnUrl);
     ActionURL getInitialUserURL();
     ActionURL getLoginURL();
     ActionURL getLoginURL(URLHelper returnUrl);

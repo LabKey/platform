@@ -50,8 +50,7 @@
 <%!
     public HtmlString renderStatusFile(PipeRoot root, PipelineStatusFileImpl file, Set<ExpRun> allRuns)
     {
-        HtmlStringBuilder htmlBuilder = HtmlStringBuilder.of();
-        htmlBuilder.unsafeAppend("<li style='padding-bottom:0.5em;'>");
+        HtmlStringBuilder htmlBuilder = HtmlStringBuilder.unsafe("<li style='padding-bottom:0.5em;'>");
 
         Container c = file.lookupContainer();
         PipelineStatusUrls provider = urlProvider(PipelineStatusUrls.class);

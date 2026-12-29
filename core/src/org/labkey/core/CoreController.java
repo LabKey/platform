@@ -146,7 +146,6 @@ import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
-import org.labkey.api.util.HtmlStringBuilder;
 import org.labkey.api.util.JsonUtil;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.MimeMap;
@@ -224,6 +223,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
+import static org.labkey.api.util.DOM.Attribute.name;
+import static org.labkey.api.util.DOM.Attribute.selected;
+import static org.labkey.api.util.DOM.Attribute.value;
+import static org.labkey.api.util.DOM.OPTION;
+import static org.labkey.api.util.DOM.SELECT;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.at;
 import static org.labkey.api.view.template.WarningService.SESSION_WARNINGS_BANNER_KEY;
 
 public class CoreController extends SpringActionController
@@ -522,12 +528,9 @@ public class CoreController extends SpringActionController
                 ZipUtil.zipToStream(getViewContext().getResponse(), file, false);
             else
             {
-                // If the URL has requested that the content be sent inline or not (instead of as an attachment), respect that
-                // Otherwise, default to sending as attachment
-                boolean canInline = MimeMap.DEFAULT.canInlineFor(file.getName());
-                // Default to rendering inline when possible, but let caller force download as an attachment
-                boolean asAttachment = !canInline || (form.getInline() != null && !form.getInline().booleanValue());
-                PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), asAttachment);
+                // GH Issue 1972: download unless the URL asks for inline=true and the type may open in the browser
+                boolean inline = Boolean.TRUE.equals(form.getInline()) && MimeMap.DEFAULT.allowInlineForFilenameDefault(file.getName());
+                PageFlowUtil.streamFile(getViewContext().getResponse(), file.toPath(), !inline);
             }
             return null;
         }
@@ -650,7 +653,7 @@ public class CoreController extends SpringActionController
             else
             {
                 CacheableWriter writer = new CacheableWriter();
-                AttachmentService.get().writeDocument(writer, parent, cssAttachment.getName(), false);
+                AttachmentService.get().writeDocument(writer, parent, cssAttachment.getName());
                 content = new Content(new String(writer.getBytes()));
                 content.dependencies = dependsOn;
                 content.compressed = compressCSS(content.content);
@@ -2215,6 +2218,9 @@ public class CoreController extends SpringActionController
             List<Map<String, Object>> kinds = ScriptEngineProviderRegistry.get().getRegistrations().stream()
                     .map(registration -> {
                         ScriptEngineProvider.Description description = registration.provider().describe();
+                        ExternalScriptEngineDefinitionImpl def = new ExternalScriptEngineDefinitionImpl();
+                        def.setType(registration.type());
+                        def.setKind(registration.kind());
                         Map<String, Object> kind = new LinkedHashMap<>();
                         kind.put("type", registration.type().name());
                         kind.put("kind", registration.kind().name());
@@ -2223,6 +2229,10 @@ public class CoreController extends SpringActionController
                         kind.put("editor", description.editor());
                         kind.put("available", description.available());
                         kind.put("template", description.template());
+                        kind.put("supportedContexts", Arrays.stream(LabKeyScriptEngineManager.EngineContext.values())
+                                .filter(context -> registration.provider().supportsContext(def, context))
+                                .map(Enum::name)
+                                .toList());
                         return kind;
                     })
                     .toList();
@@ -2652,19 +2662,11 @@ public class CoreController extends SpringActionController
         {
             CoreQCStateHandler qcStateHandler = (CoreQCStateHandler)qcStateHandlerAbstract;
 
-            HtmlStringBuilder panelHtml = HtmlStringBuilder.of();
-            panelHtml.unsafeAppend("  <table class=\"lk-fields-table\">");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <td colspan=\"2\">These settings allow different default QC states depending on data source.");
-            panelHtml.unsafeAppend("              If set, all imported data without an explicit QC state will have the selected state automatically assigned.</td>");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <th align=\"right\" width=\"300px\">Default QC state:</th>");
-            panelHtml.append(getQcStateHtml(container, qcStateHandler, "defaultQCState", qcStateHandler.getDefaultQCState(container)));
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("  </table>");
-
-            return panelHtml.getHtmlString();
+            return fieldsPanel("These settings allow different default QC states depending on data source. " +
+                    "If set, all imported data without an explicit QC state will have the selected state automatically assigned.",
+                labeledRow("Default QC state:",
+                    getQcStateHtml(container, qcStateHandler, "defaultQCState", qcStateHandler.getDefaultQCState(container)))
+            );
         }
 
         @Override
@@ -2688,24 +2690,13 @@ public class CoreController extends SpringActionController
         @Override
         public HtmlString getRequiresCommentPanel(Container container, DataStateHandler<ManageQCStatesForm> qcStateHandler)
         {
-            HtmlStringBuilder panelHtml = HtmlStringBuilder.of();
-            panelHtml.unsafeAppend("  <table class=\"lk-fields-table\">");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <td colspan=\"2\">This setting determines whether a comment is required when updating an assay run QC state.");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("      <tr>");
-            panelHtml.unsafeAppend("          <th align=\"right\" width=\"300px\">Require Comment on QC State Change:</th>");
-            panelHtml.unsafeAppend("          <td>");
-            panelHtml.unsafeAppend("              <select name=\"requireCommentOnQCStateChange\">");
-            panelHtml.unsafeAppend("                  <option value=\"false\">No</option>");
-            String selectedText = (qcStateHandler.isRequireCommentOnQCStateChange(container)) ? " selected" : "";
-            panelHtml.unsafeAppend("                  <option value=\"true\"").append(selectedText).unsafeAppend(">Yes</option>");
-            panelHtml.unsafeAppend("              </select>");
-            panelHtml.unsafeAppend("          </td>");
-            panelHtml.unsafeAppend("      </tr>");
-            panelHtml.unsafeAppend("  </table>");
-
-            return panelHtml.getHtmlString();
+            boolean requireComment = qcStateHandler.isRequireCommentOnQCStateChange(container);
+            return fieldsPanel("This setting determines whether a comment is required when updating an assay run QC state.",
+                labeledRow("Require Comment on QC State Change:",
+                    TD(SELECT(at(name, "requireCommentOnQCStateChange"),
+                        OPTION(at(value, "false"), "No"),
+                        OPTION(at(value, "true").at(requireComment, selected, true), "Yes"))))
+            );
         }
 
         @Override
@@ -2719,7 +2710,7 @@ public class CoreController extends SpringActionController
             }
             else
             {
-                return new HtmlView(HtmlString.of("An Assay QC provider is not configured for this server."));
+                return HtmlView.of("An Assay QC provider is not configured for this server.");
             }
         }
 

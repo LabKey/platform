@@ -70,9 +70,32 @@ public class ListQuerySchema extends UserSchema
         });
     }
 
+    private final boolean _enforceVisibility;
+
     public ListQuerySchema(User user, Container container)
     {
+        this(user, container, true);
+    }
+
+    private ListQuerySchema(User user, Container container, boolean enforceVisibility)
+    {
         super(NAME, DESCR, user, container, ListSchema.getInstance().getSchema());
+        _enforceVisibility = enforceVisibility;
+    }
+
+    /** Server-side maintenance only; reached through {@link ListManager#getMaintenanceTable} so the set of such callers stays enumerable. */
+    static ListQuerySchema forMaintenance(User user, Container container)
+    {
+        return new ListQuerySchema(user, container, false);
+    }
+
+    private @Nullable ListDefinition getVisibleList(String name)
+    {
+        ListDefinition list = ListService.get().getList(getContainer(), name, true);
+        if (null == list || !_enforceVisibility || list.isVisible(getUser()))
+            return list;
+
+        return null;
     }
 
     @Override
@@ -84,7 +107,7 @@ public class ListQuerySchema extends UserSchema
     @Override
     public Set<String> getTableNames()
     {
-        return ListManager.get().getLists(getContainer(), getUser(), false, true, false)
+        return ListManager.get().getLists(getContainer(), getUser(), _enforceVisibility, true, false)
             .stream()
             .map(ListDef::getName)
             .collect(Collectors.toSet());
@@ -94,7 +117,7 @@ public class ListQuerySchema extends UserSchema
     public QueryDefinition getQueryDefForTable(String name)
     {
         QueryDefinition qdef = super.getQueryDefForTable(name);
-        ListDefinition list = ListService.get().getList(getContainer(), name, true);
+        ListDefinition list = getVisibleList(name);
         if (list != null)
             qdef.setIsIncludedForLookups(!list.isPicklist());
         return qdef;
@@ -104,7 +127,7 @@ public class ListQuerySchema extends UserSchema
     @Nullable
     public TableInfo createTable(String name, ContainerFilter cf)
     {
-        ListDefinition def = ListService.get().getList(getContainer(), name, true);
+        ListDefinition def = getVisibleList(name);
         if (def != null)
         {
             Domain domain = def.getDomain();
@@ -127,7 +150,7 @@ public class ListQuerySchema extends UserSchema
     @NotNull
     public QueryView createView(ViewContext context, @NotNull QuerySettings settings, BindException errors)
     {
-        ListDefinition def = ListService.get().getList(getContainer(), settings.getQueryName(), true);
+        ListDefinition def = getVisibleList(settings.getQueryName());
         if (def != null)
         {
             return new ListQueryView(def, this, settings, errors);
@@ -140,7 +163,7 @@ public class ListQuerySchema extends UserSchema
     public String getDomainURI(String queryName)
     {
         Container container = getContainer();
-        ListDefinition listDef = ListService.get().getList(container, queryName, true);
+        ListDefinition listDef = getVisibleList(queryName);
         if (null == listDef)
             throw new NotFoundException("List '" + queryName + "' was not found in the container '" + container.getPath() + "'.");
         Domain domain = listDef.getDomain();

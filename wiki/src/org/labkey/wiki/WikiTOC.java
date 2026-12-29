@@ -39,6 +39,7 @@ import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.LinkBuilder;
 import org.labkey.api.util.URLHelper;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.view.NavTreeManager;
 import org.labkey.api.view.NotFoundException;
@@ -209,7 +210,7 @@ public class WikiTOC extends NavTreeMenu
         // Check read permission in target container before rendering anything, GH Issue 1445
         if (!_canRead)
         {
-            out.write(WikiManager.get().getNoPermissionsMessage(user));
+            out.write(HtmlView.notAuthorizedMessage(user));
             return;
         }
 
@@ -365,8 +366,8 @@ public class WikiTOC extends NavTreeMenu
         {
             User user = createUserInRole(_host, ReaderRole.class);
             String html = renderToc(user);
-            assertTrue("Expected no-permission message, html was: " + html, html.contains(WikiManager.get().getNoPermissionsMessage(user).toString()));
-            assertFalse("Signed-in user got the guest login prompt, html was: " + html, html.contains(WikiManager.get().getNoPermissionsMessage(User.guest).toString()));
+            assertTrue("Expected no-permission message, html was: " + html, html.contains(HtmlView.notAuthorizedMessage(user).toString()));
+            assertFalse("Signed-in user got the guest login prompt, html was: " + html, html.contains(HtmlView.notAuthorizedMessage(User.guest).toString()));
             assertFalse("Target folder's page leaked into the TOC", html.contains(PAGE_TITLE));
 
             grantRole(user, _target, ReaderRole.class);
@@ -375,8 +376,8 @@ public class WikiTOC extends NavTreeMenu
 
             grantRole(SecurityManager.getGroup(Group.groupGuests), _host, ReaderRole.class);
             html = renderToc(User.guest);
-            assertTrue("Expected guest login prompt, html was: " + html, html.contains(WikiManager.get().getNoPermissionsMessage(User.guest).toString()));
-            assertFalse("Guest got the signed-in no-permission message, html was: " + html, html.contains(WikiManager.get().getNoPermissionsMessage(user).toString()));
+            assertTrue("Expected guest login prompt, html was: " + html, html.contains(HtmlView.notAuthorizedMessage(User.guest).toString()));
+            assertFalse("Guest got the signed-in no-permission message, html was: " + html, html.contains(HtmlView.notAuthorizedMessage(user).toString()));
             assertFalse("Target folder's page leaked into the guest TOC", html.contains(PAGE_TITLE));
         }
 
