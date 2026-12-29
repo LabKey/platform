@@ -47,6 +47,7 @@ public class IssuesListView extends VBox
         QuerySettings settings = schema.getSettings(getViewContext(), dataRegionName, issueDefName);
 
         QueryView queryView = schema.createView(getViewContext(), settings, null);
+        queryView.setShowPaginationCountAsync(true);
 
         // check for any legacy custom view parameters, and if so display a warning
         if (settings.getViewName() == null)

@@ -2422,7 +2422,6 @@ query/webapp/query/browser/view/Home.js -text
 query/webapp/query/browser/view/QueryDetails.js -text
 query/webapp/query/browser/view/SchemaDetails.js -text
 query/webapp/query/browser/view/Validate.js -text
-query/webapp/query/columnPicker.js -text
 query/webapp/query/ColumnQueryAnalytics.js -text
 query/webapp/query/ColumnSummaryStatistics.css -text
 query/webapp/query/ColumnSummaryStatistics.js -text
