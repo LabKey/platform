@@ -163,7 +163,7 @@ public class SecurityQuery extends Query
             resourceId = StringUtils.trimToNull(resourceId);
 
             // The container's own ID adds nothing to the container check
-            if (containerId.equals(resourceId))
+            if (containerId.equalsIgnoreCase(resourceId))
                 resourceId = null;
         }
 
@@ -309,9 +309,6 @@ public class SecurityQuery extends Query
 
     private boolean canReadResource(String resourceId, String containerId)
     {
-        if (resourceId.equalsIgnoreCase(containerId))
-            throw new IllegalStateException("ResourceId was specified when it equals ContainerId: " + resourceId);
-
         if (_containerIds.containsKey(resourceId))
             return true;
 
@@ -486,6 +483,7 @@ public class SecurityQuery extends Query
                 assertEquals(encoded, context, SecurityContext.parse(encoded));
             });
             assertEquals("Redundant resource ID", "c|wiki", new SecurityContext("c", "wiki", "c").encode());
+            assertEquals("Redundant resource ID, different case", "c|wiki", new SecurityContext("c", "wiki", "C").encode());
             assertEquals("No category", new SecurityContext("c", null, null), SecurityContext.parse("c"));
         }
     }
