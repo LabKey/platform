@@ -37,6 +37,7 @@ import org.labkey.api.exp.PropertyType;
 import org.labkey.api.query.AliasedColumn;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.FilteredTable;
+import org.labkey.api.query.PdLookupForeignKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.query.UserIdForeignKey;
 import org.labkey.api.query.UserIdQueryForeignKey;
@@ -1275,7 +1276,7 @@ public abstract class CompareType
 
                     // skip uninteresting things like 'Folder' and 'CreatedBy'
                     ForeignKey fk = column.getFk();
-                    if (fk instanceof UserIdQueryForeignKey || fk instanceof UserIdForeignKey || fk instanceof ContainerForeignKey)
+                    if ((fk instanceof UserIdQueryForeignKey && !(fk instanceof PdLookupForeignKey.UserForeignKey)) || fk instanceof UserIdForeignKey || fk instanceof ContainerForeignKey)
                         continue;
 
                     ColumnInfo targetColumn = column.getDisplayField();
