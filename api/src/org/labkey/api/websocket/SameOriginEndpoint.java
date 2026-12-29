@@ -28,14 +28,16 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.settings.AppProps;
+import org.labkey.api.util.URLHelper;
 import org.labkey.api.util.logging.LogHelper;
 
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Base class for server WebSocket endpoints. Browsers don't apply the same-origin policy to WebSocket handshakes, so
@@ -50,6 +52,10 @@ public abstract class SameOriginEndpoint extends Endpoint
     private static final String ORIGIN = SameOriginEndpoint.class.getName() + ".origin";
     private static final String HOST = SameOriginEndpoint.class.getName() + ".host";
     private static final String SCHEME = SameOriginEndpoint.class.getName() + ".scheme";
+    private static final Pattern HOST_AND_PORT = Pattern.compile("([A-Za-z0-9._-]+)(?::(\\d{1,5}))?");
+
+    /** WebSocket.js matches this text to stop reconnecting */
+    private static final String REJECTED_REASON = "Origin not allowed";
 
     /** Records the handshake's origin for onOpen(); subclasses that override modifyHandshake() must call super. */
     public static class Configurator extends ServerEndpointConfig.Configurator
@@ -107,7 +113,7 @@ public abstract class SameOriginEndpoint extends Endpoint
     {
         try
         {
-            session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "Origin not allowed"));
+            session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, REJECTED_REASON));
         }
         catch (IOException e)
         {
@@ -124,34 +130,44 @@ public abstract class SameOriginEndpoint extends Endpoint
         if (null == origin)
             return true;
 
-        String normalized = normalizeOrigin(origin);
-        if (null == normalized)
-            return false;
-
-        if (normalized.equals(normalizeOrigin(baseServerUrl)))
+        if (isSameOrigin(origin, baseServerUrl))
             return true;
 
-        String httpScheme = "wss".equalsIgnoreCase(requestScheme) ? "https" : "ws".equalsIgnoreCase(requestScheme) ? "http" : null;
-        return null != httpScheme && null != host && normalized.equals(normalizeOrigin(httpScheme + "://" + host));
+        // An https page's handshake arrives as ws when TLS ends at a proxy, but an http page's never arrives as wss
+        return null != host && (isSameOrigin(origin, "https://" + host) ||
+            ("ws".equalsIgnoreCase(requestScheme) && isSameOrigin(origin, "http://" + host)));
     }
 
-    // Reduces a URL to scheme://host[:port], dropping the scheme's default port; null if it isn't an http(s) URL
-    static @Nullable String normalizeOrigin(@Nullable String url)
+    private static boolean isSameOrigin(@NotNull String origin, @Nullable String url)
     {
-        if (null == url)
-            return null;
+        URLHelper originUrl = parseOrigin(origin);
+        URLHelper otherUrl = null == url ? null : parseOrigin(url);
+        return null != originUrl && null != otherUrl && originUrl.isSameOrigin(otherUrl);
+    }
 
+    // Keeps only the scheme, host, and port
+    private static @Nullable URLHelper parseOrigin(@NotNull String url)
+    {
         try
         {
             URI uri = new URI(url.strip());
-            String scheme = null == uri.getScheme() ? null : uri.getScheme().toLowerCase(Locale.ROOT);
-            String host = null == uri.getHost() ? null : uri.getHost().toLowerCase(Locale.ROOT);
-            if (null == host || !("http".equals(scheme) || "https".equals(scheme)))
-                return null;
-
+            String host = uri.getHost();
             int port = uri.getPort();
-            boolean defaultPort = -1 == port || ("http".equals(scheme) && 80 == port) || ("https".equals(scheme) && 443 == port);
-            return scheme + "://" + host + (defaultPort ? "" : ":" + port);
+            if (null == host && null != uri.getRawAuthority())
+            {
+                // URI.getHost() is null for a host name with an underscore
+                Matcher matcher = HOST_AND_PORT.matcher(uri.getRawAuthority());
+                if (!matcher.matches())
+                    return null;
+                host = matcher.group(1);
+                port = null == matcher.group(2) ? -1 : Integer.parseInt(matcher.group(2));
+            }
+
+            URLHelper result = new URLHelper(false);
+            result.setScheme(uri.getScheme());
+            result.setHost(host);
+            result.setPort(port);
+            return result;
         }
         catch (URISyntaxException e)
         {
@@ -184,8 +200,19 @@ public abstract class SameOriginEndpoint extends Endpoint
             assertTrue(isAllowedOrigin("http://127.0.0.1:8080", "ws", "127.0.0.1:8080", "http://localhost:8080"));
             assertTrue(isAllowedOrigin("http://dev-box.local:8080", "ws", "dev-box.local:8080", "http://localhost:8080"));
             assertTrue(isAllowedOrigin("http://[::1]:8080", "ws", "[::1]:8080", "http://localhost:8080"));
+            assertTrue("underscore in host", isAllowedOrigin("http://my_server:8080", "ws", "my_server:8080", "http://localhost:8080"));
             assertFalse("scheme must match", isAllowedOrigin("http://dev-box.local", "wss", "dev-box.local", "http://localhost:8080"));
             assertFalse("port must match", isAllowedOrigin("http://dev-box.local:9090", "ws", "dev-box.local:8080", "http://localhost:8080"));
+        }
+
+        @Test
+        public void testTlsEndsAtProxy()
+        {
+            assertTrue(allowed("https://alias.example.com", "ws", "alias.example.com"));
+            assertTrue(allowed("https://alias.example.com:8443", "ws", "alias.example.com:8443"));
+            assertTrue("base server URL still http", isAllowedOrigin("https://labkey.example.com", "ws", "labkey.example.com", "http://labkey.example.com"));
+            assertFalse("http page on an https server", allowed("http://alias.example.com", "wss", "alias.example.com"));
+            assertFalse(allowed("https://evil.example.net", "ws", "alias.example.com"));
         }
 
         @Test
@@ -198,6 +225,9 @@ public abstract class SameOriginEndpoint extends Endpoint
             assertFalse(allowed("null", "wss", "labkey.example.com"));
             assertFalse(allowed("", "wss", "labkey.example.com"));
             assertFalse(allowed("file://", "wss", "labkey.example.com"));
+            assertFalse(allowed("https://evil_host.example.net", "wss", "labkey.example.com"));
+            assertFalse(allowed("https://my_server@evil.example.net", "wss", "my_server"));
+            assertFalse(allowed("https://evil_host@my_server", "wss", "my_server"));
         }
 
         @Test

@@ -37,6 +37,10 @@ LABKEY.WebSocket = new function ()
     var _modalShowing = false;
     var _shouldAddFocusListener = true;
     var _keepAliveStarted = false;
+    var _originRejected = false;
+
+    // Matches SameOriginEndpoint.REJECTED_REASON
+    var ORIGIN_REJECTED_REASON = 'Origin not allowed';
 
     // Shorter than the idle timeout of common proxies, e.g. nginx's 60 s default, which close a silent socket
     var KEEPALIVE_INTERVAL_MS = 30000;
@@ -45,7 +49,7 @@ LABKEY.WebSocket = new function ()
     LABKEY.tabId = LABKEY.tabId || LABKEY.Utils.generateUUID();
 
     function openWebsocket() {
-        if (_websocket !== null || !('WebSocket' in window)) return;
+        if (_websocket !== null || _originRejected || !('WebSocket' in window)) return;
         const wsUrl = new URL(`${LABKEY.contextPath}/_websocket/notifications`, window.location.origin);
         wsUrl.protocol = window.location.protocol === "http:" ? "ws:" : "wss:";
         wsUrl.searchParams.set("tabId", LABKEY.tabId);
@@ -101,6 +105,13 @@ LABKEY.WebSocket = new function ()
     function websocketOnClose(evt) {
         _websocket = null;
         if (evt) {
+            // Shares its code with an expired session, but reconnecting from this page would only be rejected again
+            if (evt.code === CloseEventCode.POLICY_VIOLATION && evt.reason === ORIGIN_REJECTED_REASON) {
+                _originRejected = true;
+                console.warn('Live updates are off: the server does not accept WebSockets from ' + window.location.origin + '. Check the base server URL in Site Settings.');
+                return;
+            }
+
             // first chance at handling the event goes to any registered callback listeners
             if (_callbacks[evt.code]) {
                 _callbacks[evt.code].forEach(function(cb){cb(evt)});

@@ -23,6 +23,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 import org.labkey.api.data.RequestCancellation;
 import org.labkey.api.data.TransactionFilter;
@@ -37,6 +38,7 @@ import org.labkey.api.websocket.SameOriginEndpoint;
 import org.labkey.api.websocket.WebSocketTracker;
 import org.labkey.core.metrics.WebSocketConnectionManager;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import jakarta.websocket.ClientEndpointConfig;
 import jakarta.websocket.CloseReason;
@@ -376,8 +378,9 @@ public class NotificationEndpoint extends SameOriginEndpoint
         @Test
         public void testAllowedOrigin() throws Exception
         {
-            // A null origin sends no Origin header, like a non-browser client
-            for (String origin : Arrays.asList(getServerOrigin(), null))
+            // https is what the browser sends when TLS ends at a proxy; null sends no Origin header, like a non-browser client
+            String serverOrigin = getServerOrigin();
+            for (String origin : Arrays.asList(serverOrigin, serverOrigin.replaceFirst("^http:", "https:"), null))
             {
                 CompletableFuture<CloseReason> closed = new CompletableFuture<>();
                 CompletableFuture<Boolean> answered = new CompletableFuture<>();
@@ -391,11 +394,12 @@ public class NotificationEndpoint extends SameOriginEndpoint
             }
         }
 
-        // The test runs on the server, so localhost reaches it
+        // The test runs on the server, so localhost and the local port reach it even when the request came through a proxy
         private static String getServerOrigin()
         {
-            URLHelper url = new URLHelper(TestContext.get().getRequest());
-            return URLHelper.getBaseServer(url.getScheme(), "localhost", url.getPort()).toString();
+            HttpServletRequest request = TestContext.get().getRequest();
+            Assume.assumeFalse("The server's certificate may not be trusted for localhost", request.isSecure());
+            return URLHelper.getBaseServer("http", "localhost", request.getLocalPort()).toString();
         }
 
         private static Session connect(String origin, CompletableFuture<CloseReason> closed) throws Exception
@@ -424,7 +428,6 @@ public class NotificationEndpoint extends SameOriginEndpoint
                 }
             };
 
-            // "http" -> "ws" and "https" -> "wss"
             String server = getServerOrigin().replaceFirst("^http", "ws");
             String path = NotificationEndpoint.class.getAnnotation(ServerEndpoint.class).value();
             return ContainerProvider.getWebSocketContainer().connectToServer(client, config,
