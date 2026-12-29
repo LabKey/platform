@@ -12540,6 +12540,11 @@ public class AdminController extends SpringActionController
                 new ContentSecurityPolicyReportToAction()
             );
 
+            // @RequiresLogin
+            assertForRequiresLogin(user,
+                controller.new CreditsAction()
+            );
+
             // @RequiresPermission(ReadPermission.class)
             assertForReadPermission(user, false,
                 new GetModulesAction(),
