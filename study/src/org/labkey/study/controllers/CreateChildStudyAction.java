@@ -16,6 +16,7 @@
 package org.labkey.study.controllers;
 
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
 import org.junit.Before;
 import org.junit.Test;
@@ -66,6 +67,7 @@ public class CreateChildStudyAction extends MutatingApiAction<ChildStudyDefiniti
     private Container _dstContainer;
     private StudyImpl _sourceStudy;
     private boolean _destFolderCreated;
+    private TimepointType _timepointType;
 
     public CreateChildStudyAction()
     {
@@ -110,6 +112,9 @@ public class CreateChildStudyAction extends MutatingApiAction<ChildStudyDefiniti
     @Override
     public void validateForm(ChildStudyDefinition form, Errors errors)
     {
+        if (!StringUtils.isEmpty(form.getTimepointType()))
+            _timepointType = SpringActionController.parseEnumParameter(TimepointType.class, form.getTimepointType(), "timepointType");
+
         // Verify the user can read the source study and can administer the destination (or its parent, if the
         // folder must be created) before we create any folder or queue the copy job.
         Container sourceContainer = form.getSrcPath() != null ? ContainerManager.getForPath(form.getSrcPath()) : null;
@@ -185,15 +190,7 @@ public class CreateChildStudyAction extends MutatingApiAction<ChildStudyDefiniti
         // round-tripped from the source study by StudyXmlWriter and TopLevelStudyPropertiesImporter to ensure consistency
         // with export/import, create from template, etc. #35422
         StudyImpl study = new StudyImpl(_dstContainer, null);
-        TimepointType timepointType = _sourceStudy.getTimepointType();
-        if (form.getTimepointType() != null)
-        {
-            try
-            {
-                timepointType = TimepointType.valueOf(form.getTimepointType());
-            }
-            catch (IllegalArgumentException ignored) {}
-        }
+        TimepointType timepointType = _timepointType != null ? _timepointType : _sourceStudy.getTimepointType();
         _sourceStudy.getTimepointType().validateTransition(timepointType);
         study.setTimepointType(timepointType);
         study.setSubjectNounSingular(_sourceStudy.getSubjectNounSingular());

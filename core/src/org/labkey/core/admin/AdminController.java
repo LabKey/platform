@@ -1296,7 +1296,7 @@ public class AdminController extends SpringActionController
 
         public ResourceType getResourceType()
         {
-            return ResourceType.valueOf(_resource);
+            return parseEnumParameter(ResourceType.class, _resource, "resource");
         }
     }
 
@@ -2470,7 +2470,7 @@ public class AdminController extends SpringActionController
     }
 
     @AdminConsoleAction
-    public class DumpHeapAction extends ConfirmAction<Object>
+    public static class DumpHeapAction extends ConfirmAction<Object>
     {
         private File _destination;
 
@@ -3329,8 +3329,6 @@ public class AdminController extends SpringActionController
         public ModelAndView getView(Object o, BindException errors)
         {
             List<SecretStatus> statuses = SecretService.get().getSecretStatuses();
-
-            List<Renderable> rows = new ArrayList<>();
 
             if (statuses.isEmpty())
             {
@@ -6228,7 +6226,7 @@ public class AdminController extends SpringActionController
             // If we need to copy/move files based on the FileRoot change, we need to check children that use the default and move them, too.
             // And we need to capture the source roots for each of those, because changing this parent file root changes the child source roots.
             MigrateFilesOption migrateFilesOption = null != form.getMigrateFilesOption() ?
-                    MigrateFilesOption.valueOf(form.getMigrateFilesOption()) :
+                    parseEnumParameter(MigrateFilesOption.class, form.getMigrateFilesOption(), "migrateFilesOption") :
                     MigrateFilesOption.leave;
             List<Pair<Container, String>> sourceInfos =
                     ((MigrateFilesOption.leave.equals(migrateFilesOption) && !form.isFolderSetup()) || form.isDisableFileSharing()) ?
@@ -10923,7 +10921,7 @@ public class AdminController extends SpringActionController
             MothershipReport.Target target = form.isTestMode() ? MothershipReport.Target.test : MothershipReport.Target.local;
             if (MothershipReport.Type.CheckForUpdates.toString().equals(form.getType()))
             {
-                report = UsageReportingLevel.generateReport(UsageReportingLevel.valueOf(form.getLevel()), target);
+                report = UsageReportingLevel.generateReport(parseEnumParameter(UsageReportingLevel.class, form.getLevel(), "level"), target);
             }
             else
             {
@@ -10931,7 +10929,7 @@ public class AdminController extends SpringActionController
                         new SQLException("Intentional exception for testing purposes", "400"),
                         (String)getViewContext().getRequest().getAttribute(ViewServlet.ORIGINAL_URL_STRING),
                         target,
-                        ExceptionReportingLevel.valueOf(form.getLevel()), null, null, null);
+                        parseEnumParameter(ExceptionReportingLevel.class, form.getLevel(), "level"), null, null, null);
             }
 
             final Map<String, Object> params;
@@ -12611,7 +12609,7 @@ public class AdminController extends SpringActionController
                 controller.new CachesAction(),
                 controller.new ConfigureSystemMaintenanceAction(),
                 controller.new CustomizeSiteAction(),
-                controller.new DumpHeapAction(),
+                    new DumpHeapAction(),
                 controller.new ExecutionPlanAction(),
                 controller.new FolderTypesAction(),
                 controller.new MemTrackerAction(),

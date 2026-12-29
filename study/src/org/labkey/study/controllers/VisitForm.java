@@ -15,6 +15,8 @@
  */
 package org.labkey.study.controllers;
 
+import org.apache.commons.lang3.StringUtils;
+import org.labkey.api.action.SpringActionController;
 import org.labkey.api.data.Container;
 import org.labkey.api.study.Study;
 import org.labkey.api.study.TimepointType;
@@ -124,7 +126,10 @@ public class VisitForm extends ViewForm
         _visit.setCohortId(getCohortId());
         _visit.setVisitDateDatasetId(getVisitDateDatasetId());
 
-        _visit.setSequenceNumHandling(getSequenceNumHandling());
+        String handling = getSequenceNumHandling();
+        if (!StringUtils.isEmpty(handling))
+            SpringActionController.parseEnumParameter(Visit.SequenceHandling.class, handling, "sequenceNumHandling");
+        _visit.setSequenceNumHandling(handling);
         _visit.setShowByDefault(isShowByDefault());
 
         return _visit;

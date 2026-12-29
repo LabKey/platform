@@ -255,13 +255,13 @@ public class AuditController extends SpringActionController
     @RequiresPermission(ReadPermission.class)
     public static class GetDetailedAuditChangesAction extends ReadOnlyApiAction<AuditChangesForm>
     {
-        private @NotNull ContainerFilter getContainerFilter(AuditChangesForm form) throws IllegalArgumentException
+        private @NotNull ContainerFilter getContainerFilter(AuditChangesForm form)
         {
             Container container = getContainer();
             User user = getUser();
 
             if (!StringUtils.isEmpty(form.getContainerFilter()))
-                return ContainerFilter.Type.valueOf(form.getContainerFilter()).create(container, user);
+                return parseEnumParameter(ContainerFilter.Type.class, form.getContainerFilter(), "containerFilter").create(container, user);
 
             return ContainerFilter.Type.Current.create(container, user);
         }

@@ -375,7 +375,7 @@ public abstract class AbstractQueryImportAction<FORM> extends FormApiAction<FORM
                     return LookupResolutionType.primaryKey;
             }
         }
-        return LookupResolutionType.valueOf(paramValue);
+        return SpringActionController.parseEnumParameter(LookupResolutionType.class, paramValue, Params.lookupResolutionType.name());
     }
 
     protected boolean skipInsertOptionValidation()
@@ -405,7 +405,7 @@ public abstract class AbstractQueryImportAction<FORM> extends FormApiAction<FORM
             QueryUpdateService.InsertOption insertOption = QueryUpdateService.InsertOption.INSERT;
             String insertOptionParam = getParam(Params.insertOption);
             if (insertOptionParam != null)
-                insertOption = QueryUpdateService.InsertOption.valueOf(insertOptionParam);
+                insertOption = SpringActionController.parseEnumParameter(QueryUpdateService.InsertOption.class, insertOptionParam, Params.insertOption.name());
 
             // if subclass already set _insertOption, use their _insertOption
             if (_insertOption == QueryUpdateService.InsertOption.INSERT && insertOption != QueryUpdateService.InsertOption.INSERT)

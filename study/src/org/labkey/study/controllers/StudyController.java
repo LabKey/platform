@@ -683,7 +683,7 @@ public class StudyController extends BaseStudyController
             Set<VisitStatistic> set = EnumSet.noneOf(VisitStatistic.class);
 
             for (String statName : _visitStatistic)
-                set.add(VisitStatistic.valueOf(statName));
+                set.add(parseEnumParameter(VisitStatistic.class, statName, "visitStatistic"));
 
             if (set.isEmpty())
                 set.add(VisitStatistic.values()[0]);
@@ -2158,7 +2158,7 @@ public class StudyController extends BaseStudyController
                 for (int i = 0; i < form.getDatasetIds().length; i++)
                 {
                     int datasetId = form.getDatasetIds()[i];
-                    VisitDatasetType type = VisitDatasetType.valueOf(form.getDatasetStatus()[i]);
+                    VisitDatasetType type = parseEnumParameter(VisitDatasetType.class, form.getDatasetStatus()[i], "datasetStatus");
                     VisitDatasetType oldType = visitTypeMap.get(datasetId);
                     if (oldType == null)
                         oldType = VisitDatasetType.NOT_ASSOCIATED;
@@ -2609,7 +2609,7 @@ public class StudyController extends BaseStudyController
                 for (int i = 0; i < form.getVisitRowIds().length; i++)
                 {
                     int visitRowId = form.getVisitRowIds()[i];
-                    VisitDatasetType type = VisitDatasetType.valueOf(form.getVisitStatus()[i]);
+                    VisitDatasetType type = parseEnumParameter(VisitDatasetType.class, form.getVisitStatus()[i], "visitStatus");
                     if (modified.getVisitType(visitRowId) != type)
                     {
                         StudyManager.getInstance().updateVisitDatasetMapping(getUser(), getContainer(),
@@ -7179,7 +7179,7 @@ public class StudyController extends BaseStudyController
 
             String type = json.optString("type", null);
             if (null != type)
-                _type = Type.valueOf(type);
+                _type = parseEnumParameter(Type.class, type, "type");
 
             _expectationDataset = asInteger(json.opt("expectationDataset"));
             _targetDataset = asInteger(json.opt("targetDataset"));
