@@ -454,19 +454,14 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public HttpView<?> createRunExportView(Container container, String defaultFilenamePrefix)
     {
         ActionURL postURL = new ActionURL(ExperimentController.ExportRunsAction.class, container);
-        return new JspView<>("/org/labkey/experiment/XARExportOptions.jsp", new ExperimentController.ExportBean(LSIDRelativizer.FOLDER_RELATIVE, XarExportType.BROWSER_DOWNLOAD, defaultFilenamePrefix + ".xar", new ExperimentController.ExportOptionsForm(), null, postURL));
+        return new JspView<>("/org/labkey/experiment/XARExportOptions.jsp", new ExperimentController.ExportBean(LSIDRelativizer.FOLDER_RELATIVE, XarExportType.BROWSER_DOWNLOAD, defaultFilenamePrefix + ".xar", new ExperimentController.ExportOptionsForm(), postURL));
     }
 
     @Override
-    public HttpView<?> createFileExportView(Container container, User user, String defaultFilenamePrefix)
+    public HttpView<?> createFileExportView(Container container, String defaultFilenamePrefix)
     {
-        Set<String> roles = getDataInputRoles(container, ContainerFilter.current(container, user));
-        // Remove case-only dupes
-        Set<String> dedupedRoles = new CaseInsensitiveHashSet();
-        roles.removeIf(role -> !dedupedRoles.add(role));
-
         ActionURL postURL = new ActionURL(ExperimentController.ExportRunFilesAction.class, container);
-        return new JspView<>("/org/labkey/experiment/fileExportOptions.jsp", new ExperimentController.ExportBean(LSIDRelativizer.FOLDER_RELATIVE, XarExportType.BROWSER_DOWNLOAD, defaultFilenamePrefix + ".zip", new ExperimentController.ExportOptionsForm(), roles, postURL));
+        return new JspView<>("/org/labkey/experiment/fileExportOptions.jsp", new ExperimentController.ExportBean(LSIDRelativizer.FOLDER_RELATIVE, XarExportType.BROWSER_DOWNLOAD, defaultFilenamePrefix + ".zip", new ExperimentController.ExportOptionsForm(), postURL));
     }
 
     @Override

@@ -1155,6 +1155,7 @@ public class ExperimentModule extends SpringModule
             EdgeDiagnosticsTestCase.class,
             AbstractFileXarSource.TestCase.class,
             ExperimentController.ContainerScopingTestCase.class,
+            ExperimentController.ExportRunFilesTestCase.class,
             DataClassAttachmentExportImportTestCase.class,
             DataColorTable.TestCase.class,
             DataMapDiffColumnTestCase.class,

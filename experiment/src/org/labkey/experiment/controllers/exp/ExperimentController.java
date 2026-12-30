@@ -32,6 +32,7 @@ import org.jetbrains.annotations.Nullable;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Test;
 import org.labkey.api.action.ApiJsonWriter;
 import org.labkey.api.action.ApiResponse;
@@ -110,6 +111,7 @@ import org.labkey.api.exp.LsidType;
 import org.labkey.api.exp.ProtocolApplicationParameter;
 import org.labkey.api.exp.XarContext;
 import org.labkey.api.exp.api.DataClassDomainKindProperties;
+import org.labkey.api.exp.api.DataType;
 import org.labkey.api.exp.api.ExpData;
 import org.labkey.api.exp.api.ExpDataClass;
 import org.labkey.api.exp.api.ExpExperiment;
@@ -320,6 +322,7 @@ import org.springframework.web.servlet.ModelAndView;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -346,6 +349,8 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import static java.util.stream.Collectors.toList;
 import static org.labkey.api.data.DbScope.CommitTaskOption.POSTCOMMIT;
@@ -4796,9 +4801,8 @@ public class ExperimentController extends SpringActionController
         private final Long _expRowId;
         private final Long _protocolId;
         private final ActionURL _postURL;
-        private final Set<String> _roles;
 
-        public ExportBean(LSIDRelativizer selectedRelativizer, XarExportType selectedExportType, String fileName, ExportOptionsForm form, Set<String> roles, ActionURL postURL)
+        public ExportBean(LSIDRelativizer selectedRelativizer, XarExportType selectedExportType, String fileName, ExportOptionsForm form, ActionURL postURL)
         {
             _selectedRelativizer = selectedRelativizer;
             _selectedExportType = selectedExportType;
@@ -4807,7 +4811,6 @@ public class ExperimentController extends SpringActionController
             _error = form.getError();
             _expRowId = form.getExpRowId();
             _postURL = postURL;
-            _roles = roles;
             _protocolId = form.getProtocolId();
         }
 
@@ -4829,11 +4832,6 @@ public class ExperimentController extends SpringActionController
         public String getFileName()
         {
             return _fileName;
-        }
-
-        public Set<String> getRoles()
-        {
-            return _roles;
         }
 
         public String getDataRegionSelectionKey()
@@ -7936,6 +7934,77 @@ public class ExperimentController extends SpringActionController
             response.put("success", true);
             response.put("result", results);
             return response;
+        }
+    }
+
+    public static class ExportRunFilesTestCase extends AbstractContainerScopingTest
+    {
+        private final List<FileLike> _files = new ArrayList<>();
+
+        // Scripts still send usage types, though the Export panel no longer offers them
+        @Test
+        public void testRoleFilter() throws Exception
+        {
+            Container c = createContainer("ExportFiles");
+            User reader = createUserInRole(c, ReaderRole.class);
+
+            FileLike root = Objects.requireNonNull(PipelineService.get().findPipelineRoot(c)).getRootFileLike();
+            ExpRun run = ExperimentService.get().createExperimentRun(c, "exportRunFiles");
+            run.setFilePathRoot(root);
+            run.setProtocol(ExperimentService.get().ensureSampleDerivationProtocol(getAdmin()));
+            Map<ExpData, String> inputs = Map.of(
+                    createDataFile(c, root, "raw.txt"), "Raw",
+                    createDataFile(c, root, "config.txt"), "Config");
+            run = ExperimentService.get().saveSimpleExperimentRun(run, Map.of(), inputs, Map.of(), Map.of(), Map.of(),
+                    new ViewBackgroundInfo(c, getAdmin(), null), _log, false);
+
+            ActionURL all = new ActionURL(ExportRunFilesAction.class, c).addParameter("runIds", run.getRowId());
+            ActionURL byRole = all.clone().addParameter("fileExportType", "role");
+
+            record Case(ActionURL url, Set<String> expected) {}
+            for (Case test : List.of(
+                    new Case(all, Set.of("raw.txt", "config.txt")),
+                    new Case(all.clone().addParameter("fileExportType", "all").addParameter("roles", "Raw"), Set.of("raw.txt", "config.txt")),
+                    new Case(byRole.clone().addParameter("roles", "raw"), Set.of("raw.txt")),
+                    new Case(byRole.clone().addParameter("roles", "Raw").addParameter("roles", "Config"), Set.of("raw.txt", "config.txt")),
+                    new Case(byRole.clone().addParameter("roles", "Other"), Set.of())))
+            {
+                MockHttpServletResponse response = post(test.url(), reader);
+                assertStatus(HttpServletResponse.SC_OK, response);
+                assertEquals(test.url().getQueryString(), test.expected(), getZipEntryNames(response));
+            }
+        }
+
+        private ExpData createDataFile(Container c, FileLike root, String name) throws Exception
+        {
+            FileLike file = root.resolveChild(name);
+            _files.add(file);
+            try (OutputStream out = file.openOutputStream())
+            {
+                out.write(name.getBytes(StandardCharsets.UTF_8));
+            }
+            ExpData data = ExperimentService.get().createData(c, new DataType("ExportRunFilesTest"), name);
+            data.setDataFileURI(file.toURI());
+            data.save(getAdmin());
+            return data;
+        }
+
+        private Set<String> getZipEntryNames(MockHttpServletResponse response) throws IOException
+        {
+            Set<String> names = new HashSet<>();
+            try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(response.getContentAsByteArray())))
+            {
+                for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry())
+                    names.add(entry.getName());
+            }
+            return names;
+        }
+
+        @After
+        public void deleteFiles() throws IOException
+        {
+            for (FileLike file : _files)
+                file.delete();
         }
     }
 
