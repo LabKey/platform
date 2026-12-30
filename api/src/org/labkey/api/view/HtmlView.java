@@ -70,15 +70,6 @@ public class HtmlView extends WebPartView<Object>
         _html = html;
     }
 
-    /**
-     * DO NOT USE. Left behind temporarily to keep existing feature branches building.
-     */
-    @Deprecated(forRemoval = true)
-    public HtmlView(String html)
-    {
-        this(HtmlString.unsafe(html));
-    }
-
     // msg is always encoded
     public static HtmlView of(String msg)
     {
