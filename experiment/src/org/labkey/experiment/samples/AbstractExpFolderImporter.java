@@ -170,6 +170,7 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
                 sampleTypes.addAll(getExistingSampleTypes(ctx, sampleTypeFiles, sampleTypes));
                 Map<String, String> dataClassFiles = getDataFiles(xarDir, DataClassFolderWriter.DATA_CLASS_PREFIX);
                 dataClasses.addAll(getExistingTypes(ctx, dataClassFiles, dataClasses, c -> ExperimentService.get().getDataClasses(c, false)));
+                // Not ||, so that both kinds of missing types are logged
                 if (logMissingTypes(ctx, sampleTypeFiles, sampleTypes) | logMissingTypes(ctx, dataClassFiles, dataClasses))
                     xarCtx.setMissingTypes(true);
 
@@ -204,9 +205,9 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
                     // A required parent can be missing only because its run wasn't imported
                     if (!hasCrossFolderRuns)
                     {
-                        String error = FolderLineageFinisher.getRequiredParentError(sampleTypes, dataClasses, xarCtx.getIncompleteTypeLsids(), List.of(ctx.getContainer().getId()));
-                        if (error != null)
-                            throw new IllegalArgumentException(error);
+                        List<String> errors = FolderLineageFinisher.getRequiredParentErrors(sampleTypes, dataClasses, xarCtx.getIncompleteTypeLsids(), List.of(ctx.getContainer().getId()));
+                        if (!errors.isEmpty())
+                            throw new IllegalArgumentException(String.join("\n", errors));
                     }
                 }
 

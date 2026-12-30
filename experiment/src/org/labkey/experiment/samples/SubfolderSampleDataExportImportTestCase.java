@@ -635,19 +635,25 @@ public class SubfolderSampleDataExportImportTestCase extends Assert
         insertSource(source.project(), DATA_CLASS, SOURCE, Map.of());
         insertSource(source.sub(), OTHER_DATA_CLASS, childSource, Map.of(ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, SOURCE));
         insertSource(sourceSibling, OTHER_DATA_CLASS, "Orphan", Map.of());
+        insertSample(sourceSibling, createSampleType(source.project()), SIBLING_SAMPLE, Map.of());
 
         Folders target = createFolders(REQUIRED_LINEAGE_TARGET_PROJECT);
         Container sibling = ContainerManager.ensureContainer(target.project(), SIBLING_SUBFOLDER, _user);
         createDataClass(target.project());
         ExpDataClass otherDataClass = createDataClass(target.project(), OTHER_DATA_CLASS);
-        otherDataClass.setImportAliasMap(Map.of("Parent", Map.of("inputType", ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, "required", true)));
+        Map<String, Map<String, Object>> requiredParent = Map.of("Parent", Map.of("inputType", ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, "required", true));
+        otherDataClass.setImportAliasMap(requiredParent);
         otherDataClass.save(_user);
+        ExpSampleType sampleType = createSampleType(target.project());
+        sampleType.setImportAliasMap(requiredParent);
+        sampleType.save(_user);
 
         CapturingLogger log = importFolders(new FolderArchive(sibling, export(sourceSibling)));
-        assertEquals("errors logged by the import", 1, log.getMessages(Level.ERROR).size());
-        assertLogged(log, Level.ERROR, "'" + DATA_CLASS + "' cannot be required as a parent type");
+        assertEquals("errors logged by the import", 2, log.getMessages(Level.ERROR).size());
+        for (String type : List.of(SAMPLE_TYPE, OTHER_DATA_CLASS))
+            assertLogged(log, Level.ERROR, "'" + DATA_CLASS + "' cannot be required as a parent type of '" + type + "'");
 
-        // The sibling's row isn't part of this import
+        // The sibling's rows aren't part of this import
         log = importFolders(new FolderArchive(target.project(), export(source.project())), new FolderArchive(target.sub(), export(source.sub())));
         assertEquals("problems logged by the import", List.of(), log.getMessages(Level.WARN));
         ExpData child = ExperimentService.get().getExpData(otherDataClass, childSource);

@@ -42,10 +42,12 @@ import org.labkey.vfs.FileSystemLike;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -108,11 +110,8 @@ class FolderLineageFinisher
         if (!_sampleTypes.isEmpty())
             attempt("Failed to update the root samples of the imported aliquots", this::updateAliquotRoots);
 
-        attempt("Failed to check for missing required parents", () -> {
-            String requiredParentError = getRequiredParentError(_sampleTypes.values(), _dataClasses.values(), incompleteTypeLsids, getContainerIds());
-            if (requiredParentError != null)
-                _log.error(requiredParentError);
-        });
+        attempt("Failed to check for missing required parents", () ->
+            getRequiredParentErrors(_sampleTypes.values(), _dataClasses.values(), incompleteTypeLsids, getContainerIds()).forEach(_log::error));
 
         // Each folder's archive has its own statuses
         for (Map.Entry<FolderImportContext, XarImportContext> folder : _folders.entrySet())
@@ -180,7 +179,7 @@ class FolderLineageFinisher
         DbSchema schema = ExperimentService.get().getSchema();
         SQLFragment sql = SQLFragment.unsafe("UPDATE ").append(ExperimentService.get().getTinfoMaterial())
             .unsafeAppend(" SET RootMaterialRowId = p.RootMaterialRowId FROM ").append(ExperimentService.get().getTinfoMaterial(), "p")
-            .unsafeAppend(" WHERE p.LSID = exp.Material.AliquotedFromLSID AND p.RootMaterialRowId <> exp.Material.RootMaterialRowId AND exp.Material.MaterialSourceId ")
+            .unsafeAppend(" WHERE exp.Material.AliquotedFromLSID IS NOT NULL AND p.LSID = exp.Material.AliquotedFromLSID AND p.RootMaterialRowId <> exp.Material.RootMaterialRowId AND exp.Material.MaterialSourceId ")
             .appendInClause(_sampleTypes.keySet(), schema.getSqlDialect())
             .unsafeAppend(" AND exp.Material.Container ").appendInClause(getContainerIds(), schema.getSqlDialect());
 
@@ -188,8 +187,10 @@ class FolderLineageFinisher
         {
             int depth = 0;
             // Each pass corrects the next generation of aliquots
-            while (new SqlExecutor(schema).execute(sql) > 0 && depth < MAX_ALIQUOT_DEPTH)
+            while (depth < MAX_ALIQUOT_DEPTH && new SqlExecutor(schema).execute(sql) > 0)
                 depth++;
+            if (depth == MAX_ALIQUOT_DEPTH)
+                _log.warn("Stopped updating the root samples of the imported aliquots after {} generations. Some aliquots may have the wrong root.", MAX_ALIQUOT_DEPTH);
             transaction.commit();
         }
     }
@@ -221,20 +222,22 @@ class FolderLineageFinisher
                 attempt("Failed to update the aliquot counts and amounts of '" + type.getName() + "' in " + c.getPath(),
                     () -> SampleTypeService.get().recomputeSampleTypeRollup(type, c));
         }
+        // Needed even if no rollup changed, since updateAliquotRoots() doesn't refresh the view
         for (ExpSampleType type : _sampleTypes.values())
             SampleTypeServiceImpl.get().refreshSampleTypeMaterializedView(type, SampleTypeServiceImpl.SampleChangeType.update);
     }
 
-    /** Returns an error for the first type that has rows without a required parent in the given folders, or null */
-    static @Nullable String getRequiredParentError(Collection<ExpSampleType> sampleTypes, Collection<ExpDataClass> dataClasses, Set<String> skipTypeLsids, Collection<String> containerIds) throws IOException
+    /** Returns an error for each type that has rows without a required parent in the given folders */
+    static List<String> getRequiredParentErrors(Collection<ExpSampleType> sampleTypes, Collection<ExpDataClass> dataClasses, Set<String> skipTypeLsids, Collection<String> containerIds) throws IOException
     {
+        List<String> errors = new ArrayList<>();
         for (ExpSampleType sampleType : sampleTypes)
         {
             if (skipTypeLsids.contains(sampleType.getLSID()))
                 continue;
             String invalidParentType = ExperimentServiceImpl.get().getInvalidRequiredImportAliasUpdate(sampleType.getLSID(), true, sampleType.getImportAliasMap(), Collections.emptySet(), sampleType.getContainer(), containerIds);
             if (invalidParentType != null)
-                return "'" + invalidParentType + "' cannot be required as a parent type when there are samples without a parent of this type.";
+                errors.add("'" + invalidParentType + "' cannot be required as a parent type of '" + sampleType.getName() + "' when there are samples without a parent of this type.");
         }
         for (ExpDataClass dataClass : dataClasses)
         {
@@ -242,8 +245,8 @@ class FolderLineageFinisher
                 continue;
             String invalidParentType = ExperimentServiceImpl.get().getInvalidRequiredImportAliasUpdate(dataClass.getLSID(), false, dataClass.getImportAliasMap(), Collections.emptySet(), dataClass.getContainer(), containerIds);
             if (invalidParentType != null)
-                return "'" + invalidParentType + "' cannot be required as a parent type when there are data without a parent of this type.";
+                errors.add("'" + invalidParentType + "' cannot be required as a parent type of '" + dataClass.getName() + "' when there are data without a parent of this type.");
         }
-        return null;
+        return errors;
     }
 }
