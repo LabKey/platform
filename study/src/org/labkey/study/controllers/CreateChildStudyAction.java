@@ -16,8 +16,8 @@
 package org.labkey.study.controllers;
 
 import jakarta.servlet.http.HttpServletResponse;
-import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
+import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.action.ApiResponse;
@@ -48,6 +48,7 @@ import org.labkey.api.study.TimepointType;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Path;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.BadRequestException;
 import org.labkey.study.StudyFolderType;
 import org.labkey.study.importer.CreateChildStudyPipelineJob;
 import org.labkey.study.model.ChildStudyDefinition;
@@ -112,8 +113,15 @@ public class CreateChildStudyAction extends MutatingApiAction<ChildStudyDefiniti
     @Override
     public void validateForm(ChildStudyDefinition form, Errors errors)
     {
-        if (!StringUtils.isEmpty(form.getTimepointType()))
-            _timepointType = SpringActionController.parseEnumParameter(TimepointType.class, form.getTimepointType(), "timepointType");
+        try
+        {
+            _timepointType = SpringActionController.parseEnumParameter(TimepointType.class, form.getTimepointType(), "timepointType", null);
+        }
+        catch (BadRequestException e)
+        {
+            // Report with the other errors below, which avoid a 400
+            errors.reject(SpringActionController.ERROR_MSG, e.getMessage());
+        }
 
         // Verify the user can read the source study and can administer the destination (or its parent, if the
         // folder must be created) before we create any folder or queue the copy job.
@@ -261,6 +269,25 @@ public class CreateChildStudyAction extends MutatingApiAction<ChildStudyDefiniti
             assertSourceUntouched();
 
             // Positive scenario (a parent admin creating the child folder) covered by StudyPublishTest
+        }
+
+        @Test
+        public void testInvalidTimepointType() throws Exception
+        {
+            String dstPath = createContainer("Parent").getPath() + "/BadTimepointChild";
+            // The missing mode must be reported along with the bad timepoint type
+            ActionURL url = new ActionURL(CreateChildStudyAction.class, _source)
+                    .addParameter("srcPath", _source.getPath())
+                    .addParameter("dstPath", dstPath)
+                    .addParameter("timepointType", "bogus");
+            MockHttpServletResponse resp = post(url, getAdmin());
+
+            // Not a 400, which Ext form posts don't treat as a failure
+            assertStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, resp);
+            String message = new JSONObject(resp.getContentAsString()).getString("exception");
+            assertTrue(message, message.contains("Invalid timepointType parameter"));
+            assertTrue(message, message.contains("Unable to locate a study snapshot type"));
+            assertNull("No destination folder should have been created", ContainerManager.getForPath(Path.parse(dstPath)));
         }
 
         // Posts a publish of _source into dstPath, dispatched through requestContainer (which is the container the

@@ -15,7 +15,6 @@
  */
 package org.labkey.audit;
 
-import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.AfterClass;
@@ -257,13 +256,7 @@ public class AuditController extends SpringActionController
     {
         private @NotNull ContainerFilter getContainerFilter(AuditChangesForm form)
         {
-            Container container = getContainer();
-            User user = getUser();
-
-            if (!StringUtils.isEmpty(form.getContainerFilter()))
-                return parseEnumParameter(ContainerFilter.Type.class, form.getContainerFilter(), "containerFilter").create(container, user);
-
-            return ContainerFilter.Type.Current.create(container, user);
+            return parseEnumParameter(ContainerFilter.Type.class, form.getContainerFilter(), "containerFilter", ContainerFilter.Type.Current).create(getContainer(), getUser());
         }
 
         @Override

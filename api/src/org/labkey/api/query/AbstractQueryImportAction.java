@@ -402,10 +402,7 @@ public abstract class AbstractQueryImportAction<FORM> extends FormApiAction<FORM
         if (!errors.hasErrors())
         {
             // validate insert or update permissions based on the insert option
-            QueryUpdateService.InsertOption insertOption = QueryUpdateService.InsertOption.INSERT;
-            String insertOptionParam = getParam(Params.insertOption);
-            if (insertOptionParam != null)
-                insertOption = SpringActionController.parseEnumParameter(QueryUpdateService.InsertOption.class, insertOptionParam, Params.insertOption.name());
+            QueryUpdateService.InsertOption insertOption = SpringActionController.parseEnumParameter(QueryUpdateService.InsertOption.class, getParam(Params.insertOption), Params.insertOption.name(), QueryUpdateService.InsertOption.INSERT);
 
             // if subclass already set _insertOption, use their _insertOption
             if (_insertOption == QueryUpdateService.InsertOption.INSERT && insertOption != QueryUpdateService.InsertOption.INSERT)
