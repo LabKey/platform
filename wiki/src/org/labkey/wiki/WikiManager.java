@@ -1275,14 +1275,15 @@ public class WikiManager implements WikiService
             assertEquals("body 2", WikiSelectManager.getVersion(wikiA, 2).getBody());
             assertNull(WikiSelectManager.getVersion(wikiA, 4));
 
-            WikiVersion[] summaries = WikiSelectManager.getVersionSummaries(wikiA);
-            assertEquals(3, summaries.length);
-            for (int i = 0; i < summaries.length; i++)
+            List<WikiVersion> summaries = WikiSelectManager.getVersionSummaries(wikiA);
+            assertEquals(3, summaries.size());
+            for (int i = 0; i < summaries.size(); i++)
             {
-                assertEquals(i + 1, summaries[i].getVersion());
-                assertEquals(user.getUserId(), summaries[i].getCreatedBy());
-                assertNotNull(summaries[i].getCreated());
-                assertNull(summaries[i].getBody());
+                WikiVersion summary = summaries.get(i);
+                assertEquals(i + 1, summary.getVersion());
+                assertEquals(user.getUserId(), summary.getCreatedBy());
+                assertNotNull(summary.getCreated());
+                assertNull(summary.getBody());
             }
 
             //

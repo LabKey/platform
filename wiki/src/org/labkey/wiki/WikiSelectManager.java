@@ -40,6 +40,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /*
 * User: adam
@@ -292,12 +293,18 @@ public class WikiSelectManager
     }
 
     /** All versions in ascending order, with only the version, created, and createdBy properties populated */
-    public static WikiVersion[] getVersionSummaries(Wiki wiki)
+    public static List<WikiVersion> getVersionSummaries(Wiki wiki)
     {
-        return new TableSelector(CommSchema.getInstance().getTableInfoPageVersions(),
+        TableSelector selector = new TableSelector(CommSchema.getInstance().getTableInfoPageVersions(),
                 Set.of("Version", "Created", "CreatedBy"),
                 getVersionsFilter(wiki),
-                new Sort("version")).getArray(WikiVersion.class);
+                new Sort("version"));
+
+        // Summaries are small, so stream to avoid the large collection warning that getArrayList() logs
+        try (Stream<WikiVersion> stream = selector.uncachedStream(WikiVersion.class))
+        {
+            return stream.toList();
+        }
     }
 
     public static int getVersionCount(Wiki wiki)
