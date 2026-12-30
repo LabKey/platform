@@ -105,6 +105,12 @@ public abstract class ContainerFilter
     // This is purposefully abstract, to force the implementer to consider if getDefaultCacheKey() is appropriate
     public abstract String getCacheKey();
 
+    /** @return a cache key for a possibly-default filter, or null if the filter can't be cached */
+    public static @Nullable String cacheKey(@Nullable ContainerFilter cf)
+    {
+        return null == cf ? "~defaultCF~" : cf.getCacheKey();
+    }
+
     @Override
     public boolean equals(Object obj)
     {
