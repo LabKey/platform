@@ -27,7 +27,7 @@ ExperimentController.ExportBean bean = me.getModelBean();
 <table cellspacing="4" class="lk-fields-table">
     <tr>
         <td>File name:</td>
-        <td><input type="text" size="45" name="zipFileName" value="<%= h(bean.getFileName()) %>" /></td>
+        <td><input type="text" size="45" name="zipFileName" aria-label="File name" value="<%= h(bean.getFileName()) %>" /></td>
     </tr>
 </table>
 <%= button("Export").submit(true).onClick("return verifySelected(this.form, '" + bean.getPostURL() + "', 'POST', 'runs');") %>

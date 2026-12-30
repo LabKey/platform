@@ -188,7 +188,7 @@ public class LineageTest extends ExpProvisionedTableTestHelper
 
     private ExpRun derive(ExpMaterial input, ExpMaterial output, User user) throws Exception
     {
-        ExpRun run = ExperimentServiceImpl.get().derive(Map.of(input, "Parent"), emptyMap(), Map.of(output, "Child"), emptyMap(),
+        ExpRun run = ExperimentService.get().deriveSamples(Map.of(input, "Parent"), Map.of(output, "Child"),
                 new ViewBackgroundInfo(c, user, null), LogHelper.getLogger(LineageTest.class, "Lineage tests"));
         // The walk must follow the same outputs that a populated run reports
         assertEquals(List.of(output), run.getMaterialOutputs());
