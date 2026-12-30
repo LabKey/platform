@@ -43,7 +43,17 @@
             <td style="padding-left: 1em;"><strong><label for="ga4fullURL">Google Analytics 4</label></strong>
                 <p>
                     This is the most recent version of Google Analytics directly supported by LabKey Server.
-                    It reports using the full page URL.
+                    It reports the full page URL, page title, and referrer for pages in folders that guests can read.
+                </p>
+                <p>
+                    For all other pages, it reports the folder's ID instead of its path and the page title, omits URL
+                    parameters, and reduces the referrer to its server name. WebDAV pages are reported without a folder ID.
+                    When a page that guests can read was reached from a page on this server that they can't, the referrer is
+                    also reduced to its server name.
+                </p>
+                <p>
+                    This doesn't limit the link URLs, form URLs, and search terms that Google Analytics collects through Enhanced
+                    Measurement, which you can turn off in your Google Analytics property.
                 </p>
             </td>
         </tr>
@@ -71,6 +81,15 @@
                 <strong><label for="customScript">Custom JavaScript Analytics</label></strong>
                 <p>
                     Add <label for="ff_trackingScript">custom analytics script</label> to the <code>&lt;head&gt;</code> of every page. Include required <code>&lt;script&gt;</code> tags. If the server enforces a Content Security Policy, script blocks may need a nonce to function: <code>&lt;script nonce="\${SCRIPT_NONCE:htmlEncode}"&gt;</code>.
+                </p>
+                <p>
+                    <code>\${PAGE_URL}</code> is replaced with the page's URL, without the server name. For folders that guests
+                    can't read, it has the folder's ID instead of its path and omits the page's URL parameters.
+                </p>
+                <p>
+                    <strong>NOTE:</strong> The Google Analytics 4 option above doesn't limit what a custom script reports. A custom
+                    script that defines its own <code>gtag</code> function, whether or not that option is also selected, receives
+                    full page URLs and titles from LabKey applications, even in folders that guests can't read.
                 </p>
                 <p>
                     <strong>NOTE:</strong> You can mess up your site if you make a mistake here. You may want to bookmark this page to aid in making corrections, just in case.
