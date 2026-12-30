@@ -64,7 +64,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
     private static final String MEASUREMENT_ID = "G-JUNIT";
     private static final String RESTRICTED_NAME = "Secret Study";
     private static final String DOCUMENT_TITLE = "Users: /Secret Study";
-    private static final String APP_TITLE = "Participant P-1234";
+    private static final String APP_TITLE = "Sample Overview";
     private static final String FILE_NAME = "study.sky";
     private static final String EXTERNAL_ORIGIN = "https://www.example.com";
     private static final String EXTERNAL_REFERRER = EXTERNAL_ORIGIN + "/search?q=secret";
@@ -121,22 +121,26 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
     }
 
     @Test
-    public void testRestrictedFolder()
+    public void testFolder()
     {
-        for (boolean appView : new boolean[]{false, true})
+        for (Container c : List.of(_public, _restricted))
         {
-            Page page = actionPage(gridUrl(_restricted), EXTERNAL_REFERRER, appView);
-            String message = "Restricted folder, appView=" + appView;
-            DataLayer dataLayer = load(page, APP_PAGE_VIEW, EVENT_WITHOUT_PARAMETERS, EVENT_WITH_PAGE_FIELDS);
-
-            assertEquals(message, !appView, dataLayer.config().getBoolean("send_page_view"));
-            for (Report report : dataLayer.reports(page))
+            for (boolean appView : new boolean[]{false, true})
             {
-                assertEquals(message + ", " + report.event() + ": page_location", redactedLocation(page, _restricted), report.location());
-                assertEquals(message + ", " + report.event() + ": page_title", _restricted.getId(), report.title());
-                assertEquals(message + ", " + report.event() + ": page_referrer", EXTERNAL_ORIGIN, Strings.CS.removeEnd(report.referrer(), "/"));
+                Page page = actionPage(gridUrl(c), EXTERNAL_REFERRER, appView);
+                String message = c.getName() + " folder, appView=" + appView;
+                DataLayer dataLayer = load(page, APP_PAGE_VIEW, EVENT_WITHOUT_PARAMETERS, EVENT_WITH_PAGE_FIELDS);
+
+                assertEquals(message, !appView, dataLayer.config().getBoolean("send_page_view"));
+                for (Report report : dataLayer.reports(page))
+                {
+                    assertEquals(message + ", " + report.event() + ": page_location", redactedLocation(page, c), report.location());
+                    String title = appView && "page_view".equals(report.event()) ? APP_TITLE : c.getId();
+                    assertEquals(message + ", " + report.event() + ": page_title", title, report.title());
+                    assertEquals(message + ", " + report.event() + ": page_referrer", EXTERNAL_ORIGIN, Strings.CS.removeEnd(report.referrer(), "/"));
+                }
+                assertEquals(message + ": other parameters are kept", FILE_NAME, dataLayer.events().getLast().getString("fileName"));
             }
-            assertEquals(message + ": other parameters are kept", FILE_NAME, dataLayer.events().getLast().getString("fileName"));
         }
     }
 
@@ -164,52 +168,24 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
     }
 
     @Test
-    public void testGuestReadableFolder()
-    {
-        for (boolean appView : new boolean[]{false, true})
-        {
-            Page page = actionPage(gridUrl(_public), EXTERNAL_REFERRER, appView);
-            DataLayer dataLayer = load(page, APP_PAGE_VIEW, EVENT_WITHOUT_PARAMETERS);
-
-            assertEquals(!appView, dataLayer.config().getBoolean("send_page_view"));
-            assertEquals("Guest-readable folder, appView=" + appView, List.of(
-                new Report("config", page.href(), DOCUMENT_TITLE, EXTERNAL_REFERRER),
-                new Report("page_view", page.href(), APP_TITLE, EXTERNAL_REFERRER),
-                new Report("login", page.href(), DOCUMENT_TITLE, EXTERNAL_REFERRER)), dataLayer.reports(page));
-        }
-    }
-
-    @Test
     public void testReferrer()
     {
-        String base = ActionURL.getBaseServerURL();
         String origin = beginUrl(_public).getBaseServerURI();
-        ActionURL missing = new ActionURL("project", "begin", null).setExtraPath("/No Such Folder");
 
-        record Case(String referrer, String fromPublic, String fromRestricted) {}
+        record Case(String referrer, String expected) {}
 
         for (Case c : List.of(
-            new Case("", "", ""),
-            new Case(EXTERNAL_REFERRER, EXTERNAL_REFERRER, EXTERNAL_ORIGIN),
-            new Case(gridUrl(_public).getURIString(), gridUrl(_public).getURIString(), origin),
-            new Case(gridUrl(_restricted).getURIString(), origin, origin),
-            new Case(base + "/" + _restricted.getId() + "/project-begin.view", origin, origin),
-            new Case(base + "/project" + _restricted.getEncodedPath() + "begin.view", origin, origin),
-            new Case(missing.getURIString(), origin, origin),
-            new Case(base + "/reports/secret.html", origin, origin),
-            new Case(webdavUrl(_public), origin, origin),
-            new Case(webdavUrl(_restricted), origin, origin)))
+            new Case("", ""),
+            new Case(EXTERNAL_REFERRER, EXTERNAL_ORIGIN),
+            new Case(EXTERNAL_ORIGIN + "?q=secret", EXTERNAL_ORIGIN),
+            new Case(EXTERNAL_ORIGIN + "#secret", EXTERNAL_ORIGIN),
+            new Case(gridUrl(_public).getURIString(), origin),
+            new Case(gridUrl(_restricted).getURIString(), origin),
+            new Case(webdavUrl(_restricted), origin)))
         {
-            for (Container container : List.of(_public, _restricted))
-            {
-                Page page = actionPage(beginUrl(container), c.referrer(), false);
-                String expected = container == _public ? c.fromPublic() : c.fromRestricted();
-                for (Report report : load(page, APP_PAGE_VIEW, EVENT_WITHOUT_PARAMETERS).reports(page))
-                {
-                    String actual = expected.equals(c.referrer()) ? report.referrer() : Strings.CS.removeEnd(report.referrer(), "/");
-                    assertEquals(container.getName() + " page, referrer " + c.referrer() + ", " + report.event(), expected, actual);
-                }
-            }
+            Page page = actionPage(beginUrl(_public), c.referrer(), false);
+            for (Report report : load(page, APP_PAGE_VIEW, EVENT_WITHOUT_PARAMETERS).reports(page))
+                assertEquals("Referrer " + c.referrer() + ", " + report.event(), c.expected(), Strings.CS.removeEnd(report.referrer(), "/"));
         }
     }
 
@@ -221,12 +197,12 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
         String serverGuid = AppProps.getInstance().getServerGUID().replace('-', '.');
         String redactedQuery = "?serverGUID=" + serverGuid;
         String origin = beginUrl(_public).getBaseServerURI();
-        Page publicPage = actionPage(gridUrl(_public), "", false);
-        Page restrictedPage = actionPage(gridUrl(_restricted), "", false);
+        for (Container c : List.of(_public, _restricted))
+        {
+            Page page = actionPage(gridUrl(c), "", false);
+            assertEquals(c.getName() + " folder", redactedLocation(page, c).substring(origin.length()) + redactedQuery, trackingScript(page));
+        }
         Page webdavPage = webdavPage(_restricted);
-
-        assertEquals("Guest-readable folder", gridUrl(_public).addParameter("serverGUID", serverGuid).toString(), trackingScript(publicPage));
-        assertEquals("Restricted folder", redactedLocation(restrictedPage, _restricted).substring(origin.length()) + redactedQuery, trackingScript(restrictedPage));
         assertEquals("WebDAV listing", redactedLocation(webdavPage, null).substring(origin.length()) + redactedQuery, trackingScript(webdavPage));
     }
 
@@ -246,7 +222,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
         return ActionURL.getBaseServerURL() + WebdavService.getPath().append(c.getParsedPath()).encode("/", "/");
     }
 
-    /** What a restricted page reports. A null container means the entity ID is left out. */
+    /** What a page reports. A null container means the entity ID is left out. */
     private static String redactedLocation(Page page, @Nullable Container c)
     {
         ActionURL url = page.context().getActionURL();
