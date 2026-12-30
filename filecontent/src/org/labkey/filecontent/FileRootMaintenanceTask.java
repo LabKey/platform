@@ -15,11 +15,16 @@
  */
 package org.labkey.filecontent;
 
+import org.apache.commons.io.file.CountingPathVisitor;
 import org.apache.commons.io.file.PathUtils;
 import org.apache.commons.lang3.mutable.MutableBoolean;
 import org.apache.commons.lang3.mutable.MutableInt;
 import org.apache.commons.lang3.time.DateUtils;
 import org.apache.logging.log4j.Logger;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.CoreSchema;
@@ -31,10 +36,13 @@ import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.StopIteratingException;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.files.FileContentService;
+import org.labkey.api.search.SearchService;
+import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.HeartBeat;
 import org.labkey.api.util.SystemMaintenance.MaintenanceTask;
 
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Date;
@@ -75,6 +83,8 @@ public class FileRootMaintenanceTask implements MaintenanceTask
             MutableBoolean finished = new MutableBoolean(true);
             TableInfo containers = CoreSchema.getInstance().getTableInfoContainers();
 
+            Path indexPath = SearchService.get().getIndexPath();
+
             SqlExecutor executor = new SqlExecutor(containers.getSchema());
             SQLFragment selectSql = SQLFragment.unsafe("SELECT RowId, EntityId, FileRootSize FROM ").append(containers).unsafeAppend(" ORDER BY FileRootLastCrawled NULLS FIRST");
 
@@ -86,7 +96,7 @@ public class FileRootMaintenanceTask implements MaintenanceTask
                         Path root = service.getFileRootPath(c);
                         try
                         {
-                            Long size = null != root && Files.isDirectory(root) ? PathUtils.sizeOfDirectory(root) : null;
+                            Long size = null != root && Files.isDirectory(root) ? getSize(root, indexPath) : null;
                             long current = HeartBeat.currentTimeMillis();
 
                             // Update FileRootSize only if it changed. Always update LastCrawled, even for invalid file
@@ -125,5 +135,42 @@ public class FileRootMaintenanceTask implements MaintenanceTask
         }
     }
 
+    /** @param excluded directory to leave out, such as the search index, which is inside the site-wide file root by default */
+    private static long getSize(@NotNull Path root, @Nullable Path excluded) throws IOException
+    {
+        // The index path is admin-entered, so it may not be normalized
+        Path skip = null == excluded ? null : excluded.toAbsolutePath().normalize();
+        CountingPathVisitor visitor = new CountingPathVisitor.Builder()
+            .setDirectoryFilter((dir, _) -> dir.toAbsolutePath().normalize().equals(skip) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE)
+            .get();
+        return PathUtils.visitFileTree(visitor, root).getPathCounters().getByteCounter().getLong();
+    }
+
     private record FileRootRecord(int rowId, String entityId, Long fileRootSize) {}
+
+    public static class TestCase extends Assert
+    {
+        @Test
+        public void testGetSize() throws IOException
+        {
+            Path root = Files.createTempDirectory("fileRootMaintenanceTest");
+            try
+            {
+                Path index = FileUtil.createDirectories(root.resolve("index/nested")).getParent();
+                Files.write(root.resolve("a.txt"), new byte[10]);
+                Files.write(FileUtil.createDirectory(root.resolve("project")).resolve("b.txt"), new byte[20]);
+                Files.write(index.resolve("segment"), new byte[100]);
+                Files.write(index.resolve("nested/segment"), new byte[200]);
+
+                assertEquals("No exclusion", 330, getSize(root, null));
+                assertEquals("Excluded directory", 30, getSize(root, index));
+                assertEquals("Unnormalized exclusion", 30, getSize(root, root.resolve("project/../index")));
+                assertEquals("Exclusion outside the root", 20, getSize(root.resolve("project"), index));
+            }
+            finally
+            {
+                FileUtil.deleteDir(root);
+            }
+        }
+    }
 }

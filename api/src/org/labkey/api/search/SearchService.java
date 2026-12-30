@@ -481,6 +481,12 @@ public interface SearchService extends SearchMXBean
 
     void deleteContainer(String id);
 
+    /** @return the full-text index's directory, which by default is inside the site-wide file root; null if there's no index or its configured path is invalid */
+    default @Nullable java.nio.file.Path getIndexPath()
+    {
+        return null;
+    }
+
     void deleteIndex(String reason);          // close the index if it's been initialized, then delete the index directory and reset lastIndexed values
     void clearLastIndexed(String reason);     // reset lastIndexed values and initiate aggressive crawl. must be callable before (and after) start() has been called.
     void maintenance();
