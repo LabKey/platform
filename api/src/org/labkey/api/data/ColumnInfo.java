@@ -78,6 +78,8 @@ public interface ColumnInfo extends ColumnRenderProperties
         {
             if (col.getJdbcType() != JdbcType.INTEGER)
                 return false;
+            if (col.getFk() instanceof PdLookupForeignKey.UserForeignKey)
+                return true;
             if (col.getFk() instanceof PdLookupForeignKey lfk)
             {
                 if ("core".equalsIgnoreCase(lfk.getLookupSchemaName()) && ("siteusers".equalsIgnoreCase(lfk.getLookupTableName()) || "users".equalsIgnoreCase(lfk.getLookupTableName())))

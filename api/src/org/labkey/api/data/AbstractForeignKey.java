@@ -260,10 +260,16 @@ public abstract class AbstractForeignKey implements ForeignKey, Cloneable
         return "folder".equalsIgnoreCase(c.getName()) || "container".equalsIgnoreCase(c.getName());
     }
 
+    /** The table whose rows are offered as input choices, which may be narrower than the table used to resolve stored values */
+    protected @Nullable TableInfo getSelectListTableInfo()
+    {
+        return getLookupTableInfo();
+    }
+
     @Override
     public @NotNull NamedObjectList getSelectList(RenderContext ctx)
     {
-        TableInfo lookupTable = getLookupTableInfo();
+        TableInfo lookupTable = getSelectListTableInfo();
         if (lookupTable == null)
             return new NamedObjectList();
 

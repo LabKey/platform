@@ -33,6 +33,7 @@ import org.labkey.api.ontology.Unit;
 import org.labkey.api.query.DetailsURL;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryParseException;
+import org.labkey.api.query.UserIdQueryForeignKey;
 import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.stats.AnalyticsProviderRegistry;
 import org.labkey.api.stats.ColumnAnalyticsProvider;
@@ -768,7 +769,8 @@ public class DataColumn extends DisplayColumn
         {
             String entryName = entry.getName();
             OptionBuilder option = new OptionBuilder()
-                    .selected(selectedValues.contains(entryName))
+                    // a lookup row with a null key can never be the selected value, and Set.of() rejects null probes
+                    .selected(null != entryName && selectedValues.contains(entryName))
                     .value(entryName);
 
             if (null != entry.getObject())
@@ -833,8 +835,22 @@ public class DataColumn extends DisplayColumn
         }
         else
         {
+            if (boundColumnFK instanceof UserIdQueryForeignKey)
+                entryList = withSavedUser(ctx, entryList, strVal);
             renderSelectFormInput(out, formFieldName, value, toListForRender(value), disabledInput, entryList);
         }
+    }
+
+    // User choices omit inactive and out-of-folder users, so keep the saved one or saving the form would clear it
+    private NamedObjectList withSavedUser(RenderContext ctx, NamedObjectList entryList, String strVal)
+    {
+        if (StringUtils.isEmpty(strVal) || entryList.stream().anyMatch(entry -> strVal.equals(entry.getName())))
+            return entryList;
+
+        NamedObjectList ret = new NamedObjectList();
+        entryList.forEach(ret::put);
+        ret.put(new SimpleNamedObject(strVal, Objects.toString(getDisplayValue(ctx), strVal)));
+        return ret;
     }
 
     List<String> toListForRender(Object value)

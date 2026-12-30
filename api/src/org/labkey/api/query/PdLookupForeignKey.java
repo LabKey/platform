@@ -28,6 +28,8 @@ import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.ContainerTable;
 import org.labkey.api.data.CoreSchema;
 import org.labkey.api.data.DbSchema;
+import org.labkey.api.data.ForeignKey;
+import org.labkey.api.data.JdbcType;
 import org.labkey.api.data.LookupColumn;
 import org.labkey.api.data.RenderContext;
 import org.labkey.api.data.TableInfo;
@@ -48,12 +50,12 @@ public class PdLookupForeignKey extends AbstractForeignKey
     private Container _targetContainer;
     private TableInfo _tableInfo = null;
 
-    static public PdLookupForeignKey create(@NotNull QuerySchema sourceSchema, @NotNull PropertyDescriptor pd)
+    static public ForeignKey create(@NotNull QuerySchema sourceSchema, @NotNull PropertyDescriptor pd)
     {
         return create(sourceSchema, sourceSchema.getUser(), sourceSchema.getContainer(), pd);
     }
 
-    static public PdLookupForeignKey create(
+    static public ForeignKey create(
         @Nullable QuerySchema sourceSchema,
         @NotNull User user,
         @NotNull Container container,
@@ -63,7 +65,7 @@ public class PdLookupForeignKey extends AbstractForeignKey
         return create(sourceSchema, user, container, pd, null);
     }
 
-    static public PdLookupForeignKey create(
+    static public ForeignKey create(
         @Nullable QuerySchema sourceSchema,
         @NotNull User user,
         @NotNull Container container,
@@ -89,6 +91,13 @@ public class PdLookupForeignKey extends AbstractForeignKey
             }
         }
 
+        if (isUserLookup(pd, lookupSchemaKey, lookupQuery, targetContainer))
+        {
+            QuerySchema schema = null != sourceSchema && container.equals(sourceSchema.getContainer()) ? sourceSchema : DefaultSchema.get(user, container);
+            // core.Users resolves nobody for guests
+            return new UserForeignKey(schema, !user.isGuest());
+        }
+
         if ("core".equalsIgnoreCase(null==lookupSchemaKey?null:lookupSchemaKey.getName()) && "Containers".equalsIgnoreCase(lookupQuery))
             cf = new ContainerFilter.AllFolders(user);
         else if (targetContainer != null)
@@ -102,6 +111,24 @@ public class PdLookupForeignKey extends AbstractForeignKey
         }
 
         return new PdLookupForeignKey(sourceSchema, container, user, cf, pd, lookupSchemaKey, lookupQuery, targetContainer);
+    }
+
+    /** The designer's User type: an integer property that looks up core.Users in the current container */
+    private static boolean isUserLookup(PropertyDescriptor pd, @Nullable SchemaKey lookupSchemaKey, @Nullable String lookupQuery, @Nullable Container targetContainer)
+    {
+        return null == targetContainer &&
+            JdbcType.INTEGER == pd.getJdbcType() &&
+            null != lookupSchemaKey && "core".equalsIgnoreCase(lookupSchemaKey.toString()) &&
+            "users".equalsIgnoreCase(lookupQuery);
+    }
+
+    /** Marks a User-typed property's lookup, so search-all filters and linked schemas keep treating it as a property lookup and not as a built-in user column such as CreatedBy. */
+    public static class UserForeignKey extends UserIdQueryForeignKey
+    {
+        private UserForeignKey(QuerySchema sourceSchema, boolean includeAllUsers)
+        {
+            super(sourceSchema, includeAllUsers);
+        }
     }
 
     protected PdLookupForeignKey(

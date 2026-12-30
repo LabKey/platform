@@ -30,6 +30,7 @@ import org.labkey.api.exp.flag.FlagForeignKey;
 import org.labkey.api.query.DetailsURL;
 import org.labkey.api.query.ExprColumn;
 import org.labkey.api.query.FieldKey;
+import org.labkey.api.query.PdLookupForeignKey;
 import org.labkey.api.query.QueryAction;
 import org.labkey.api.query.QueryForeignKey;
 import org.labkey.api.query.QueryService;
@@ -129,7 +130,7 @@ public class LinkedTableInfo extends SimpleUserSchema.SimpleTable<UserSchema>
         // otherwise remove the FK to disallow the FK.
         ForeignKey fk = wrap.getFk();
         ForeignKey fixedFk = null;
-        if (fk instanceof UserIdForeignKey || fk instanceof UserIdQueryForeignKey || fk instanceof ContainerForeignKey || fk instanceof FlagForeignKey)
+        if (fk instanceof UserIdForeignKey || (fk instanceof UserIdQueryForeignKey && !(fk instanceof PdLookupForeignKey.UserForeignKey)) || fk instanceof ContainerForeignKey || fk instanceof FlagForeignKey)
         {
             fixedFk = fk;
         }
