@@ -90,6 +90,7 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QueryService;
 import org.labkey.api.search.SearchService;
 import org.labkey.api.security.User;
+import org.labkey.api.security.UserManager;
 import org.labkey.api.security.roles.RoleManager;
 import org.labkey.api.settings.AppProps;
 import org.labkey.api.settings.OptionalFeatureFlag;
@@ -245,7 +246,16 @@ public class ExperimentModule extends SpringModule
         addController("property", PropertyController.class);
         ExperimentService.setInstance(new ExperimentServiceImpl());
         SampleTypeService.setInstance(new SampleTypeServiceImpl());
-        DefaultValueService.setInstance(new DefaultValueServiceImpl());
+        DefaultValueServiceImpl defaultValueServiceImpl = new DefaultValueServiceImpl();
+        DefaultValueService.setInstance(defaultValueServiceImpl);
+        UserManager.addUserListener(new UserManager.UserListener()
+        {
+            @Override
+            public void userDeletedFromSite(User user)
+            {
+                defaultValueServiceImpl.clearDefaultValues(user);
+            }
+        });
         StorageProvisioner.setInstance(StorageProvisionerImpl.get());
         ExpLineageService.setInstance(new ExpLineageServiceImpl());
 
@@ -1151,6 +1161,7 @@ public class ExperimentModule extends SpringModule
             DataClassAttachmentExportImportTestCase.class,
             DataColorTable.TestCase.class,
             DataMapDiffColumnTestCase.class,
+            DefaultValueServiceImpl.TestCase.class,
             DomainImpl.TestCase.class,
             DomainUtil.LookupScopeTestCase.class,
             DomainPropertyImpl.TestCase.class,
