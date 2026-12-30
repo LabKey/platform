@@ -251,6 +251,7 @@ import org.labkey.core.admin.writer.SearchSettingsWriterFactory;
 import org.labkey.core.admin.writer.SecurityGroupWriterFactory;
 import org.labkey.core.analytics.AnalyticsController;
 import org.labkey.core.analytics.AnalyticsServiceImpl;
+import org.labkey.core.analytics.AnalyticsTrackingScriptTestCase;
 import org.labkey.core.attachment.AttachmentContainerListener;
 import org.labkey.core.attachment.AttachmentServiceImpl;
 import org.labkey.core.data.ContainerServiceImpl;
@@ -1508,6 +1509,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             AdminController.ImportFolderSourceScopingTestCase.class,
             AdminController.RevertFolderScopingTestCase.class,
             AllowListType.TestCase.class,
+            AnalyticsTrackingScriptTestCase.class,
             AttachmentServiceImpl.TestCase.class,
             ChatHistoryManager.TestCase.class,
             CoreController.TestCase.class,
