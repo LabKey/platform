@@ -35,6 +35,7 @@ import org.labkey.api.data.Results;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
+import org.labkey.api.data.queryprofiler.QueryCounter;
 import org.labkey.api.dataiterator.DataIteratorContext;
 import org.labkey.api.dataiterator.MapDataIterator;
 import org.labkey.api.exp.Identifiable;
@@ -51,6 +52,7 @@ import org.labkey.api.exp.api.ExpProtocol;
 import org.labkey.api.exp.api.ExpRun;
 import org.labkey.api.exp.api.ExpSampleType;
 import org.labkey.api.exp.api.ExperimentService;
+import org.labkey.api.exp.api.SampleTypeTestHelper;
 import org.labkey.api.exp.api.SampleTypeService;
 import org.labkey.api.exp.list.ListDefinition;
 import org.labkey.api.exp.list.ListService;
@@ -72,6 +74,7 @@ import org.labkey.api.security.User;
 import org.labkey.api.test.TestWhen;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.TestContext;
+import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.ViewBackgroundInfo;
 import org.labkey.api.view.ViewContext;
@@ -123,6 +126,73 @@ public class LineageTest extends ExpProvisionedTableTestHelper
     public void tearDown()
     {
         JunitUtil.deleteTestContainer();
+    }
+
+    @Test
+    public void testRunsUsingMaterialAndDescendants() throws Exception
+    {
+        final User user = TestContext.get().getUser();
+        final ExpSampleType st = SampleTypeTestHelper.create(c, user, "Descendants");
+        final ExperimentServiceImpl svc = ExperimentServiceImpl.get();
+
+        // Two generations of runs below each root: one run per generation, then four
+        final ExpMaterial narrow = createMaterial(st, "narrow", user);
+        final Set<ExpRun> narrowRuns = deriveTwoGenerations(st, narrow, 1, user);
+        final ExpMaterial wide = createMaterial(st, "wide", user);
+        final Set<ExpRun> wideRuns = deriveTwoGenerations(st, wide, 4, user);
+
+        final int narrowCount;
+        try (QueryCounter counter = new QueryCounter())
+        {
+            assertEquals(narrowRuns, svc.getRunsUsingMaterialAndDescendants(narrow.getRowId(), 1000));
+            narrowCount = counter.getCount();
+        }
+        try (QueryCounter counter = new QueryCounter())
+        {
+            assertEquals(wideRuns, svc.getRunsUsingMaterialAndDescendants(wide.getRowId(), 1000));
+            assertEquals("Query count should not depend on the number of runs: " + counter.getSql(), narrowCount, counter.getCount());
+        }
+
+        // A sample's own source run counts, along with everything else that run produced
+        final ExpMaterial leaf = st.getSample(c, "wide-0-child");
+        final ExpRun leafSource = leaf.getRun();
+        assertNotNull(leafSource);
+        assertEquals(Set.of(leafSource), svc.getRunsUsingMaterialAndDescendants(leaf.getRowId(), 1000));
+
+        // Over the limit after the first generation, so the second isn't looked up
+        assertEquals(4, svc.getRunsUsingMaterialAndDescendants(wide.getRowId(), 3).size());
+        assertEquals(8, svc.getRunsUsingMaterialAndDescendants(wide.getRowId(), 4).size());
+
+        final ExpMaterial unused = createMaterial(st, "unused", user);
+        assertEquals(Set.of(), svc.getRunsUsingMaterialAndDescendants(unused.getRowId(), 1000));
+    }
+
+    private ExpMaterial createMaterial(ExpSampleType st, String name, User user) throws Exception
+    {
+        SampleTypeTestHelper.insert(c, user, st, List.of(CaseInsensitiveHashMap.of("Name", name)));
+        return st.getSample(c, name);
+    }
+
+    private Set<ExpRun> deriveTwoGenerations(ExpSampleType st, ExpMaterial root, int runsPerGeneration, User user) throws Exception
+    {
+        final Set<ExpRun> runs = new HashSet<>();
+        for (int i = 0; i < runsPerGeneration; i++)
+        {
+            ExpMaterial parent = createMaterial(st, root.getName() + "-" + i, user);
+            ExpMaterial child = createMaterial(st, parent.getName() + "-child", user);
+            runs.add(derive(root, parent, user));
+            runs.add(derive(parent, child, user));
+        }
+        return runs;
+    }
+
+    private ExpRun derive(ExpMaterial input, ExpMaterial output, User user) throws Exception
+    {
+        ExpRun run = ExperimentServiceImpl.get().derive(Map.of(input, "Parent"), emptyMap(), Map.of(output, "Child"), emptyMap(),
+                new ViewBackgroundInfo(c, user, null), LogHelper.getLogger(LineageTest.class, "Lineage tests"));
+        // The walk must follow the same outputs that a populated run reports
+        assertEquals(List.of(output), run.getMaterialOutputs());
+        return run;
     }
 
     @Test

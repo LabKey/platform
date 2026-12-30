@@ -1204,38 +1204,8 @@ public class ExperimentController extends SpringActionController
         {
             VBox vbox = super.getView(form, errors);
 
-            List<ExpMaterial> materialsToInvestigate = new ArrayList<>();
-            final Set<ExpRun> successorRuns = new HashSet<>();
-            materialsToInvestigate.add(_material);
-            Set<ExpMaterial> investigatedMaterials = new HashSet<>();
-            do
-            {
-                // Query for all the next tier of materials at once - issue 45402
-                List<? extends ExpRun> followupRuns = ExperimentService.get().getRunsUsingMaterials(materialsToInvestigate);
-
-                // Mark this set as investigated and reset for the next cycle
-                investigatedMaterials.addAll(materialsToInvestigate);
-                materialsToInvestigate = new ArrayList<>();
-
-                for (ExpRun r : followupRuns)
-                {
-                    // Only expand the material outputs of the run if it's our first time visiting it
-                    if (successorRuns.add(r))
-                    {
-                        materialsToInvestigate.addAll(r.getMaterialOutputs());
-                    }
-                }
-
-                if (successorRuns.size() > 1000)
-                {
-                    // Give up - there may be a cycle or other problematic data
-                    break;
-                }
-
-                // Cull the ones we've already looked up
-                materialsToInvestigate.removeAll(investigatedMaterials);
-            }
-            while (!materialsToInvestigate.isEmpty());
+            // The limit guards against cycles and other problematic data
+            Set<ExpRun> successorRuns = ExperimentServiceImpl.get().getRunsUsingMaterialAndDescendants(_material.getRowId(), 1000);
 
             HtmlStringBuilder updateLinks = HtmlStringBuilder.of();
             ExpSampleType st = _material.getSampleType();

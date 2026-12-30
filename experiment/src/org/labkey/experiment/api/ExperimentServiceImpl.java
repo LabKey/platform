@@ -6099,6 +6099,49 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     }
 
     /**
+     * Get the runs that created or used a material, and those of every material descended from it. Queries once per
+     * generation, not per run.
+     * @param maxRuns don't look for another generation after finding more runs than this
+     */
+    public Set<ExpRun> getRunsUsingMaterialAndDescendants(long materialId, int maxRuns)
+    {
+        Set<ExpRun> runs = new HashSet<>();
+        Set<Long> investigatedIds = new HashSet<>();
+        Set<Long> idsToInvestigate = Set.of(materialId);
+
+        while (!idsToInvestigate.isEmpty() && runs.size() <= maxRuns)
+        {
+            investigatedIds.addAll(idsToInvestigate);
+
+            List<Long> newRunIds = new ArrayList<>();
+            for (ExpRunImpl run : getRunsUsingMaterials(idsToInvestigate))
+            {
+                if (runs.add(run))
+                    newRunIds.add(run.getRowId());
+            }
+
+            idsToInvestigate = getMaterialOutputIds(newRunIds);
+            idsToInvestigate.removeAll(investigatedIds);
+        }
+
+        return runs;
+    }
+
+    /** Get the RowIds of the runs' {@link ExpRun#getMaterialOutputs()}, without populating the runs */
+    private Set<Long> getMaterialOutputIds(Collection<Long> runIds)
+    {
+        if (runIds.isEmpty())
+            return new HashSet<>();
+
+        SQLFragment sql = SQLFragment.unsafe("SELECT DISTINCT mi.MaterialId FROM ").append(getTinfoMaterialInput(), "mi")
+                .unsafeAppend(" INNER JOIN ").append(getTinfoProtocolApplication(), "pa").unsafeAppend(" ON mi.TargetApplicationId = pa.RowId")
+                .unsafeAppend(" WHERE pa.CpasType = ").appendValue(ExperimentRunOutput)
+                .unsafeAppend(" AND pa.RunId ").append(getAppendInClause(runIds));
+
+        return new HashSet<>(new SqlSelector(getExpSchema(), sql).getArrayList(Long.class));
+    }
+
+    /**
      * Get sql IN clause using supplied ids
      * @param ids to include within parentheses
      * @return SQLFragment like: IN (1, 2, 3)
