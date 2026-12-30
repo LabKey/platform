@@ -283,7 +283,7 @@ public class XarReader extends AbstractXarImporter
     }
 
     /**
-     * GH Issue 1754: a sub-project's archive includes the project's types and assay designs that its runs use.
+     * GH Issue 1754: a subfolder's archive includes the project's types and assay designs that its runs use.
      * When true, those not found in the current folder resolve by name to the project's instead of being created.
      */
     public void setResolveTypesFromProject(boolean resolveTypesFromProject)

@@ -165,7 +165,7 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
                     xarContext = getXarContext(job, ctx);
                 }
 
-                // GH Issue 1754: a sub-project's archive can have data files for the project's types
+                // GH Issue 1754: a subfolder's archive can have data files for the project's types
                 Map<String, String> sampleTypeFiles = getDataFiles(xarDir, SampleTypeFolderWriter.SAMPLE_TYPE_PREFIX);
                 sampleTypes.addAll(getExistingSampleTypes(ctx, sampleTypeFiles, sampleTypes));
                 Map<String, String> dataClassFiles = getDataFiles(xarDir, DataClassFolderWriter.DATA_CLASS_PREFIX);
@@ -270,7 +270,7 @@ public abstract class AbstractExpFolderImporter implements FolderImporter
         return FileUtil.makeLegalName(type.getName() + ".tsv");
     }
 
-    /** The project that a sub-project belongs to, or null for a project */
+    /** The project that a subfolder belongs to, or null for a project */
     private static @Nullable Container getParentProject(Container c)
     {
         Container project = c.getProject();

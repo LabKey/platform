@@ -102,8 +102,8 @@ public abstract class AbstractExpFolderWriter extends BaseFolderWriter implement
     }
 
     /**
-     * GH Issue 1754: the project's types that a sub-project can have data for.
-     * Skips a type with the same name as one of the sub-project's own, since archives identify types by name.
+     * GH Issue 1754: the project's types that a subfolder can have data for.
+     * Skips a type with the same name as one of the subfolder's own, since archives identify types by name.
      */
     static <T extends ExpObject> List<T> getProjectTypes(Container c, User user, Logger log, Collection<T> folderTypes, Function<Container, Collection<? extends T>> typesFn)
     {

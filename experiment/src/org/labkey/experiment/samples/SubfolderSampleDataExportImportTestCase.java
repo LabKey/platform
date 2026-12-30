@@ -76,35 +76,35 @@ import static org.labkey.experiment.samples.SampleDataTestHelper.insertSample;
 import static org.labkey.experiment.samples.SampleDataTestHelper.insertSource;
 import static org.labkey.experiment.samples.SampleDataTestHelper.names;
 
-/** GH Issue 1754: round trips a sub-project's samples and sources whose types are defined in the project */
+/** GH Issue 1754: round trips a subfolder's samples and sources whose types are defined in the project */
 @TestTimeout(TestTimeout.DEFAULT * 5)
-public class SubProjectSampleDataExportImportTestCase extends Assert
+public class SubfolderSampleDataExportImportTestCase extends Assert
 {
-    private static final String SOURCE_PROJECT = "SubProjectSampleDataTest Source";
-    private static final String TARGET_PROJECT = "SubProjectSampleDataTest Target";
-    private static final String TARGET_WITHOUT_SAMPLE_TYPE = "SubProjectSampleDataTest No Sample Type";
-    private static final String TARGET_WITHOUT_DATA_CLASS = "SubProjectSampleDataTest No Data Class";
-    private static final String TARGET_WITHOUT_TYPES = "SubProjectSampleDataTest No Types";
-    private static final String TARGET_WITH_FOLDER_TYPES = "SubProjectSampleDataTest Folder Types";
-    private static final String TARGET_WITHOUT_FIELD = "SubProjectSampleDataTest No Field";
-    private static final String REQUIRED_PARENT_SOURCE_PROJECT = "SubProjectSampleDataTest Required Parent Source";
-    private static final String REQUIRED_PARENT_TARGET_PROJECT = "SubProjectSampleDataTest Required Parent Target";
-    private static final String LINEAGE_SOURCE_PROJECT = "SubProjectSampleDataTest Lineage Source";
-    private static final String LINEAGE_TARGET_PROJECT = "SubProjectSampleDataTest Lineage Target";
-    private static final String MISSING_PARENT_PROJECT = "SubProjectSampleDataTest Missing Parent";
-    private static final String REQUIRED_LINEAGE_SOURCE_PROJECT = "SubProjectSampleDataTest Required Lineage Source";
-    private static final String REQUIRED_LINEAGE_TARGET_PROJECT = "SubProjectSampleDataTest Required Lineage Target";
-    private static final String FAILED_FOLDER_PROJECT = "SubProjectSampleDataTest Failed Folder";
+    private static final String SOURCE_PROJECT = "SubfolderSampleDataTest Source";
+    private static final String TARGET_PROJECT = "SubfolderSampleDataTest Target";
+    private static final String TARGET_WITHOUT_SAMPLE_TYPE = "SubfolderSampleDataTest No Sample Type";
+    private static final String TARGET_WITHOUT_DATA_CLASS = "SubfolderSampleDataTest No Data Class";
+    private static final String TARGET_WITHOUT_TYPES = "SubfolderSampleDataTest No Types";
+    private static final String TARGET_WITH_FOLDER_TYPES = "SubfolderSampleDataTest Folder Types";
+    private static final String TARGET_WITHOUT_FIELD = "SubfolderSampleDataTest No Field";
+    private static final String REQUIRED_PARENT_SOURCE_PROJECT = "SubfolderSampleDataTest Required Parent Source";
+    private static final String REQUIRED_PARENT_TARGET_PROJECT = "SubfolderSampleDataTest Required Parent Target";
+    private static final String LINEAGE_SOURCE_PROJECT = "SubfolderSampleDataTest Lineage Source";
+    private static final String LINEAGE_TARGET_PROJECT = "SubfolderSampleDataTest Lineage Target";
+    private static final String MISSING_PARENT_PROJECT = "SubfolderSampleDataTest Missing Parent";
+    private static final String REQUIRED_LINEAGE_SOURCE_PROJECT = "SubfolderSampleDataTest Required Lineage Source";
+    private static final String REQUIRED_LINEAGE_TARGET_PROJECT = "SubfolderSampleDataTest Required Lineage Target";
+    private static final String FAILED_FOLDER_PROJECT = "SubfolderSampleDataTest Failed Folder";
     private static final List<String> PROJECTS = List.of(SOURCE_PROJECT, TARGET_PROJECT, TARGET_WITHOUT_SAMPLE_TYPE, TARGET_WITHOUT_DATA_CLASS, TARGET_WITHOUT_TYPES,
         TARGET_WITH_FOLDER_TYPES, TARGET_WITHOUT_FIELD, REQUIRED_PARENT_SOURCE_PROJECT, REQUIRED_PARENT_TARGET_PROJECT,
         LINEAGE_SOURCE_PROJECT, LINEAGE_TARGET_PROJECT, MISSING_PARENT_PROJECT, REQUIRED_LINEAGE_SOURCE_PROJECT, REQUIRED_LINEAGE_TARGET_PROJECT,
         FAILED_FOLDER_PROJECT);
-    private static final String SUB_PROJECT = "Sub";
-    private static final String SIBLING_SUB_PROJECT = "Zsibling";
+    private static final String SUBFOLDER = "Sub";
+    private static final String SIBLING_SUBFOLDER = "Zsibling";
 
-    private static final String SAMPLE_TYPE = "SubProjectDataSamples";
-    private static final String DATA_CLASS = "SubProjectDataSources";
-    private static final String OTHER_DATA_CLASS = "SubProjectDataOtherSources";
+    private static final String SAMPLE_TYPE = "SubfolderDataSamples";
+    private static final String DATA_CLASS = "SubfolderDataSources";
+    private static final String OTHER_DATA_CLASS = "SubfolderDataOtherSources";
     private static final String NOTES_FIELD = "Notes";
 
     private static final String PROJECT_SAMPLE = "ProjectSample";
@@ -123,10 +123,10 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
     private static final String PROJECT_SAMPLE_ALIQUOT = "ProjectSampleAliquot";
     private static final String ALIQUOT_OF_ALIQUOT = "AliquotOfAliquot";
     private static final String SAMPLE_WITH_CHILD_SOURCE = "SampleWithChildSource";
-    private static final String LOCKED_STATUS = "SubProjectDataLocked";
+    private static final String LOCKED_STATUS = "SubfolderDataLocked";
 
-    private static final Set<String> SUB_PROJECT_SOURCES = Set.of(SOURCE, CHILD_SOURCE);
-    private static final Set<String> SUB_PROJECT_SAMPLES = Set.of(SAMPLE, CHILD_SAMPLE, ALIQUOT, CHILD_OF_PROJECT_SAMPLE);
+    private static final Set<String> SUBFOLDER_SOURCES = Set.of(SOURCE, CHILD_SOURCE);
+    private static final Set<String> SUBFOLDER_SAMPLES = Set.of(SAMPLE, CHILD_SAMPLE, ALIQUOT, CHILD_OF_PROJECT_SAMPLE);
 
     private static User _user;
     private static MemoryVirtualFile _archive;
@@ -169,7 +169,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
     {
         assertTrue("add " + projectName + " to PROJECTS so that it gets deleted", PROJECTS.contains(projectName));
         Container project = ContainerManager.ensureContainer(projectName, _user);
-        return new Folders(project, ContainerManager.ensureContainer(project, SUB_PROJECT, _user));
+        return new Folders(project, ContainerManager.ensureContainer(project, SUBFOLDER, _user));
     }
 
     private static GWTPropertyDescriptor notesProperty()
@@ -334,7 +334,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
 
     private static void assertSources(Container c, ExpDataClass dataClass)
     {
-        assertEquals("sources in the sub-project", SUB_PROJECT_SOURCES, getSourceNames(c, dataClass));
+        assertEquals("sources in the subfolder", SUBFOLDER_SOURCES, getSourceNames(c, dataClass));
         assertEquals("sources in the project", Set.of(), getSourceNames(dataClass.getContainer(), dataClass));
 
         ExpData childSource = ExperimentService.get().getExpData(dataClass, CHILD_SOURCE);
@@ -363,7 +363,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
                 AbstractExpFolderWriter.XAR_RUNS_NAME), Set.copyOf(sourceDir.list()));
     }
 
-    /** The user exporting a sub-project may not be able to read the folders its parents are in */
+    /** The user exporting a subfolder may not be able to read the folders its parents are in */
     @Test
     public void parentDetailsAreNotExported() throws Exception
     {
@@ -398,7 +398,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
         assertNoTypes(target.sub());
         assertSources(target.sub(), dataClass);
 
-        assertEquals("samples in the sub-project", SUB_PROJECT_SAMPLES, getSampleNames(target.sub(), sampleType.getLSID()));
+        assertEquals("samples in the subfolder", SUBFOLDER_SAMPLES, getSampleNames(target.sub(), sampleType.getLSID()));
         assertEquals("samples in the project", Set.of(PROJECT_SAMPLE), getSampleNames(target.project(), sampleType.getLSID()));
         assertEquals(NOTES_FIELD + " of " + SAMPLE, "sample notes", new TableSelector(SampleTypeTestHelper.getTable(target.sub(), _user, sampleType).getColumn(NOTES_FIELD),
                 new SimpleFilter(FieldKey.fromParts("Name"), SAMPLE), null).getObject(String.class));
@@ -438,7 +438,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
         assertLogged(log, Level.ERROR, DataClassFolderWriter.DATA_CLASS_PREFIX + DATA_CLASS + ".tsv");
         assertNoTypes(target.sub());
         assertNoSources(target.sub());
-        assertEquals("samples in the sub-project", SUB_PROJECT_SAMPLES, getSampleNames(target.sub(), sampleType.getLSID()));
+        assertEquals("samples in the subfolder", SUBFOLDER_SAMPLES, getSampleNames(target.sub(), sampleType.getLSID()));
         assertNull("run for " + SAMPLE, getSample(target.sub(), sampleType, SAMPLE).getRun());
     }
 
@@ -467,8 +467,8 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
 
         assertEquals("errors logged by the import", List.of(), log.getMessages(Level.ERROR));
         assertNoTypes(target.project());
-        assertEquals("sources in the sub-project", SUB_PROJECT_SOURCES, getSourceNames(target.sub(), dataClass));
-        assertEquals("samples in the sub-project", SUB_PROJECT_SAMPLES, getSampleNames(target.sub(), sampleType.getLSID()));
+        assertEquals("sources in the subfolder", SUBFOLDER_SOURCES, getSourceNames(target.sub(), dataClass));
+        assertEquals("samples in the subfolder", SUBFOLDER_SAMPLES, getSampleNames(target.sub(), sampleType.getLSID()));
     }
 
     @Test
@@ -500,14 +500,14 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
         CapturingLogger log = importArchive(target.sub(), export(source.sub()));
 
         assertLogged(log, Level.ERROR, DataClassFolderWriter.DATA_CLASS_PREFIX + OTHER_DATA_CLASS + ".tsv");
-        assertEquals("sources in the sub-project", Set.of(CHILD_SOURCE), getSourceNames(target.sub(), dataClass));
+        assertEquals("sources in the subfolder", Set.of(CHILD_SOURCE), getSourceNames(target.sub(), dataClass));
     }
 
     @Test
     public void lineageBetweenFolders() throws Exception
     {
         Folders source = createFolders(LINEAGE_SOURCE_PROJECT);
-        Container sourceSibling = ContainerManager.ensureContainer(source.project(), SIBLING_SUB_PROJECT, _user);
+        Container sourceSibling = ContainerManager.ensureContainer(source.project(), SIBLING_SUBFOLDER, _user);
         ExpSampleType sourceType = createSampleType(source.project());
         insertSample(source.project(), sourceType, PROJECT_SAMPLE, Map.of());
         insertSample(source.sub(), sourceType, CHILD_OF_PROJECT_SAMPLE, Map.of(ExpMaterial.MATERIAL_INPUTS_PREFIX + SAMPLE_TYPE, PROJECT_SAMPLE));
@@ -515,7 +515,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
         insertSample(source.sub(), sourceType, ALIQUOT_OF_ALIQUOT, Map.of(ExpMaterial.ALIQUOTED_FROM_INPUT, PROJECT_SAMPLE_ALIQUOT));
         insertSample(source.sub(), sourceType, SIBLING_SAMPLE, Map.of());
         insertSample(source.sub(), sourceType, CHILD_OF_SIBLING_SAMPLE, Map.of(ExpMaterial.MATERIAL_INPUTS_PREFIX + SAMPLE_TYPE, SIBLING_SAMPLE));
-        // Only a move creates lineage between sibling sub-projects
+        // Only a move creates lineage between sibling subfolders
         SampleTypeService.get().moveSamples(List.of(getSample(source.sub(), sourceType, SIBLING_SAMPLE)), source.sub(), sourceSibling, _user, null, null);
         ExpMaterial lockedAliquot = getSample(source.sub(), sourceType, PROJECT_SAMPLE_ALIQUOT);
         lockedAliquot.setSampleStateId(createLockedStatus(source.project()).getRowId());
@@ -532,7 +532,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
         ExperimentServiceImpl.get().moveDataClassObjects(List.of(childSource), source.project(), source.sub(), _user, new BatchValidationException(), null, null);
 
         Folders target = createFolders(LINEAGE_TARGET_PROJECT);
-        Container sibling = ContainerManager.ensureContainer(target.project(), SIBLING_SUB_PROJECT, _user);
+        Container sibling = ContainerManager.ensureContainer(target.project(), SIBLING_SUBFOLDER, _user);
         ExpSampleType sampleType = createSampleType(target.project());
         createDataClass(target.project());
         createLockedStatus(target.project());
@@ -547,7 +547,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
         assertNoTypes(sibling);
         assertEquals("samples in the project", Set.of(PROJECT_SAMPLE, SAMPLE_WITH_CHILD_SOURCE), getSampleNames(target.project(), sampleType.getLSID()));
         assertEquals("samples in the sibling", Set.of(SIBLING_SAMPLE), getSampleNames(sibling, sampleType.getLSID()));
-        assertEquals("samples in the sub-project", Set.of(CHILD_OF_PROJECT_SAMPLE, PROJECT_SAMPLE_ALIQUOT, ALIQUOT_OF_ALIQUOT, CHILD_OF_SIBLING_SAMPLE),
+        assertEquals("samples in the subfolder", Set.of(CHILD_OF_PROJECT_SAMPLE, PROJECT_SAMPLE_ALIQUOT, ALIQUOT_OF_ALIQUOT, CHILD_OF_SIBLING_SAMPLE),
                 getSampleNames(target.sub(), sampleType.getLSID()));
 
         Map.of(
@@ -585,7 +585,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
 
         assertEquals("errors logged by the import", List.of(), log.getMessages(Level.ERROR));
         assertLogged(log, Level.WARN, PROJECT_SAMPLE);
-        assertEquals("samples in the sub-project", SUB_PROJECT_SAMPLES, getSampleNames(target.sub(), sampleType.getLSID()));
+        assertEquals("samples in the subfolder", SUBFOLDER_SAMPLES, getSampleNames(target.sub(), sampleType.getLSID()));
         assertEquals("samples in the project", Set.of(), getSampleNames(target.project(), sampleType.getLSID()));
         assertNull("run for " + CHILD_OF_PROJECT_SAMPLE, getSample(target.sub(), sampleType, CHILD_OF_PROJECT_SAMPLE).getRun());
         assertEquals("aliquot count of " + SAMPLE, 1, getSample(target.sub(), sampleType, SAMPLE).getAliquotCount());
@@ -596,7 +596,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
     public void failedFolderIsLeftOutOfFinalStep() throws Exception
     {
         Folders target = createFolders(FAILED_FOLDER_PROJECT);
-        Container sibling = ContainerManager.ensureContainer(target.project(), SIBLING_SUB_PROJECT, _user);
+        Container sibling = ContainerManager.ensureContainer(target.project(), SIBLING_SUBFOLDER, _user);
         createDataClass(target.project());
         ExpSampleType sampleType = createSampleType(target.project());
         insertSample(target.project(), sampleType, PROJECT_SAMPLE, Map.of());
@@ -629,7 +629,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
     {
         String childSource = "OtherSource";
         Folders source = createFolders(REQUIRED_LINEAGE_SOURCE_PROJECT);
-        Container sourceSibling = ContainerManager.ensureContainer(source.project(), SIBLING_SUB_PROJECT, _user);
+        Container sourceSibling = ContainerManager.ensureContainer(source.project(), SIBLING_SUBFOLDER, _user);
         createDataClass(source.project());
         createDataClass(source.project(), OTHER_DATA_CLASS);
         insertSource(source.project(), DATA_CLASS, SOURCE, Map.of());
@@ -637,7 +637,7 @@ public class SubProjectSampleDataExportImportTestCase extends Assert
         insertSource(sourceSibling, OTHER_DATA_CLASS, "Orphan", Map.of());
 
         Folders target = createFolders(REQUIRED_LINEAGE_TARGET_PROJECT);
-        Container sibling = ContainerManager.ensureContainer(target.project(), SIBLING_SUB_PROJECT, _user);
+        Container sibling = ContainerManager.ensureContainer(target.project(), SIBLING_SUBFOLDER, _user);
         createDataClass(target.project());
         ExpDataClass otherDataClass = createDataClass(target.project(), OTHER_DATA_CLASS);
         otherDataClass.setImportAliasMap(Map.of("Parent", Map.of("inputType", ExpData.DATA_INPUTS_PREFIX + DATA_CLASS, "required", true)));

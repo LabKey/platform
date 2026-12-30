@@ -183,7 +183,7 @@ import org.labkey.experiment.samples.SampleTimelineAuditProvider;
 import org.labkey.experiment.samples.SampleTimelineMetadataDisplayColumn;
 import org.labkey.experiment.samples.SampleTypeFolderImporter;
 import org.labkey.experiment.samples.SampleTypeFolderWriter;
-import org.labkey.experiment.samples.SubProjectSampleDataExportImportTestCase;
+import org.labkey.experiment.samples.SubfolderSampleDataExportImportTestCase;
 import org.labkey.experiment.security.DataClassDesignerRole;
 import org.labkey.experiment.security.SampleTypeDesignerRole;
 import org.labkey.experiment.types.TypesController;
@@ -1178,7 +1178,7 @@ public class ExperimentModule extends SpringModule
             SpecialCharacterMetricsMaintenanceTask.TestCase.class,
             StorageNameGenerator.TestCase.class,
             StorageProvisionerImpl.TestCase.class,
-            SubProjectSampleDataExportImportTestCase.class,
+            SubfolderSampleDataExportImportTestCase.class,
             UniqueValueCounterTestCase.class,
             XarReader.TestCase.class,
             XarTestPipelineJob.TestCase.class

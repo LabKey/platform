@@ -77,7 +77,7 @@ import static org.labkey.experiment.samples.SampleDataTestHelper.insertSource;
 import static org.labkey.experiment.samples.SampleDataTestHelper.names;
 
 /**
- * GH Issue 1754: round trips runs whose outputs are in a sub-project and whose parents and types are in the project.
+ * GH Issue 1754: round trips runs whose outputs are in a subfolder and whose parents and types are in the project.
  * The target folders already hold the types and rows, without lineage, as they would once every folder's data is imported.
  */
 @TestTimeout(TestTimeout.DEFAULT * 5)
@@ -90,7 +90,7 @@ public class CrossFolderRunXarTestCase extends Assert
 
     private static final String SOURCE_PROJECT = "CrossFolderRunXarTest Source";
     private static final String TARGET_PROJECT = "CrossFolderRunXarTest Target";
-    private static final String SUB_PROJECT = "Sub";
+    private static final String SUBFOLDER = "Sub";
 
     private static final String SAMPLE_TYPE = "CrossFolderSamples";
     private static final String SOURCE_ONLY_SAMPLE_TYPE = "CrossFolderSourceOnlySamples";
@@ -119,9 +119,9 @@ public class CrossFolderRunXarTestCase extends Assert
 
         JunitUtil.deleteProjects(List.of(SOURCE_PROJECT, TARGET_PROJECT));
         Container sourceProject = ContainerManager.ensureContainer(SOURCE_PROJECT, _user);
-        _sourceSub = ContainerManager.ensureContainer(sourceProject, SUB_PROJECT, _user);
+        _sourceSub = ContainerManager.ensureContainer(sourceProject, SUBFOLDER, _user);
         _targetProject = ContainerManager.ensureContainer(TARGET_PROJECT, _user);
-        _targetSub = ContainerManager.ensureContainer(_targetProject, SUB_PROJECT, _user);
+        _targetSub = ContainerManager.ensureContainer(_targetProject, SUBFOLDER, _user);
 
         _sourceSampleType = createTypesAndParents(sourceProject);
         ExpSampleType sourceOnlyType = SampleTypeTestHelper.create(sourceProject, _user, SOURCE_ONLY_SAMPLE_TYPE);
@@ -239,9 +239,9 @@ public class CrossFolderRunXarTestCase extends Assert
     private static List<String> findTypeProblems()
     {
         List<String> problems = new ArrayList<>();
-        addProblem(problems, "sample types created in the sub-project", Set.of(), names(SampleTypeService.get().getSampleTypes(_targetSub, false)));
-        addProblem(problems, "data classes created in the sub-project", Set.of(), names(ExperimentService.get().getDataClasses(_targetSub, false)));
-        addProblem(problems, "domains created in the sub-project", Set.of(),
+        addProblem(problems, "sample types created in the subfolder", Set.of(), names(SampleTypeService.get().getSampleTypes(_targetSub, false)));
+        addProblem(problems, "data classes created in the subfolder", Set.of(), names(ExperimentService.get().getDataClasses(_targetSub, false)));
+        addProblem(problems, "domains created in the subfolder", Set.of(),
                 PropertyService.get().getDomains(_targetSub).stream().map(Domain::getName).collect(Collectors.toSet()));
         return problems;
     }
@@ -295,7 +295,7 @@ public class CrossFolderRunXarTestCase extends Assert
         }
     }
 
-    /** The reader exactly as folder import calls it for a sub-project */
+    /** The reader exactly as folder import calls it for a subfolder */
     @Test
     public void archiveTypesResolveToProject() throws Exception
     {
@@ -357,7 +357,7 @@ public class CrossFolderRunXarTestCase extends Assert
         createPlateDesign(_targetProject, "OtherPlate", "plate2");
 
         importRuns(export(samePlate), false);
-        assertNull("design created in the sub-project", ExperimentServiceImpl.get().getExpProtocol(_targetSub, "SamePlate"));
+        assertNull("design created in the subfolder", ExperimentServiceImpl.get().getExpProtocol(_targetSub, "SamePlate"));
 
         byte[] otherPlateXar = export(otherPlate);
         assertThrows(ExperimentException.class, () -> importRuns(otherPlateXar, false));
@@ -390,7 +390,7 @@ public class CrossFolderRunXarTestCase extends Assert
         createParameterDesign(_targetProject, "DifferentParameter", "other value");
 
         importRuns(export(same), false);
-        assertNull("design created in the sub-project", ExperimentServiceImpl.get().getExpProtocol(_targetSub, "SameParameter"));
+        assertNull("design created in the subfolder", ExperimentServiceImpl.get().getExpProtocol(_targetSub, "SameParameter"));
 
         byte[] differentXar = export(different);
         assertThrows(ExperimentException.class, () -> importRuns(differentXar, false));
