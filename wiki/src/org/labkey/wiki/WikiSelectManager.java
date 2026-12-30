@@ -20,8 +20,10 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.announcements.CommSchema;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.Sort;
+import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.User;
@@ -38,6 +40,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /*
 * User: adam
@@ -268,46 +271,51 @@ public class WikiSelectManager
         if (null == wiki.getEntityId())
             return null;
 
-        WikiVersion[] versions = getAllVersions(wiki);
-        WikiVersion wikiversion = null;
-
-        for (WikiVersion v : versions)
-        {
-            if (v.getVersion() == version)
-            {
-                wikiversion = v;
-                break;
-            }
-        }
-
-        if (null == wikiversion)
-            return null;
-
-        return wikiversion;
+        SimpleFilter filter = getVersionsFilter(wiki).addCondition(FieldKey.fromParts("version"), version);
+        return new TableSelector(CommSchema.getInstance().getTableInfoPageVersions(), filter, null).getObject(WikiVersion.class);
     }
 
-    public static WikiVersion[] getAllVersions(Wiki wiki)
+    private static SimpleFilter getVersionsFilter(Wiki wiki)
     {
         //fail if wiki has no entityid
         if (null == wiki.getEntityId())
             throw new IllegalStateException("Cannot retrieve version for non-existent wiki page.");
 
+        return new SimpleFilter(FieldKey.fromParts("pageentityid"), wiki.getEntityId());
+    }
+
+    /** Loads the body of every version, which can be very large. Prefer {@link #getVersionSummaries} when bodies aren't needed. */
+    public static WikiVersion[] getAllVersions(Wiki wiki)
+    {
         return new TableSelector(CommSchema.getInstance().getTableInfoPageVersions(),
-                new SimpleFilter(FieldKey.fromParts("pageentityid"), wiki.getEntityId()),
+                getVersionsFilter(wiki),
                 new Sort("pageentityid,version")).getArray(WikiVersion.class);
+    }
+
+    /** All versions in ascending order, with only the version, created, and createdBy properties populated */
+    public static List<WikiVersion> getVersionSummaries(Wiki wiki)
+    {
+        TableSelector selector = new TableSelector(CommSchema.getInstance().getTableInfoPageVersions(),
+                Set.of("Version", "Created", "CreatedBy"),
+                getVersionsFilter(wiki),
+                new Sort("version"));
+
+        // Summaries are small, so stream to avoid the large collection warning that getArrayList() logs
+        try (Stream<WikiVersion> stream = selector.uncachedStream(WikiVersion.class))
+        {
+            return stream.toList();
+        }
     }
 
     public static int getVersionCount(Wiki wiki)
     {
-        return getAllVersions(wiki).length;
+        return (int) new TableSelector(CommSchema.getInstance().getTableInfoPageVersions(), getVersionsFilter(wiki), null).getRowCount();
     }
 
     public static int getNextVersionNumber(Wiki wiki)
     {
-        WikiVersion[] versions = getAllVersions(wiki);
-        //get last wiki version inserted
-        //note: this will break if an existing version between 0 and n is deleted
-        WikiVersion wikiversion = versions[versions.length - 1];
-        return wikiversion.getVersion() + 1;
+        SQLFragment sql = SQLFragment.unsafe("SELECT COALESCE(MAX(Version), 0) + 1 FROM ").append(CommSchema.getInstance().getTableInfoPageVersions(), "pv").unsafeAppend(" ");
+        sql.append(getVersionsFilter(wiki).getSQLFragment(CommSchema.getInstance().getSchema().getSqlDialect()));
+        return new SqlSelector(CommSchema.getInstance().getSchema(), sql).getObject(Integer.class);
     }
 }

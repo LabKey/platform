@@ -27,6 +27,7 @@
 <%@ page import="org.labkey.wiki.WikiManager" %>
 <%@ page import="org.labkey.wiki.WikiSelectManager" %>
 <%@ page import="org.labkey.wiki.model.WikiVersion" %>
+<%@ page import="java.util.List" %>
 <%@ taglib prefix="labkey" uri="http://www.labkey.org/taglib" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
 <%
@@ -78,16 +79,15 @@ else
             <td align="right">
 <%
 
-        WikiVersion[] versions = WikiSelectManager.getAllVersions(bean.wiki);
+        List<WikiVersion> versions = WikiSelectManager.getVersionSummaries(bean.wiki);
 
-        if (versions.length > 1)
+        if (versions.size() > 1)
         {
             MenuButton compare = new MenuButton("Compare With ...");
             ActionURL baseCompareURL = bean.compareLink.addParameter("version1", nCurVersion);
 
-            for (int i = versions.length - 1; i >= 0; i--)
+            for (WikiVersion v : versions.reversed())
             {
-                WikiVersion v = versions[i];
                 int n = v.getVersion();
                 User author = UserManager.getUser(v.getCreatedBy());
 
