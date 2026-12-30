@@ -122,7 +122,7 @@ public class PdLookupForeignKey extends AbstractForeignKey
             "users".equalsIgnoreCase(lookupQuery);
     }
 
-    /** The lookup of a User-typed property. Resolves every user, while input choices stay limited to core.Users. */
+    /** Marks a User-typed property's lookup, so search-all filters and linked schemas keep treating it as a property lookup and not as a built-in user column such as CreatedBy. */
     public static class UserForeignKey extends UserIdQueryForeignKey
     {
         private UserForeignKey(QuerySchema sourceSchema, boolean includeAllUsers)
