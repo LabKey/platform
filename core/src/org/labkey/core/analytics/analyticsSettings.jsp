@@ -52,6 +52,12 @@
                     This doesn't limit the link URLs, form URLs, and search terms that Google Analytics collects through Enhanced
                     Measurement, which you can turn off in your Google Analytics property.
                 </p>
+                <p>
+                    <strong>NOTE:</strong> Enhanced Measurement can also report full page URLs, including folder paths, when a page
+                    changes the browser's history, such as when browsing WebDAV folders. To prevent this, edit your web data
+                    stream's Enhanced Measurement settings in Google Analytics. Under "Page views", show the advanced settings and
+                    turn off "Page changes based on browser history events".
+                </p>
             </td>
         </tr>
         <tr>

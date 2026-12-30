@@ -258,6 +258,7 @@ public class AnalyticsServiceImpl implements AnalyticsService
      * Overrides the page fields in every event and config command, since an event's own values win over the config's.
      * The exception is the title of an app's page_view, which is the generic analyticsTitle from @labkey/premium's Page.
      * gtag.js only processes dataLayer entries that are arguments objects, hence push().
+     * Object.assign isn't available in the Rhino engine that AnalyticsTrackingScriptTestCase runs this in.
      */
     private static final String GA4_TRACKING_SCRIPT_TEMPLATE =
             """

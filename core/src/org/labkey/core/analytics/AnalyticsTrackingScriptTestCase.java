@@ -24,13 +24,10 @@ import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.analytics.AnalyticsService;
 import org.labkey.api.data.Container;
-import org.labkey.api.data.ContainerManager;
 import org.labkey.api.portal.ProjectUrls;
 import org.labkey.api.query.QueryUrls;
 import org.labkey.api.security.Group;
-import org.labkey.api.security.MutableSecurityPolicy;
 import org.labkey.api.security.SecurityManager;
-import org.labkey.api.security.SecurityPolicyManager;
 import org.labkey.api.security.permissions.AbstractContainerScopingTest;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.ReaderRole;
@@ -47,7 +44,6 @@ import org.labkey.core.webdav.DavController;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.ContextFactory;
 import org.mozilla.javascript.Scriptable;
-import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -94,19 +90,9 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
         _savedStatus = svc.getTrackingStatus();
 
         Group guests = Objects.requireNonNull(SecurityManager.getGroup(Group.groupGuests));
-        _public = getSharedContainer("Public");
-        _restricted = _public.getChild(RESTRICTED_NAME);
-        if (null == _restricted)
-        {
-            grantRole(guests, _public, ReaderRole.class);
-
-            // Deleted along with its parent
-            _restricted = ContainerManager.createContainer(_public, RESTRICTED_NAME, getAdmin());
-            // Non-empty, so the folder doesn't inherit the parent's policy
-            MutableSecurityPolicy policy = new MutableSecurityPolicy(_restricted);
-            policy.addRoleAssignment(getAdmin(), ReaderRole.class);
-            SecurityPolicyManager.savePolicyForTests(policy, getAdmin());
-        }
+        _public = createContainer("Public");
+        grantRole(guests, _public, ReaderRole.class);
+        _restricted = createRestrictedContainer(RESTRICTED_NAME);
         assertTrue(_public.hasPermission(guests, ReadPermission.class));
         assertFalse(_restricted.hasPermission(guests, ReadPermission.class));
 
@@ -134,10 +120,8 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
                 assertEquals(message, !appView, dataLayer.config().getBoolean("send_page_view"));
                 for (Report report : dataLayer.reports(page))
                 {
-                    assertEquals(message + ", " + report.event() + ": page_location", redactedLocation(page, c), report.location());
                     String title = appView && "page_view".equals(report.event()) ? APP_TITLE : redactedTitle(page);
-                    assertEquals(message + ", " + report.event() + ": page_title", title, report.title());
-                    assertEquals(message + ", " + report.event() + ": page_referrer", EXTERNAL_ORIGIN, Strings.CS.removeEnd(report.referrer(), "/"));
+                    assertEquals(message, new Report(report.event(), redactedLocation(page, c), title, EXTERNAL_ORIGIN), report);
                 }
                 assertEquals(message + ": other parameters are kept", FILE_NAME, dataLayer.events().getLast().getString("fileName"));
             }
@@ -156,12 +140,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
         {
             String location = redactedLocation(page, null);
             for (Report report : load(page, APP_PAGE_VIEW, EVENT_WITHOUT_PARAMETERS, EVENT_WITH_PAGE_FIELDS).reports(page))
-            {
-                String message = page.href() + ", " + report.event();
-                assertEquals(message + ": page_location", location, report.location());
-                assertEquals(message + ": page_referrer", EXTERNAL_ORIGIN, Strings.CS.removeEnd(report.referrer(), "/"));
-                assertEquals(message + ": page_title", redactedTitle(page), report.title());
-            }
+                assertEquals(page.href(), new Report(report.event(), location, redactedTitle(page), EXTERNAL_ORIGIN), report);
         }
     }
 
@@ -183,7 +162,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
         {
             Page page = actionPage(beginUrl(_public), c.referrer(), false);
             for (Report report : load(page, APP_PAGE_VIEW, EVENT_WITHOUT_PARAMETERS).reports(page))
-                assertEquals("Referrer " + c.referrer() + ", " + report.event(), c.expected(), Strings.CS.removeEnd(report.referrer(), "/"));
+                assertEquals("Referrer " + c.referrer() + ", " + report.event(), c.expected(), report.referrer());
         }
     }
 
@@ -243,20 +222,12 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
         return new Page(context, url.getURIString() + "#/samples/P-1234", referrer);
     }
 
-    /** Mirrors the request and context that WebdavServlet sets up, which has the root container instead of the listed one */
+    /** WebdavServlet's context has the root container instead of the listed one */
     private Page webdavPage(Container c)
     {
         String path = WebdavService.getPath().append(c.getParsedPath()).toString("/", "/");
-        ViewContext context = createContext(new ActionURL(DavController.name, "get", null).addParameter("path", path), EXTERNAL_REFERRER);
-        String href = webdavUrl(c);
-
-        MockHttpServletRequest request = (MockHttpServletRequest) context.getRequestOrThrow();
-        request.setRequestURI(href.substring(beginUrl(c).getBaseServerURI().length()));
-        request.setServletPath("/" + WebdavService.getServletPath());
-        request.setPathInfo(path.substring(request.getServletPath().length()));
-        request.setAttribute(ViewServlet.ORIGINAL_URL_STRING, href);
-
-        return new Page(context, href, EXTERNAL_REFERRER);
+        ActionURL url = new ActionURL(DavController.name, "get", null).addParameter("path", path);
+        return new Page(createContext(url, EXTERNAL_REFERRER), webdavUrl(c), EXTERNAL_REFERRER);
     }
 
     private ViewContext createContext(ActionURL url, String referrer)
@@ -276,7 +247,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
         }
     }
 
-    /** The page fields GA4 records for one event */
+    /** The page fields GA4 records for one event, without the referrer's trailing slash */
     private record Report(String event, String location, String title, String referrer) {}
 
     /** @param config parameters of the config command, which apply to every event that doesn't set its own */
@@ -296,7 +267,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
             return new Report(name,
                 value("page_location", params, page.href()),
                 value("page_title", params, DOCUMENT_TITLE),
-                value("page_referrer", params, page.referrer()));
+                Strings.CS.removeEnd(value("page_referrer", params, page.referrer()), "/"));
         }
 
         private String value(String field, JSONObject params, String browserValue)
@@ -340,15 +311,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
 
     private static String evaluate(Page page, String script)
     {
-        URIParts uri = URIParts.of(page.href());
-        JSONObject location = new JSONObject(Map.of(
-            "href", page.href(),
-            "origin", uri.origin(),
-            "protocol", uri.protocol(),
-            "host", uri.host(),
-            "pathname", uri.pathname(),
-            "search", uri.search(),
-            "hash", uri.hash()));
+        JSONObject location = new JSONObject(Map.of("href", page.href(), "origin", ActionURL.getBaseServerURL()));
         String browser = "var window = this;\n" +
             "var location = " + location + ";\n" +
             "location.toString = function() { return this.href; };\n" +
@@ -369,24 +332,6 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
         finally
         {
             Context.exit();
-        }
-    }
-
-    /** The parts of window.location, which keep their delimiters and are never null, unlike java.net.URI's */
-    private record URIParts(String protocol, String host, String pathname, String search, String hash)
-    {
-        private static final Pattern URL = Pattern.compile("(https?:)//([^/?#]+)([^?#]*)(\\?[^#]*)?(#.*)?");
-
-        static URIParts of(String href)
-        {
-            Matcher m = URL.matcher(href);
-            assertTrue(href, m.matches());
-            return new URIParts(m.group(1), m.group(2), m.group(3), m.group(4) == null ? "" : m.group(4), m.group(5) == null ? "" : m.group(5));
-        }
-
-        String origin()
-        {
-            return protocol + "//" + host;
         }
     }
 }
