@@ -24,6 +24,8 @@ import org.junit.Test;
 import org.labkey.api.admin.FolderImportContext;
 import org.labkey.api.admin.StaticLoggerGetter;
 import org.labkey.api.assay.AbstractTsvAssayProvider;
+import org.labkey.api.assay.AssayDomainService;
+import org.labkey.api.assay.AssayService;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DbScope;
@@ -34,6 +36,7 @@ import org.labkey.api.exp.PropertyType;
 import org.labkey.api.exp.ProtocolParameter;
 import org.labkey.api.exp.api.ExpData;
 import org.labkey.api.exp.api.ExpDataClass;
+import org.labkey.api.exp.api.ExpExperiment;
 import org.labkey.api.exp.api.ExpMaterial;
 import org.labkey.api.exp.api.ExpObject;
 import org.labkey.api.exp.api.ExpProtocol;
@@ -45,6 +48,7 @@ import org.labkey.api.exp.api.SampleTypeTestHelper;
 import org.labkey.api.exp.property.Domain;
 import org.labkey.api.exp.property.PropertyService;
 import org.labkey.api.exp.xar.LSIDRelativizer;
+import org.labkey.api.gwt.client.assay.model.GWTProtocol;
 import org.labkey.api.pipeline.PipeRoot;
 import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.security.User;
@@ -241,9 +245,13 @@ public class CrossFolderRunXarTestCase extends Assert
         List<String> problems = new ArrayList<>();
         addProblem(problems, "sample types created in the subfolder", Set.of(), names(SampleTypeService.get().getSampleTypes(_targetSub, false)));
         addProblem(problems, "data classes created in the subfolder", Set.of(), names(ExperimentService.get().getDataClasses(_targetSub, false)));
-        addProblem(problems, "domains created in the subfolder", Set.of(),
-                PropertyService.get().getDomains(_targetSub).stream().map(Domain::getName).collect(Collectors.toSet()));
+        addProblem(problems, "domains created in the subfolder", Set.of(), domainNames(_targetSub));
         return problems;
+    }
+
+    private static Set<String> domainNames(Container c)
+    {
+        return PropertyService.get().getDomains(c).stream().map(Domain::getName).collect(Collectors.toSet());
     }
 
     private static List<String> findLineageProblems(String outputName, Set<Long> materialParents, Set<Long> dataParents)
@@ -443,6 +451,144 @@ public class CrossFolderRunXarTestCase extends Assert
             problems.addAll(findLineageProblems(CHILD_OF_SAMPLE, parentSample(), Set.of()));
             if (getSample(_targetSub, _targetSampleType, CHILD_OF_UNKNOWN_TYPE).getRun() != null)
                 problems.add(CHILD_OF_UNKNOWN_TYPE + " should not have a run");
+            assertNoProblems(problems);
+        }
+    }
+
+    private static ExpProtocol createAssayDesign(String name) throws Exception
+    {
+        AssayDomainService service = AssayService.get().createAssayDomainService(_user, _sourceSub);
+        GWTProtocol design = service.getAssayTemplate("General");
+        design.setName(name);
+        service.saveChanges(design, true);
+        ExpProtocol protocol = ExperimentServiceImpl.get().getExpProtocol(_sourceSub, name);
+        assertNotNull("expected assay design " + name, protocol);
+        return protocol;
+    }
+
+    /** Each run is in a batch of its own, as it would be when imported through the UI */
+    private static ExpRun createAssayRun(ExpProtocol design, String name, ExpMaterial input) throws Exception
+    {
+        PipeRoot pipeRoot = PipelineService.get().findPipelineRoot(_sourceSub);
+        assertNotNull("expected a pipeline root for " + _sourceSub.getPath(), pipeRoot);
+
+        ExpRun run = ExperimentService.get().createExperimentRun(_sourceSub, name);
+        run.setProtocol(design);
+        run.setFilePathRoot(pipeRoot.getRootFileLike());
+        run = ExperimentService.get().saveSimpleExperimentRun(run, Map.of(input, "Sample"), Map.of(), Map.of(), Map.of(), Map.of(),
+                new ViewBackgroundInfo(_sourceSub, _user, null), LOG, false);
+
+        ExpExperiment batch = ExperimentService.get().createExpExperiment(_sourceSub, batchName(design, name));
+        batch.setBatchProtocol(design);
+        batch.save(_user);
+        batch.addRuns(_user, run);
+        return run;
+    }
+
+    /** A batch's LSID comes from its name, so the name has to be unique in the folder */
+    private static String batchName(ExpProtocol design, String runName)
+    {
+        return design.getName() + " " + runName;
+    }
+
+    private static byte[] exportAssay(ExpProtocol design, ExpRun... runs) throws Exception
+    {
+        XarExportSelection selection = new XarExportSelection();
+        selection.addProtocolIds(design.getRowId());
+        selection.addRuns(List.of(runs));
+        return export(selection);
+    }
+
+    private static List<? extends ExpRun> getImportedRuns(ExpProtocol sourceDesign)
+    {
+        ExpProtocol design = ExperimentServiceImpl.get().getExpProtocol(_targetSub, sourceDesign.getName());
+        assertNotNull("expected assay design " + sourceDesign.getName() + " in " + _targetSub.getPath(), design);
+        return ExperimentService.get().getExpRuns(_targetSub, design, null);
+    }
+
+    /** Expects the design, its domains, and only these runs and their batches */
+    private static List<String> findAssayProblems(ExpProtocol sourceDesign, String... runNames)
+    {
+        ExpProtocol design = ExperimentServiceImpl.get().getExpProtocol(_targetSub, sourceDesign.getName());
+        if (design == null)
+            return List.of("The assay design wasn't imported");
+
+        List<String> problems = new ArrayList<>();
+        addProblem(problems, "sample types created in the subfolder", Set.of(), names(SampleTypeService.get().getSampleTypes(_targetSub, false)));
+        addProblem(problems, "domains created in the subfolder",
+                domainNames(_sourceSub).stream().filter(name -> name.startsWith(sourceDesign.getName() + " ")).collect(Collectors.toSet()), domainNames(_targetSub));
+        addProblem(problems, "design steps", sourceDesign.getSteps().size(), design.getSteps().size());
+        addProblem(problems, "runs", Set.of(runNames), names(ExperimentService.get().getExpRuns(_targetSub, design, null)));
+        addProblem(problems, "batches", Set.of(runNames).stream().map(name -> batchName(sourceDesign, name)).collect(Collectors.toSet()), names(design.getBatches(_targetSub)));
+        return problems;
+    }
+
+    private static @NotNull ExpMaterial getSourceProjectSample(String sampleType, String name)
+    {
+        Container sourceProject = _sourceSub.getProject();
+        assertNotNull("expected a project for " + _sourceSub.getPath(), sourceProject);
+        return getSample(sourceProject, SampleTypeService.get().getSampleType(sourceProject, sampleType), name);
+    }
+
+    /** An assay run whose sample type is missing is skipped, without its batch, and the other runs still load */
+    @Test
+    public void missingTypeSkipsAssayRun() throws Exception
+    {
+        ExpProtocol design = createAssayDesign("MixedAssay");
+        byte[] xar = exportAssay(design,
+                createAssayRun(design, "Skipped", getSourceProjectSample(SOURCE_ONLY_SAMPLE_TYPE, UNKNOWN_TYPE_PARENT)),
+                createAssayRun(design, "Loaded", getSourceProjectSample(SAMPLE_TYPE, PARENT_SAMPLE)));
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+
+            List<String> problems = new ArrayList<>(findAssayProblems(design, "Loaded"));
+            for (ExpRun run : getImportedRuns(design))
+                addProblem(problems, run.getName() + " input sample RowIds", parentSample(), rowIds(run.getMaterialInputs().keySet()));
+            assertNoProblems(problems);
+        }
+    }
+
+    @Test
+    public void assayDesignLoadsWithoutItsRuns() throws Exception
+    {
+        ExpProtocol design = createAssayDesign("SkippedAssay");
+        byte[] xar = exportAssay(design, createAssayRun(design, "Skipped", getSourceProjectSample(SOURCE_ONLY_SAMPLE_TYPE, UNKNOWN_TYPE_PARENT)));
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+            assertNoProblems(findAssayProblems(design));
+        }
+    }
+
+    @Test
+    public void assayDesignWithoutRunsLoads() throws Exception
+    {
+        ExpProtocol design = createAssayDesign("UnusedAssay");
+        byte[] xar = exportAssay(design);
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+            assertNoProblems(findAssayProblems(design));
+        }
+    }
+
+    /** A material without a sample type isn't missing anything, so it's created as usual */
+    @Test
+    public void plainMaterialDoesNotSkipAssayRun() throws Exception
+    {
+        ExpMaterial material = ExperimentService.get().createExpMaterial(_sourceSub,
+                new Lsid(ExpMaterial.DEFAULT_CPAS_TYPE, "Folder-" + _sourceSub.getRowId(), "PlainMaterial").toString(), "PlainMaterial");
+        material.save(_user);
+        ExpProtocol design = createAssayDesign("PlainMaterialAssay");
+        byte[] xar = exportAssay(design, createAssayRun(design, "Loaded", material));
+        try (DbScope.Transaction _ = beginRolledBackImport())
+        {
+            importRuns(xar, true);
+
+            List<String> problems = new ArrayList<>(findAssayProblems(design, "Loaded"));
+            for (ExpRun run : getImportedRuns(design))
+                addProblem(problems, run.getName() + " inputs", Set.of("PlainMaterial"), names(run.getMaterialInputs().keySet()));
             assertNoProblems(problems);
         }
     }

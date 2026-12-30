@@ -301,7 +301,8 @@ public class XarReader extends AbstractXarImporter
 
     /**
      * GH Issue 1754: when true, only loads the runs whose samples and sources all exist already, in any folder, and
-     * logs why others were skipped. Never creates sample types, data classes, samples or sources.
+     * logs why others were skipped. Never creates sample types, data classes, or their samples or sources.
+     * Assay designs load either way.
      */
     public void setLinkExistingOnly(boolean linkExistingOnly)
     {
@@ -516,19 +517,16 @@ public class XarReader extends AbstractXarImporter
                 _linker.link();
                 _loadedSampleTypes.addAll(_linker.getSampleTypes());
                 _loadedDataClasses.addAll(_linker.getDataClasses());
-                if (_linker.getRuns().isEmpty())
+                if (!_linker.hasContentToLoad())
                 {
                     transaction.commit();
                     return;
                 }
             }
 
-            ExperimentArchiveType.ExperimentRuns experimentRuns = _experimentArchive.getExperimentRuns();
+            List<ExperimentRunType> runs = getRunsToLoad();
             // Start by clearing out existing things that we're going to be importing
-            if (experimentRuns != null)
-            {
-                deleteExistingExperimentRuns(experimentRuns);
-            }
+            deleteExistingExperimentRuns(runs);
 
             ExperimentArchiveType.ProtocolActionDefinitions actionDefs = _experimentArchive.getProtocolActionDefinitions();
             if (actionDefs != null)
@@ -543,11 +541,14 @@ public class XarReader extends AbstractXarImporter
             }
 
             ExperimentArchiveType.DomainDefinitions domainDefs = _experimentArchive.getDomainDefinitions();
-            if (domainDefs != null && _linker == null)
+            if (domainDefs != null)
             {
                 Map<String, Domain> projectTypeDomains = getProjectTypeDomains();
                 for (DomainDescriptorType domain : _experimentArchive.getDomainDefinitions().getDomainArray())
                 {
+                    if (_linker != null && _linker.isTypeDomain(domain))
+                        continue;
+
                     Domain projectDomain = projectTypeDomains.get(domain.getDomainURI());
                     if (projectDomain == null)
                         loadDomain(domain);
@@ -591,6 +592,9 @@ public class XarReader extends AbstractXarImporter
 
             for (ExperimentType exp : _experimentArchive.getExperimentArray())
             {
+                if (_linker != null && _linker.isSkippedBatch(exp))
+                    continue;
+
                 loadExperiment(exp);
                 getLog().debug("Experiment/Run group import complete");
             }
@@ -625,13 +629,9 @@ public class XarReader extends AbstractXarImporter
                 getLog().debug("Starting input import complete");
             }
 
-            if (experimentRuns != null)
+            for (ExperimentRunType experimentRun : runs)
             {
-                List<ExperimentRunType> runs = _linker == null ? Arrays.asList(experimentRuns.getExperimentRunArray()) : _linker.getRuns();
-                for (ExperimentRunType experimentRun : runs)
-                {
-                    loadExperimentRun(experimentRun, startingMaterials, startingData);
-                }
+                loadExperimentRun(experimentRun, startingMaterials, startingData);
             }
 
             if (_folderImportContext != null)
@@ -1133,9 +1133,18 @@ public class XarReader extends AbstractXarImporter
         }
     }
 
-    private void deleteExistingExperimentRuns(ExperimentArchiveType.ExperimentRuns experimentRuns) throws ExperimentException
+    private List<ExperimentRunType> getRunsToLoad()
     {
-        for (ExperimentRunType experimentRun : experimentRuns.getExperimentRunArray())
+        if (_linker != null)
+            return _linker.getRuns();
+
+        ExperimentArchiveType.ExperimentRuns experimentRuns = _experimentArchive.getExperimentRuns();
+        return experimentRuns == null ? Collections.emptyList() : Arrays.asList(experimentRuns.getExperimentRunArray());
+    }
+
+    private void deleteExistingExperimentRuns(List<ExperimentRunType> runs) throws ExperimentException
+    {
+        for (ExperimentRunType experimentRun : runs)
         {
             String runLSID = LsidUtils.resolveLsidFromTemplate(experimentRun.getAbout(), getRootContext(), ExpRun.DEFAULT_CPAS_TYPE, ExpRun.DEFAULT_CPAS_TYPE);
 

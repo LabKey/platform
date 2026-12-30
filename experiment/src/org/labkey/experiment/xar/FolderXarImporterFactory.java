@@ -147,6 +147,8 @@ public class FolderXarImporterFactory extends AbstractFolderImportFactory
                 if (xarCtx != null)
                 {
                     reader.setStrictValidateExistingSampleType(xarCtx.isStrictValidateExistingSampleType());
+                    // GH Issue 1754: otherwise, runs that use the missing types would create them in this folder
+                    reader.setLinkExistingOnly(xarCtx.isMissingTypes());
                 }
                 reader.parseAndLoad(false, ctx.getAuditBehaviorType());
             }

@@ -18,10 +18,13 @@ package org.labkey.experiment;
 import org.apache.logging.log4j.Logger;
 import org.fhcrc.cpas.exp.xml.DataBaseType;
 import org.fhcrc.cpas.exp.xml.DataClassType;
+import org.fhcrc.cpas.exp.xml.DomainDescriptorType;
 import org.fhcrc.cpas.exp.xml.ExperimentArchiveType;
 import org.fhcrc.cpas.exp.xml.ExperimentRunType;
+import org.fhcrc.cpas.exp.xml.ExperimentType;
 import org.fhcrc.cpas.exp.xml.InputOutputRefsType;
 import org.fhcrc.cpas.exp.xml.MaterialBaseType;
+import org.fhcrc.cpas.exp.xml.ProtocolActionSetType;
 import org.fhcrc.cpas.exp.xml.ProtocolApplicationBaseType;
 import org.fhcrc.cpas.exp.xml.SampleSetType;
 import org.jetbrains.annotations.NotNull;
@@ -82,6 +85,8 @@ class ExistingLineageLinker
     private final Map<String, ExpSampleType> _sampleTypes = new LinkedHashMap<>();
     private final Map<String, ExpDataClass> _dataClasses = new LinkedHashMap<>();
     private final Map<String, String> _missingTypeNames = new HashMap<>();
+    // A type's domain has the same LSID as the type. Not resolved.
+    private final Set<String> _typeDomainUris = new HashSet<>();
 
     // Keyed by the LSID in the archive, as is
     private final Map<String, MaterialBaseType> _xmlSamples = new HashMap<>();
@@ -98,6 +103,7 @@ class ExistingLineageLinker
     private final Set<String> _notFound = new LinkedHashSet<>();
     private final Set<String> _locked = new LinkedHashSet<>();
     private final Set<String> _withoutLineage = new LinkedHashSet<>();
+    private final Set<String> _skippedAssayRuns = new LinkedHashSet<>();
     private int _notFoundRuns = 0;
     private int _lockedRuns = 0;
     private int _partialRuns = 0;
@@ -131,6 +137,7 @@ class ExistingLineageLinker
         {
             for (SampleSetType xType : _archive.getSampleSets().getSampleSetArray())
             {
+                _typeDomainUris.add(xType.getAbout());
                 String lsid = resolveTypeLsid(xType.getAbout());
                 ExpSampleType type = findType(xType.getName(), SampleTypeService.get()::getSampleType);
                 _sampleTypes.put(lsid, type);
@@ -144,6 +151,7 @@ class ExistingLineageLinker
         {
             for (DataClassType xType : _archive.getDataClasses().getDataClassArray())
             {
+                _typeDomainUris.add(xType.getAbout());
                 String lsid = resolveTypeLsid(xType.getAbout());
                 ExpDataClass type = findType(xType.getName(), ExperimentService.get()::getDataClass);
                 _dataClasses.put(lsid, type);
@@ -231,6 +239,7 @@ class ExistingLineageLinker
         inputs.removeAll(sampleOutputs);
         inputs.removeAll(sourceOutputs);
 
+        boolean isLineageRun = isLineageProtocol(run.getProtocolLSID());
         Set<String> missingTypes = new LinkedHashSet<>();
         Set<String> notFound = new LinkedHashSet<>();
         List<ExpMaterialImpl> samples = new ArrayList<>();
@@ -239,7 +248,7 @@ class ExistingLineageLinker
 
         for (String lsid : sampleOutputs)
         {
-            ExpMaterialImpl sample = getSample(lsid, UpdatePermission.class, missingTypes, notFound);
+            ExpMaterialImpl sample = getSample(lsid, isLineageRun, UpdatePermission.class, missingTypes, notFound);
             if (sample != null)
             {
                 samples.add(sample);
@@ -263,6 +272,8 @@ class ExistingLineageLinker
         if (hasLineage)
         {
             _log.debug("Skipping run '{}' because its samples or sources already have parents", run.getName());
+            if (!isLineageRun)
+                _skippedAssayRuns.add(run.getName());
             if (!withoutLineage.isEmpty())
             {
                 _partialRuns++;
@@ -273,13 +284,13 @@ class ExistingLineageLinker
         }
         for (String lsid : inputs)
         {
-            ExpMaterialImpl sample = getSample(lsid, ReadPermission.class, missingTypes, notFound);
+            ExpMaterialImpl sample = getSample(lsid, isLineageRun, ReadPermission.class, missingTypes, notFound);
             if (sample != null)
                 samples.add(sample);
             getSource(lsid, ReadPermission.class, missingTypes, notFound);
         }
 
-        List<String> locked = getLocked(run, samples);
+        List<String> locked = isLineageRun ? getLocked(samples) : Collections.emptyList();
         if (missingTypes.isEmpty() && notFound.isEmpty() && locked.isEmpty())
         {
             _runs.add(run);
@@ -287,6 +298,8 @@ class ExistingLineageLinker
             return;
         }
 
+        if (!isLineageRun)
+            _skippedAssayRuns.add(run.getName());
         missingTypes.forEach(type -> _runsByMissingType.merge(type, 1, Integer::sum));
         if (!notFound.isEmpty())
         {
@@ -321,20 +334,22 @@ class ExistingLineageLinker
         }
     }
 
-    private List<String> getLocked(ExperimentRunType run, List<ExpMaterialImpl> samples) throws XarFormatException
+    private boolean isLineageProtocol(String archiveLsid) throws XarFormatException
     {
-        String protocolLsid = LsidUtils.resolveLsidFromTemplate(run.getProtocolLSID(), _rootContext, ExpProtocol.DEFAULT_CPAS_TYPE);
-        if (!ExperimentService.SAMPLE_ALIQUOT_PROTOCOL_LSID.equals(protocolLsid) && !ExperimentService.SAMPLE_DERIVATION_PROTOCOL_LSID.equals(protocolLsid))
-            return Collections.emptyList();
+        String lsid = LsidUtils.resolveLsidFromTemplate(archiveLsid, _rootContext, ExpProtocol.DEFAULT_CPAS_TYPE);
+        return ExperimentService.SAMPLE_ALIQUOT_PROTOCOL_LSID.equals(lsid) || ExperimentService.SAMPLE_DERIVATION_PROTOCOL_LSID.equals(lsid);
+    }
 
+    private static List<String> getLocked(List<ExpMaterialImpl> samples)
+    {
         return samples.stream()
                 .filter(sample -> !sample.isOperationPermitted(SampleTypeService.SampleOperations.EditLineage))
                 .map(ExpMaterial::getName)
                 .toList();
     }
 
-    /** Returns null without a reason if the LSID isn't a sample's */
-    private @Nullable ExpMaterialImpl getSample(String lsid, Class<? extends Permission> permission, Set<String> missingTypes, Set<String> notFound) throws XarFormatException
+    /** Returns null without a reason if the LSID isn't a sample's, or is an assay run's plain material, which loads as usual */
+    private @Nullable ExpMaterialImpl getSample(String lsid, boolean isLineageRun, Class<? extends Permission> permission, Set<String> missingTypes, Set<String> notFound) throws XarFormatException
     {
         MaterialBaseType xSample = _xmlSamples.get(lsid);
         if (xSample == null)
@@ -350,6 +365,8 @@ class ExistingLineageLinker
                 return null;
             }
             ExpSampleType type = _sampleTypes.get(typeLsid);
+            if (type == null && !isLineageRun)
+                return null;
             if (type != null)
                 sample = (ExpMaterialImpl) type.getSample(_container, xSample.getName());
             if (sample != null)
@@ -410,6 +427,8 @@ class ExistingLineageLinker
             _log.warn("Lineage wasn't imported for {} because the status of these samples doesn't allow it: {}", StringUtilsLabKey.pluralize(_lockedRuns, "run"), summarize(_locked));
         if (_partialRuns > 0)
             _log.warn("Lineage wasn't imported for {} because some of their samples or sources already have parents. These still have none: {}", StringUtilsLabKey.pluralize(_partialRuns, "run"), summarize(_withoutLineage));
+        if (!_skippedAssayRuns.isEmpty())
+            _log.warn("These runs weren't imported: {}", summarize(_skippedAssayRuns));
     }
 
     private static String summarize(Set<String> names)
@@ -431,6 +450,34 @@ class ExistingLineageLinker
     @NotNull List<ExperimentRunType> getRuns()
     {
         return _runs;
+    }
+
+    /** False if every run was skipped and there are no assay designs or run groups */
+    boolean hasContentToLoad() throws XarFormatException
+    {
+        if (!_runs.isEmpty() || _archive.getExperimentArray().length > 0)
+            return true;
+        if (_archive.getProtocolActionDefinitions() != null)
+        {
+            for (ProtocolActionSetType actionSet : _archive.getProtocolActionDefinitions().getProtocolActionSetArray())
+            {
+                if (!isLineageProtocol(actionSet.getParentProtocolLSID()))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    boolean isTypeDomain(DomainDescriptorType domain)
+    {
+        return _typeDomainUris.contains(domain.getDomainURI());
+    }
+
+    /** True for an assay batch if all of its runs were skipped. A run without an ExperimentLSID could be in any batch. */
+    boolean isSkippedBatch(ExperimentType experiment)
+    {
+        return experiment.isSetBatchProtocolLSID() &&
+                _runs.stream().allMatch(run -> run.isSetExperimentLSID() && !run.getExperimentLSID().equals(experiment.getAbout()));
     }
 
     boolean isRunInput(String archiveLsid)
