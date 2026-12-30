@@ -246,10 +246,9 @@ public class AnalyticsServiceImpl implements AnalyticsService
     /** Returns the JavaScript properties that replace what the browser reports to Google Analytics 4 */
     private static String getRedactedPageFields(ViewContext context)
     {
-        Container c = getPageContainer(context);
-        // Google Analytics falls back to document.title if the title is blank
-        String title = null == c ? "Unknown folder" : c.getId();
-        return "page_location: window.location.origin + " + PageFlowUtil.jsString(getRedactedUrl(context.getActionURL(), c)) +
+        ActionURL url = context.getActionURL();
+        String title = url.getController() + "-" + url.getAction();
+        return "page_location: window.location.origin + " + PageFlowUtil.jsString(getRedactedUrl(url, getPageContainer(context))) +
             ", page_title: " + PageFlowUtil.jsString(title) +
             ", page_referrer: document.referrer.split(/[/?#]/, 3).join('/')";
     }

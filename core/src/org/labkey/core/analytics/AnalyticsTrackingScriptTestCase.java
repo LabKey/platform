@@ -135,7 +135,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
                 for (Report report : dataLayer.reports(page))
                 {
                     assertEquals(message + ", " + report.event() + ": page_location", redactedLocation(page, c), report.location());
-                    String title = appView && "page_view".equals(report.event()) ? APP_TITLE : c.getId();
+                    String title = appView && "page_view".equals(report.event()) ? APP_TITLE : redactedTitle(page);
                     assertEquals(message + ", " + report.event() + ": page_title", title, report.title());
                     assertEquals(message + ", " + report.event() + ": page_referrer", EXTERNAL_ORIGIN, Strings.CS.removeEnd(report.referrer(), "/"));
                 }
@@ -160,9 +160,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
                 String message = page.href() + ", " + report.event();
                 assertEquals(message + ": page_location", location, report.location());
                 assertEquals(message + ": page_referrer", EXTERNAL_ORIGIN, Strings.CS.removeEnd(report.referrer(), "/"));
-                assertFalse(message + ": blank page_title falls back to document.title", report.title().isBlank());
-                assertNotEquals(message + ": page_title", DOCUMENT_TITLE, report.title());
-                assertNotEquals(message + ": page_title", APP_TITLE, report.title());
+                assertEquals(message + ": page_title", redactedTitle(page), report.title());
             }
         }
     }
@@ -227,6 +225,12 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
     {
         ActionURL url = page.context().getActionURL();
         return ActionURL.getBaseServerURL() + "/" + (null == c ? "" : c.getId() + "/") + url.getController() + "-" + url.getAction() + ".view";
+    }
+
+    private static String redactedTitle(Page page)
+    {
+        ActionURL url = page.context().getActionURL();
+        return url.getController() + "-" + url.getAction();
     }
 
     /** A page in the browser: the server's context for the request, window.location, and document.referrer */

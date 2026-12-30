@@ -43,9 +43,10 @@
             <td style="padding-left: 1em;"><strong><label for="ga4fullURL">Google Analytics 4</label></strong>
                 <p>
                     This is the most recent version of Google Analytics directly supported by LabKey Server.
-                    For every page, it reports the folder's ID instead of its path and the page title, omits URL parameters,
-                    and reduces the referrer to its server name. WebDAV pages are reported without a folder ID. LabKey
-                    applications report a generic title for each page, such as "Sample Overview".
+                    For every page, it reports the folder's ID instead of its path, omits URL parameters, and reduces the
+                    referrer to its server name. WebDAV pages are reported without a folder ID. The page title is replaced
+                    with the names of the page's controller and action, such as "project-begin". LabKey applications report
+                    a generic title for each page, such as "Sample Overview".
                 </p>
                 <p>
                     This doesn't limit the link URLs, form URLs, and search terms that Google Analytics collects through Enhanced
