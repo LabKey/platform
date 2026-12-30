@@ -153,6 +153,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.FileSystemException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -424,7 +425,14 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
     public @Nullable java.nio.file.Path getIndexPath()
     {
         File indexDir = getIndexDirectory();
-        return null == indexDir ? null : indexDir.toPath();
+        try
+        {
+            return null == indexDir ? null : indexDir.toPath();
+        }
+        catch (InvalidPathException e)
+        {
+            return null;
+        }
     }
 
     /** @return the index's size on disk in bytes, or null if it doesn't exist */
@@ -445,7 +453,12 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
 
         try
         {
-            return PathUtils.visitFileTree(builder.get(), indexPath).getPathCounters().getByteCounter().getLong();
+            // The walk doesn't follow links, so resolve an index directory that is itself a symlink
+            return PathUtils.visitFileTree(builder.get(), indexPath.toRealPath()).getPathCounters().getByteCounter().getLong();
+        }
+        catch (NoSuchFileException e)
+        {
+            return null;
         }
         catch (IOException e)
         {
@@ -2737,6 +2750,17 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
                 expected += Files.size(_indexPath.resolve(name));
             assertTrue(expected > 0);
             assertEquals(Long.valueOf(expected), getIndexSize(_indexPath));
+
+            java.nio.file.Path link = _indexPath.resolveSibling(_indexPath.getFileName() + "-link");
+            Files.createSymbolicLink(link, _indexPath);
+            try
+            {
+                assertEquals("Symlinked index directory", Long.valueOf(expected), getIndexSize(link));
+            }
+            finally
+            {
+                Files.delete(link);
+            }
 
             java.nio.file.Path missing = _indexPath.resolve("missing");
             assertNull(getIndexSize(missing));
