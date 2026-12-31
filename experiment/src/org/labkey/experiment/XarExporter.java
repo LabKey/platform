@@ -47,6 +47,7 @@ import org.labkey.api.exp.api.ExpDataProtocolInput;
 import org.labkey.api.exp.api.ExpExperiment;
 import org.labkey.api.exp.api.ExpMaterial;
 import org.labkey.api.exp.api.ExpMaterialProtocolInput;
+import org.labkey.api.exp.api.ExpObject;
 import org.labkey.api.exp.api.ExpProtocol;
 import org.labkey.api.exp.api.ExpProtocolAction;
 import org.labkey.api.exp.api.ExpProtocolApplication;
@@ -151,6 +152,8 @@ public class XarExporter
 
     private final LSIDRelativizer.RelativizedLSIDs _relativizedLSIDs;
     private final Logger _log;
+    /** When set, samples and sources in any other container are written without their aliases, properties or files */
+    private @Nullable Container _detailsContainer = null;
     private boolean _excludedDataFilesLogged = false;
 
     private boolean _includeXML = true;
@@ -188,7 +191,15 @@ public class XarExporter
 
     public XarExporter(LSIDRelativizer.RelativizedLSIDs relativizedLSIDs, XarExportSelection selection, User user, String xarXmlFileName, Logger log, Container container) throws ExperimentException
     {
+        this(relativizedLSIDs, selection, user, xarXmlFileName, log, container, false);
+    }
+
+    /** @param omitForeignDetails GH Issue 1754: only write what's needed to find samples and sources in other containers, since the user may not be able to read them */
+    public XarExporter(LSIDRelativizer.RelativizedLSIDs relativizedLSIDs, XarExportSelection selection, User user, String xarXmlFileName, Logger log, Container container, boolean omitForeignDetails) throws ExperimentException
+    {
         this(relativizedLSIDs, selection.createURLRewriter(), user, container, log);
+        if (omitForeignDetails)
+            _detailsContainer = container;
 
         selection.addContent(this);
 
@@ -493,7 +504,7 @@ public class XarExporter
                 // to ensure that the path won't collide with other output data from exported runs in the xar archive,
                 // but we don't want to include data classes as part of this behavior.
                 if ((data.getDataFileUrl() == null) && data.isFinalRunOutput() &&
-                        (data.getDataClass(null) == null) && (run.getFilePathRoot() != null))
+                        (data.getDataClass(_user) == null) && (run.getFilePathRoot() != null))
                 {
                     data.setDataFileURI(run.getFilePathRootPath().resolve("Data" + data.getRowId()).toUri());
                 }
@@ -609,6 +620,9 @@ public class XarExporter
         if (material.getAliquotedFromLSID() != null)
             xMaterial.setAliquotedFromLSID(_relativizedLSIDs.relativize(material.getAliquotedFromLSID()));
 
+        if (omitDetails(material))
+            return;
+
         Map<String, ObjectProperty> objectProperties = material.getObjectProperties();
         Collection<String> aliases = material.getAliases();
         if (!aliases.isEmpty())
@@ -620,6 +634,11 @@ public class XarExporter
         {
             xMaterial.setProperties(materialProperties);
         }
+    }
+
+    private boolean omitDetails(ExpObject object)
+    {
+        return _detailsContainer != null && !_detailsContainer.equals(object.getContainer());
     }
 
     private void addSampleType(String cpasType) throws ExperimentException
@@ -979,7 +998,9 @@ public class XarExporter
     private void populateData(DataBaseType xData, ExpData data, @Nullable String role, ExpRun run) throws ExperimentException
     {
         _log.debug("Adding data {}", data.getLSID());
-        Path path = data.getFilePath();
+        // Plain data files aren't matched to existing ones on import, so they keep their details
+        boolean omitDetails = omitDetails(data) && data.getDataClass(_user) != null;
+        Path path = omitDetails ? null : data.getFilePath();
         String url = path == null ? null : _urlRewriter.rewriteURL(path, data, role, run, _user, _fileRootPath);
 
         xData.setName(data.getName());
@@ -990,6 +1011,9 @@ public class XarExporter
 
         if (url != null)
             xData.setDataFileUrl(url);
+
+        if (omitDetails)
+            return;
 
         // Add the original URL as a property on the data object
         // so that it's easier to figure out links between files later, since

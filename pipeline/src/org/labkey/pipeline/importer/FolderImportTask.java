@@ -100,18 +100,39 @@ public class FolderImportTask extends PipelineJob.Task<FolderImportTask.Factory>
                 throw new PipelineJobException("Can't import folder archive. The archive version " + folderXml.getArchiveVersion() + " is newer than the server version " + currVersion + ".");
 
             FolderImporterImpl importer = new FolderImporterImpl(job);
+            importContext.enablePostProcess();
 
-            if (HttpView.hasCurrentView())
+            try
             {
-                importer.process(job, importContext, vf);
-            }
-            else
-            {
-                //Build a fake ViewContext so we can run trigger scripts
-                try (ViewContext.StackResetter ignored = ViewContext.pushMockViewContext(job.getUser(), job.getContainer(), job.getActionURL()))
+                if (HttpView.hasCurrentView())
                 {
                     importer.process(job, importContext, vf);
                 }
+                else
+                {
+                    //Build a fake ViewContext so we can run trigger scripts
+                    try (ViewContext.StackResetter ignored = ViewContext.pushMockViewContext(job.getUser(), job.getContainer(), job.getActionURL()))
+                    {
+                        importer.process(job, importContext, vf);
+                    }
+                }
+            }
+            catch (CancelledException e)
+            {
+                throw e;
+            }
+            catch (Exception e)
+            {
+                // The folders before the failure are already committed and still need their final step
+                try
+                {
+                    importer.postProcess(importContext, vf);
+                }
+                catch (Exception postProcessException)
+                {
+                    e.addSuppressed(postProcessException);
+                }
+                throw e;
             }
 
             Collection<PipelineJobWarning> warnings = importer.postProcess(importContext, vf);

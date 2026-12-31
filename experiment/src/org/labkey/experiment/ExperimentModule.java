@@ -175,6 +175,7 @@ import org.labkey.experiment.lineage.ExpLineageServiceImpl;
 import org.labkey.experiment.lineage.LineagePerfTest;
 import org.labkey.experiment.pipeline.ExperimentPipelineProvider;
 import org.labkey.experiment.pipeline.XarTestPipelineJob;
+import org.labkey.experiment.samples.CrossFolderRunXarTestCase;
 import org.labkey.experiment.samples.DataClassAttachmentExportImportTestCase;
 import org.labkey.experiment.samples.DataClassFolderImporter;
 import org.labkey.experiment.samples.DataClassFolderWriter;
@@ -183,6 +184,7 @@ import org.labkey.experiment.samples.SampleTimelineAuditProvider;
 import org.labkey.experiment.samples.SampleTimelineMetadataDisplayColumn;
 import org.labkey.experiment.samples.SampleTypeFolderImporter;
 import org.labkey.experiment.samples.SampleTypeFolderWriter;
+import org.labkey.experiment.samples.SubfolderSampleDataExportImportTestCase;
 import org.labkey.experiment.security.DataClassDesignerRole;
 import org.labkey.experiment.security.SampleTypeDesignerRole;
 import org.labkey.experiment.types.TypesController;
@@ -1155,6 +1157,7 @@ public class ExperimentModule extends SpringModule
             EdgeDiagnosticsTestCase.class,
             AbstractFileXarSource.TestCase.class,
             ExperimentController.ContainerScopingTestCase.class,
+            CrossFolderRunXarTestCase.class,
             DataClassAttachmentExportImportTestCase.class,
             DataColorTable.TestCase.class,
             DataMapDiffColumnTestCase.class,
@@ -1186,6 +1189,7 @@ public class ExperimentModule extends SpringModule
             SpecialCharacterMetricsMaintenanceTask.TestCase.class,
             StorageNameGenerator.TestCase.class,
             StorageProvisionerImpl.TestCase.class,
+            SubfolderSampleDataExportImportTestCase.class,
             UniqueValueCounterTestCase.class,
             XarReader.TestCase.class,
             XarTestPipelineJob.TestCase.class

@@ -86,6 +86,17 @@ public class JunitUtil
             ContainerManager.deleteAll(junit, TestContext.get().getUser());
     }
 
+    /** Deletes the projects that exist, including any left by an interrupted run */
+    public static void deleteProjects(Collection<String> names)
+    {
+        for (String name : names)
+        {
+            Container project = ContainerManager.getForPath(name);
+            if (null != project)
+                ContainerManager.deleteAll(project, TestContext.get().getUser());
+        }
+    }
+
     /**
      * Simulate race conditions by invoking a runnable in parallel on the specified number of threads (using a CyclicBarrier
      * to synchronize the start of execution) and waiting until all runnables complete, and then repeating that process for

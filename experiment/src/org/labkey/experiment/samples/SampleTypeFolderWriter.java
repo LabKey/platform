@@ -25,8 +25,10 @@ import org.labkey.api.assay.TsvDataHandler;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.MutableColumnInfo;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.Sort;
+import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.WrappedColumnInfo;
 import org.labkey.api.exp.Lsid;
@@ -43,10 +45,8 @@ import org.labkey.api.query.UserSchema;
 import org.labkey.api.study.SpecimenService;
 import org.labkey.api.study.StudyService;
 import org.labkey.api.writer.VirtualFile;
-import org.labkey.experiment.XarExporter;
 import org.labkey.experiment.xar.XarExportSelection;
 
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -54,6 +54,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public abstract class SampleTypeFolderWriter extends AbstractExpFolderWriter
 {
@@ -73,11 +75,8 @@ public abstract class SampleTypeFolderWriter extends AbstractExpFolderWriter
         // during import we want all data to be imported via the query update service and any lineage will be wired up
         // by the runs XAR.
         XarExportSelection typesSelection = new XarExportSelection();
-        XarExportSelection runsSelection = new XarExportSelection();
         Set<ExpSampleType> sampleTypes = new HashSet<>();
         _exportPhiLevel = ctx.getPhiLevel();
-        boolean exportTypes = false;
-        boolean exportRuns = false;
         boolean exportSampleTypeData = ctx.getDataTypes().contains(FolderArchiveDataTypes.SAMPLE_TYPE_DATA);
         VirtualFile xarDir = vf.getDir(DEFAULT_DIRECTORY);
 
@@ -91,30 +90,20 @@ public abstract class SampleTypeFolderWriter extends AbstractExpFolderWriter
         if (exportContext.isSampleXarCreated())
             return;
 
-        Lsid sampleTypeLsid = new Lsid(ExperimentService.get().generateLSID(c, ExpSampleType.class, "export"));
-        Set<String> sampleTypeLsids = new HashSet<>();
         for (ExpSampleType sampleType : SampleTypeService.get().getSampleTypes(c, false))
         {
-            // ignore the magic sample type that is used for the specimen repository, it is managed by the specimen importer
-            StudyService ss = StudyService.get();
-            if (ss != null && ss.getStudy(c) != null && SpecimenService.SAMPLE_TYPE_NAME.equals(sampleType.getName()))
-                continue;
-
-            // ignore sample types that are filtered out
-            if (EXCLUDED_TYPES.contains(sampleType.getName()))
-                continue;
-
-            // filter out non-sample type material sources
-            Lsid lsid = new Lsid(sampleType.getLSID());
-
-            if (sampleTypeLsid.getNamespacePrefix().equals(lsid.getNamespacePrefix()))
+            if (isExportableType(sampleType))
             {
                 sampleTypes.add(sampleType);
                 typesSelection.addSampleType(sampleType);
-                sampleTypeLsids.add(sampleType.getLSID());
-                exportTypes = true;
             }
         }
+
+        // UNDONE: The other exporters use FOLDER_RELATIVE, but it wants to use ${AutoFileLSID} replacements for DataClass LSIDs when exporting the TSV data.. see comment in ExportLsidDataColumn
+        _relativizedLSIDs = ctx.getRelativizedLSIDs();
+        // create the XAR which contains the sample type and data class definitions
+        if (!sampleTypes.isEmpty())
+            writeXar(ctx, typesSelection, xarDir, XAR_TYPES_NAME);
 
         // get the list of runs with the materials or data we expect to export, these will be the sample derivation
         // protocol runs to track the lineage
@@ -122,45 +111,44 @@ public abstract class SampleTypeFolderWriter extends AbstractExpFolderWriter
         // Sample derivation protocols involving samples can be either to/from another sample
         //     or to/from a data class. If it's the latter, don't include the run if data class data
         //     is not included in the archive.
-        if (exportSampleTypeData && !sampleTypes.isEmpty())
-        {
-            boolean includeRunsWithDataIO = ctx.getDataTypes().contains(FolderArchiveDataTypes.DATA_CLASS_DATA);
-            List<Long> exportedRunIds = ExperimentService.get().getDerivationRunIdsForSampleTypesExport(sampleTypeLsids, c, includeRunsWithDataIO);
-
-            if (!exportedRunIds.isEmpty())
-            {
-                runsSelection.addRunIds(exportedRunIds);
-                exportRuns = true;
-            }
-        }
-
-        // UNDONE: The other exporters use FOLDER_RELATIVE, but it wants to use ${AutoFileLSID} replacements for DataClass LSIDs when exporting the TSV data.. see comment in ExportLsidDataColumn
-        _relativizedLSIDs = ctx.getRelativizedLSIDs();
-        // create the XAR which contains the sample type and data class definitions
-        if (exportTypes)
-        {
-            XarExporter exporter = new XarExporter(_relativizedLSIDs, typesSelection, ctx.getUser(), XAR_TYPES_XML_NAME, ctx.getLogger(), ctx.getContainer());
-            try (OutputStream fOut = xarDir.getOutputStream(XAR_TYPES_NAME))
-            {
-                exporter.writeAsArchive(fOut);
-            }
-        }
-
-        // create the XAR which contains any derivation protocol runs
-        if (exportRuns)
-        {
-            XarExporter exporter = new XarExporter(_relativizedLSIDs, runsSelection, ctx.getUser(), XAR_RUNS_XML_NAME, ctx.getLogger(), ctx.getContainer());
-            try (OutputStream fOut = xarDir.getOutputStream(XAR_RUNS_NAME))
-            {
-                exporter.writeAsArchive(fOut);
-            }
-        }
-
-        // write the sample type data as .tsv files
         if (exportSampleTypeData)
+        {
+            List<ExpSampleType> projectTypes = getProjectTypes(c, ctx.getUser(), ctx.getLogger(), sampleTypes, project -> SampleTypeService.get().getSampleTypes(project, false))
+                    .stream().filter(SampleTypeFolderWriter::isExportableType).toList();
+            Set<String> sampleTypeLsids = Stream.concat(sampleTypes.stream(), projectTypes.stream()).map(ExpSampleType::getLSID).collect(Collectors.toSet());
+            boolean includeRunsWithDataIO = ctx.getDataTypes().contains(FolderArchiveDataTypes.DATA_CLASS_DATA);
+            ExperimentService service = ExperimentService.get();
+            writeRunsXar(ctx, service.getDerivationRunIdsForSampleTypesExport(sampleTypeLsids, c, includeRunsWithDataIO, false), xarDir, XAR_RUNS_NAME);
+            writeRunsXar(ctx, service.getDerivationRunIdsForSampleTypesExport(sampleTypeLsids, c, includeRunsWithDataIO, true), xarDir, XAR_CROSS_FOLDER_RUNS_NAME);
+
+            // write the sample type data as .tsv files
+            if (!projectTypes.isEmpty())
+            {
+                TableInfo materials = service.getTinfoMaterial();
+                Set<String> lsidsWithRows = new HashSet<>(new SqlSelector(materials.getSchema(),
+                        new SQLFragment("SELECT DISTINCT CpasType FROM ").append(materials).append(" WHERE Container = ?").add(c)).getArrayList(String.class));
+                projectTypes.stream().filter(type -> lsidsWithRows.contains(type.getLSID())).forEach(sampleTypes::add);
+            }
             writeSampleTypeDataFiles(sampleTypes, ctx, xarDir);
+        }
 
         exportContext.setSampleXarCreated(true);
+    }
+
+    private static boolean isExportableType(ExpSampleType sampleType)
+    {
+        // ignore the magic sample type that is used for the specimen repository, it is managed by the specimen importer
+        StudyService ss = StudyService.get();
+        if (ss != null && ss.getStudy(sampleType.getContainer()) != null && SpecimenService.SAMPLE_TYPE_NAME.equals(sampleType.getName()))
+            return false;
+
+        // ignore sample types that are filtered out
+        if (EXCLUDED_TYPES.contains(sampleType.getName()))
+            return false;
+
+        // filter out non-sample type material sources
+        Lsid sampleTypeLsid = new Lsid(ExperimentService.get().generateLSID(sampleType.getContainer(), ExpSampleType.class, "export"));
+        return sampleTypeLsid.getNamespacePrefix().equals(new Lsid(sampleType.getLSID()).getNamespacePrefix());
     }
 
     private void writeSampleTypeDataFiles(Set<ExpSampleType> sampleTypes, FolderExportContext ctx, VirtualFile dir) throws Exception

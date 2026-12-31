@@ -16,6 +16,7 @@
 package org.labkey.api.admin;
 
 import org.apache.xmlbeans.XmlException;
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.DbSequence;
 import org.labkey.api.data.DbSequenceManager;
@@ -33,8 +34,11 @@ import org.labkey.vfs.FileLike;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -52,6 +56,8 @@ public class FolderImportContext extends AbstractFolderContext
     private static final String FOLDER_IMPORT_DB_SEQUENCE_PREFIX = "FolderImportJobCounter-";
 
     private boolean _isNewFolderImport; // if we know the target folder is empty, can skip certain merge logic
+
+    private transient List<FolderImportContext> _importedFolders;
 
     /** Required for xstream serialization on Java 7 */
     @SuppressWarnings({"UnusedDeclaration"})
@@ -81,6 +87,28 @@ public class FolderImportContext extends AbstractFolderContext
         this.setLoggerGetter(original.getLoggerGetter());
         this.setAddExportComment(original.isAddExportComment());
         this.setSkipQueryValidation(original.isSkipQueryValidation());
+    }
+
+    /** Call before process() when the importers' postProcess() will run after this folder and its subfolders are imported */
+    public void enablePostProcess()
+    {
+        _importedFolders = new ArrayList<>(List.of(this));
+    }
+
+    /** Adds a subfolder's context to this import, so this context's postProcess() can finish work that spans folders */
+    public void addSubfolderContext(FolderImportContext subfolderCtx)
+    {
+        if (_importedFolders != null)
+        {
+            _importedFolders.add(subfolderCtx);
+            subfolderCtx._importedFolders = _importedFolders;
+        }
+    }
+
+    /** The contexts of every folder in this import so far, parents first, or null if postProcess() won't be called */
+    public @Nullable List<FolderImportContext> getImportedFolders()
+    {
+        return _importedFolders == null ? null : Collections.unmodifiableList(_importedFolders);
     }
 
     @Override

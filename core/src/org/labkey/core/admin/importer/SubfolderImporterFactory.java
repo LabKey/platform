@@ -138,6 +138,7 @@ public class SubfolderImporterFactory extends AbstractFolderImportFactory
                         // import the subfolder with the folderDir as the root with a new import context
                         ctx.getLogger().info("Loading folder archive for {}", subfolderName);
                         FolderImportContext folderCtx = new FolderImportContext(ctx.getUser(), childContainer, folderXml, ctx.getDataTypes(), ctx.getLoggerGetter(), subfolderDir);
+                        ctx.addSubfolderContext(folderCtx);
                         FolderImporterImpl importer = new FolderImporterImpl(job);
                         importer.process(job, folderCtx, subfolderDir);
                         ctx.getLogger().info("Done importing folder archive for {}", subfolderName);
