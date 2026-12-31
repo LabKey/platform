@@ -272,6 +272,7 @@ public class SearchModule extends DefaultModule
             LuceneSearchServiceImpl.TestCase.class,
             LuceneSearchServiceImpl.TikaTestCase.class,
             LuceneSearchServiceImpl.IndexWriterTestCase.class,
+            SearchController.TestCase.class,
             SecurityQuery.FilterTestCase.class
         );
     }
