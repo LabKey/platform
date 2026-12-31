@@ -61,7 +61,7 @@ public class AnalyticsController extends SpringActionController
         {
             ff_trackingStatus = new HashSet<>();
             for (String s : statuses)
-                ff_trackingStatus.add(AnalyticsServiceImpl.TrackingStatus.valueOf(s));
+                ff_trackingStatus.add(parseEnumParameter(AnalyticsServiceImpl.TrackingStatus.class, s, "ff_trackingStatus"));
         }
 
         public void setFf_trackingScript(String ff_trackingScript)
