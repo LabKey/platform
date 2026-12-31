@@ -38,9 +38,11 @@ import org.labkey.api.reports.LabKeyScriptEngineManager;
 import org.labkey.api.reports.report.r.RScriptEngine;
 import org.labkey.api.reports.report.r.RserveScriptEngine;
 import org.labkey.api.settings.AppProps;
+import org.labkey.api.usageMetrics.SimpleMetricsService;
 import org.labkey.api.util.LogPrintWriter;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.StringUtilsLabKey;
+import org.labkey.pipeline.PipelineMetricArea;
 import org.labkey.pipeline.analysis.CommandTaskImpl;
 import org.labkey.vfs.FileLike;
 import org.labkey.vfs.FileSystemLike;
@@ -205,6 +207,8 @@ public class ScriptTaskImpl extends CommandTaskImpl
             LogPrintWriter writer = new LogPrintWriter(getJob().getLogger(), Level.INFO);
             _engine.getContext().setWriter(writer);
             writer.flush();
+
+            SimpleMetricsService.get().increment(PipelineMetricArea.SCRIPT_TASK_INVOCATION, _engine.getClass().getSimpleName());
 
             // Execute the script
             Object o = _engine.eval(scriptSource);

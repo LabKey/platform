@@ -105,8 +105,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 
@@ -136,6 +138,12 @@ public class PipelineJobServiceImpl implements PipelineJobService
         _jobThreads.remove(job.getJobGUID());
     }
 
+    @Override
+    public boolean isJobThread()
+    {
+        return _jobThreads.containsValue(Thread.currentThread());
+    }
+
     public static PipelineJobServiceImpl get()
     {
         return (PipelineJobServiceImpl) PipelineJobService.get();
@@ -145,6 +153,7 @@ public class PipelineJobServiceImpl implements PipelineJobService
     private LocationType _locationType;
 
     private final Map<Thread, List<Process>> _processesByJob = new CopyOnWriteHashMap<>();
+    private final Map<Thread, List<Runnable>> _cancelActionsByThread = new ConcurrentHashMap<>();
 
     public static PipelineJobServiceImpl initDefaults(@NotNull LocationType locationType)
     {
@@ -284,6 +293,32 @@ public class PipelineJobServiceImpl implements PipelineJobService
     }
 
     @Override
+    public QuietCloser trackForCancellation(Runnable onCancel)
+    {
+        Thread thread = Thread.currentThread();
+        _cancelActionsByThread.computeIfAbsent(thread, _ -> new CopyOnWriteArrayList<>()).add(onCancel);
+        return () -> _cancelActionsByThread.computeIfPresent(thread, (_, actions) -> {
+            actions.remove(onCancel);
+            return actions.isEmpty() ? null : actions;
+        });
+    }
+
+    private void runCancelActions(Thread thread)
+    {
+        for (Runnable action : _cancelActionsByThread.getOrDefault(thread, List.of()))
+        {
+            try
+            {
+                action.run();
+            }
+            catch (RuntimeException e)
+            {
+                LOG.error("Failed to cancel work on thread {}", thread.getName(), e);
+            }
+        }
+    }
+
+    @Override
     public void cancelForJob(String jobGuid)
     {
         Thread jobThread = _jobThreads.get(jobGuid);
@@ -359,10 +394,12 @@ public class PipelineJobServiceImpl implements PipelineJobService
         }
     }
 
-    /** Kill any processes that were launched by this thread. Used to cancel pipeline jobs and abort running reports when the HTTP request times out */
+    /** Kill any processes that were launched by this thread, and cancel its other tracked work. Used to cancel pipeline jobs and abort running reports when the HTTP request times out */
     @Override
     public void killProcessesForThread(Thread thread)
     {
+        runCancelActions(thread);
+
         List<Process> processes = _processesByJob.remove(thread);
         if (processes != null)
         {
@@ -1233,6 +1270,22 @@ public class PipelineJobServiceImpl implements PipelineJobService
                 String found = _impl.getExecutablePath("jar", installPath, null, null, null);
                 assertEquals("Failed to expand environment variable correctly.", javaHome + File.separator + "bin" + File.separator + "jar", found);
             }
+        }
+
+        @Test
+        public void testCancelActionsRunOnlyWhileTracked()
+        {
+            AtomicInteger cancels = new AtomicInteger();
+            try (QuietCloser ignored = _impl.trackForCancellation(cancels::incrementAndGet))
+            {
+                _impl.killProcessesForThread(new Thread());
+                assertEquals("Ran for another thread", 0, cancels.get());
+                _impl.killProcessesForThread(Thread.currentThread());
+                assertEquals(1, cancels.get());
+            }
+            _impl.killProcessesForThread(Thread.currentThread());
+            assertEquals("Ran after being closed", 1, cancels.get());
+            assertTrue(_impl._cancelActionsByThread.isEmpty());
         }
 
         @AfterClass

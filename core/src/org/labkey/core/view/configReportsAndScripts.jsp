@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 %>
+<%@ page import="org.labkey.api.cloud.RemoteScriptService" %>
 <%@ page import="org.labkey.api.reports.ExternalScriptEngineDefinition" %>
 <%@ page import="org.labkey.api.security.permissions.AdminOperationsPermission" %>
 <%@ page import="org.labkey.api.settings.AppProps" %>
 <%@ page import="org.labkey.api.util.HtmlString" %>
 <%@ page import="org.labkey.api.view.template.ClientDependencies" %>
-<%@ page import="java.lang.Override" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
 <%@ taglib prefix="labkey" uri="http://www.labkey.org/taglib" %>
 <%!
@@ -33,6 +33,8 @@
 <%
     boolean hasAdminOpsPerms = getContainer().hasPermission(getUser(), AdminOperationsPermission.class);
     boolean baseServerUrlSet = !AppProps.getInstance().getBaseServerUrl().contains("localhost");
+    RemoteScriptService remoteScriptService = RemoteScriptService.get();
+    boolean remoteRunnerConfigured = remoteScriptService != null && remoteScriptService.isEnabled();
 %>
 <style type="text/css">
     #enginesGrid .x4-grid-body {
@@ -200,25 +202,30 @@
 
         var getEngineSpecificItems = function(record) {
             var items = [];
-            if (record.type === R_TYPE) {
-                if (record.editor === 'docker') {
-                    items = items.concat([{
-                        name: 'pandocEnabled',
-                        xtype: 'hidden',
-                        value: true
-                    }]);
-                    items = getDockerConfigItems(items, record, DockerImageFields);
-                }
+            if (record.editor === 'remoteRunner')
+                items = getRemoteRunnerConfigItems(items);
 
+            if (record.type === R_TYPE && record.editor === 'docker') {
+                items = items.concat([{
+                    name: 'pandocEnabled',
+                    xtype: 'hidden',
+                    value: true
+                }]);
+                items = getDockerConfigItems(items, record, DockerImageFields);
+            }
+
+            if (record.type === R_TYPE || record.editor === 'remoteRunner') {
                 items.push({
                     fieldLabel: 'Sandboxed',
                     name: 'sandboxed',
                     id: 'editEngine_sandboxed',
-                    labelAttrTpl: " data-qtitle='Mark as sandboxed' data-qtip='Mark the R engine as sandboxed'",
+                    labelAttrTpl: " data-qtitle='Mark as sandboxed' data-qtip='Mark the engine as sandboxed'",
                     xtype: 'checkbox',
                     checked: record.sandboxed
                 });
+            }
 
+            if (record.type === R_TYPE) {
                 if (record.editor !== 'docker') {
                     items.push({
                         fieldLabel: 'Use pandoc & rmarkdown',
@@ -239,6 +246,20 @@
                     value: record.remoteUrl
                 });
             }
+            return items;
+        };
+
+        // The runner's endpoint and staging bucket are site-wide, so this shows their status and links to the settings page
+        var getRemoteRunnerConfigItems = function(items) {
+            var configuredHtml = '<span style="color:green;" class="fa fa-check-circle"></span> configured';
+            var notConfiguredHtml = '<span style="color:red;" class="fa fa-times-circle"></span> not configured';
+
+            items.push({
+                xtype: 'box',
+                html: '<table><tr><td width="105"><label>Runner:</label></td><td>' +
+                        (<%=remoteRunnerConfigured%> ? configuredHtml : notConfiguredHtml) +
+                        ' <a href="cloudservices-configureRemoteRunner.view">settings</a></td></tr></table>'
+            });
             return items;
         };
 

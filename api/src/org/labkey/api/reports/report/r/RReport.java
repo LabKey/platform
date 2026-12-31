@@ -33,6 +33,7 @@ import org.labkey.api.query.ValidationError;
 import org.labkey.api.reports.ExternalScriptEngineDefinition;
 import org.labkey.api.reports.LabKeyScriptEngine;
 import org.labkey.api.reports.LabKeyScriptEngineManager;
+import org.labkey.api.reports.RemoteWorkingDirScriptEngine;
 import org.labkey.api.reports.Report;
 import org.labkey.api.reports.ReportService;
 import org.labkey.api.reports.report.ExternalScriptEngineReport;
@@ -381,7 +382,10 @@ public class RReport extends ExternalScriptEngineReport
 
         ActionURL url = context.getActionURL();
         labkey.append("labkey.url.path=").append(toR(url.getExtraPath() + "/")).append("\n");
-        labkey.append("labkey.url.base=").append(toR(url.getBaseServerURI() + context.getContextPath() + "/")).append("\n");
+        String urlBase = url.getBaseServerURI() + context.getContextPath() + "/";
+        if (engine instanceof RemoteWorkingDirScriptEngine)
+            urlBase = RemoteWorkingDirScriptEngine.serverUrlForRunner(urlBase);
+        labkey.append("labkey.url.base=").append(toR(urlBase)).append("\n");
 
         //
         // todo:  remove the fallback to URL parameters off the query string when we explicitly pass in parameters in the
@@ -406,8 +410,11 @@ public class RReport extends ExternalScriptEngineReport
 
         if (!isRStudio)
         {
+            // A remote runner sees only its copy of the working directory, so it gets no file or pipeline root
+            boolean remoteWorkingDir = engine instanceof RemoteWorkingDirScriptEngine;
+
             // Root path to resolve system files in reports
-            Path root = FileContentService.get().getFileRootPath(context.getContainer(), FileContentService.ContentType.files);
+            Path root = remoteWorkingDir ? null : FileContentService.get().getFileRootPath(context.getContainer(), FileContentService.ContentType.files);
             if (root != null)
             {
                 labkey.append("labkey.file.root <- \"").append(FileUtil.getAbsolutePath(root).replaceAll("\\\\", "/")).append("\"\n");
@@ -418,7 +425,7 @@ public class RReport extends ExternalScriptEngineReport
             }
 
             // Root path to resolve pipeline files in reports
-            root = FileContentService.get().getFileRootPath(context.getContainer(), FileContentService.ContentType.pipeline);
+            root = remoteWorkingDir ? null : FileContentService.get().getFileRootPath(context.getContainer(), FileContentService.ContentType.pipeline);
             if (root != null)
             {
                 labkey.append("labkey.pipeline.root <- \"").append(FileUtil.getAbsolutePath(root).replaceAll("\\\\", "/")).append("\"\n");
@@ -600,7 +607,9 @@ public class RReport extends ExternalScriptEngineReport
     protected String processInputReplacement(ScriptEngine engine, String script, @Nullable FileLike inputFile, boolean isRStudio)
     {
         RScriptEngine rengine = (RScriptEngine) engine;
-        String remotePath = inputFile == null ? null : rengine.getRemotePath(inputFile);
+        // RStudio never binds a working directory, so a remote engine can't resolve a path; null falls back to DATA_INPUT
+        boolean unresolvable = isRStudio && engine instanceof RemoteWorkingDirScriptEngine;
+        String remotePath = inputFile == null || unresolvable ? null : rengine.getRemotePath(inputFile);
         return ParamReplacementSvc.get().processInputReplacement(script, INPUT_FILE_TSV, remotePath, isRStudio, null);
     }
 
@@ -609,8 +618,8 @@ public class RReport extends ExternalScriptEngineReport
     {
         FileLike reportDirFileLike = getReportDirFileLike(context.getContainer().getId());
         RScriptEngine rengine = (RScriptEngine)engine;
-        String localPath = getLocalPath(reportDirFileLike);
-        String remoteRoot = rengine.getRemotePath(localPath);
+        // RStudio scripts get no output replacement, and no working directory is bound to resolve this path against
+        String remoteRoot = isRStudio ? null : rengine.getRemotePath(getLocalPath(reportDirFileLike));
         return ParamReplacementSvc.get().processParamReplacement(script, reportDirFileLike, remoteRoot, replacements, isRStudio);
     }
 
