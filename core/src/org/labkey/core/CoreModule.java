@@ -276,6 +276,7 @@ import org.labkey.core.notification.EmailPreferenceContainerListener;
 import org.labkey.core.notification.EmailPreferenceUserListener;
 import org.labkey.core.notification.EmailServiceImpl;
 import org.labkey.core.notification.NotificationController;
+import org.labkey.core.notification.NotificationEndpoint;
 import org.labkey.core.notification.NotificationServiceImpl;
 import org.labkey.core.portal.CollaborationFolderType;
 import org.labkey.core.portal.PortalJUnitTest;
@@ -1535,6 +1536,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
             ModuleInfoTestCase.class,
             ModulePropertiesTestCase.class,
             ModuleStaticResolverImpl.TestCase.class,
+            NotificationEndpoint.TestCase.class,
             NotificationServiceImpl.TestCase.class,
             PortalJUnitTest.class,
             ProductRegistry.TestCase.class,

@@ -189,8 +189,10 @@ public class URLHelper implements Cloneable, Serializable, JSONString
     }
 
     // Scheme check is here for test SAML redirect, which is to the same host ("localhost") but a different scheme
-    private boolean isSameOrigin(URLHelper other)
+    public boolean isSameOrigin(@NotNull URLHelper other)
     {
+        if (null == getHost() || null == getScheme())
+            return false;
         return getHost().equalsIgnoreCase(other.getHost()) && getScheme().equalsIgnoreCase(other.getScheme()) && getEffectivePort() == other.getEffectivePort();
     }
 
@@ -1023,6 +1025,8 @@ public class URLHelper implements Cloneable, Serializable, JSONString
             assertTrue(new URLHelper("https://www.labkey.org:443/other").isSameOrigin(defaultPort));
             assertFalse(new URLHelper("https://www.labkey.org:8443/other").isSameOrigin(defaultPort));
             assertTrue(new URLHelper("http://www.labkey.org:80/other").isSameOrigin(new URLHelper("http://www.labkey.org/home")));
+
+            assertFalse("No host or scheme", new URLHelper("/other").isSameOrigin(new URLHelper("/home")));
         }
 
         @Test

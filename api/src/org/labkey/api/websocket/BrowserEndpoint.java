@@ -49,7 +49,7 @@ import java.util.Map;
 
 // moved from https://github.com/LabKey/rstudio/blob/release18.3/src/org/labkey/rstudio/shiny/BrowserEndpoint.java
 
-public abstract class BrowserEndpoint extends Endpoint
+public abstract class BrowserEndpoint extends SameOriginEndpoint
 {
     static final Logger LOG = LogHelper.getLogger(BrowserEndpoint.class, "Server side websocket communication status");
 
@@ -70,11 +70,12 @@ public abstract class BrowserEndpoint extends Endpoint
         }
     }
 
-    public static class _Configurator extends ServerEndpointConfig.Configurator
+    public static class _Configurator extends SameOriginEndpoint.Configurator
     {
         @Override
         public void modifyHandshake(ServerEndpointConfig config, HandshakeRequest request, HandshakeResponse response)
         {
+            super.modifyHandshake(config, request, response);
             HttpSession httpSession = (HttpSession) request.getHttpSession();
             User user = SecurityManager.getSessionUser(request);
 
@@ -90,7 +91,7 @@ public abstract class BrowserEndpoint extends Endpoint
     public abstract String getWSRemoteUri(Session session, EndpointConfig endpointConfig) throws URISyntaxException, MalformedURLException, ServletException;
 
     @Override
-    public void onOpen(Session session, EndpointConfig endpointConfig)
+    protected void doOpen(Session session, EndpointConfig endpointConfig)
     {
         // Only the inbound browser socket counts against the connector; serverEndpoint's socket is outbound
         tracked = WebSocketTracker.opened();
