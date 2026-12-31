@@ -311,7 +311,7 @@ public class AnalyticsTrackingScriptTestCase extends AbstractContainerScopingTes
 
     private static String evaluate(Page page, String script)
     {
-        JSONObject location = new JSONObject(Map.of("href", page.href(), "origin", ActionURL.getBaseServerURL()));
+        JSONObject location = new JSONObject(Map.of("href", page.href(), "origin", page.context().getActionURL().getBaseServerURI()));
         String browser = "var window = this;\n" +
             "var location = " + location + ";\n" +
             "location.toString = function() { return this.href; };\n" +
