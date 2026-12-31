@@ -20,6 +20,11 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.Assert;
+import org.junit.Assume;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.labkey.api.cloud.CloudStoreService;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
@@ -39,6 +44,7 @@ import org.labkey.api.util.FileUtil;
 import org.labkey.api.util.NetworkDrive;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.URIUtil;
+import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.UnauthorizedException;
 import org.labkey.vfs.FileLike;
@@ -48,6 +54,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -316,6 +323,25 @@ public class PipeRootImpl implements PipeRoot
         return null;
     }
 
+    /**
+     * Path.toUri() stats the file to decide whether to append a trailing slash, which URIUtil.isDescendant() ignores.
+     * Windows and cloud paths need the provider's own conversion.
+     */
+    private static URI toUri(Path path)
+    {
+        if (path.getFileSystem() != FileSystems.getDefault() || !"/".equals(path.getFileSystem().getSeparator()))
+            return path.toUri();
+
+        try
+        {
+            return new URI(FileUtil.FILE_SCHEME, null, path.toAbsolutePath().toString(), null);
+        }
+        catch (URISyntaxException e)
+        {
+            throw UnexpectedException.wrap(e);
+        }
+    }
+
     private Path findRootPath(Path file)
     {
         Path root = getRootNioPath();
@@ -324,7 +350,8 @@ public class PipeRootImpl implements PipeRoot
         file = file.normalize();
 
         // First, see if the file is under the root as it is:
-        if (URIUtil.isDescendant(root.toUri(), file.toUri()))
+        URI fileUri = toUri(file);
+        if (URIUtil.isDescendant(toUri(root), fileUri))
         {
             return root;
         }
@@ -333,7 +360,7 @@ public class PipeRootImpl implements PipeRoot
         {
             URI rootURI = getRootURIs().get(i);
             // Try the supplemental roots as well
-            if (URIUtil.isDescendant(rootURI, file.toUri()))
+            if (URIUtil.isDescendant(rootURI, fileUri))
             {
                 return Paths.get(rootURI);
             }
@@ -768,5 +795,64 @@ public class PipeRootImpl implements PipeRoot
     private boolean isCloudStoreEnabled()
     {
         return CloudStoreService.get().isEnabled(_cloudStoreName, getContainer());
+    }
+
+    public static class TestCase extends Assert
+    {
+        @Rule
+        public TemporaryFolder _temp = new TemporaryFolder();
+
+        private PipeRootImpl createRoot(Path primary, @Nullable Path supplemental)
+        {
+            PipelineRoot root = new PipelineRoot();
+            root.setType(PipelineService.PRIMARY_ROOT);
+            root.setPath(primary.toUri().toString());
+            if (supplemental != null)
+                root.setSupplementalPath(supplemental.toUri().toString());
+            return new PipeRootImpl(root);
+        }
+
+        @Test
+        public void testRelativePath() throws IOException
+        {
+            // Windows restricts symbolic link creation and disallows '?' in paths
+            Assume.assumeTrue("/".equals(FileSystems.getDefault().getSeparator()));
+
+            Path temp = _temp.getRoot().toPath();
+            Path primary = FileUtil.createDirectories(temp.resolve("root a%20b#\u00fc"), false);
+            Path supplemental = FileUtil.createDirectories(temp.resolve("supplemental"), false);
+            Path outside = FileUtil.createDirectories(temp.resolve("outside"), false);
+            FileUtil.createDirectories(primary.resolve("dir"), false);
+            FileUtil.createFile(primary.resolve("dir/file.txt"), false);
+            Path linkToRoot = Files.createSymbolicLink(temp.resolve("linkToRoot"), primary);
+            Files.createSymbolicLink(primary.resolve("linkOut"), outside);
+
+            PipeRootImpl root = createRoot(primary, supplemental);
+
+            record Case(Path path, @Nullable String expected) {}
+
+            for (Case c : List.of(
+                new Case(primary, ""),
+                new Case(primary.resolve("dir"), "dir"),
+                new Case(primary.resolve("dir/file.txt"), "dir/file.txt"),
+                new Case(primary.resolve("missing/100% #1?.txt"), "missing/100% #1?.txt"),
+                new Case(primary.resolve("dir/../dir/file.txt"), "dir/../dir/file.txt"),
+                new Case(primary.resolve("../outside/file.txt"), null),
+                new Case(primary.resolve("linkOut/file.txt"), "linkOut/file.txt"),
+                new Case(linkToRoot.resolve("dir/file.txt"), null),
+                new Case(supplemental.resolve("file.txt"), "file.txt"),
+                new Case(outside.resolve("file.txt"), null),
+                // Shares the root's name as a prefix but isn't under it
+                new Case(temp.resolve(primary.getFileName() + "2/file.txt"), null),
+                new Case(temp.resolve(primary.getFileName().toString().toUpperCase()).resolve("dir/file.txt"), null)))
+            {
+                String message = c.path().toString();
+                assertEquals(message, c.expected(), root.relativePath(c.path()));
+
+                URI fileUri = c.path().normalize().toUri();
+                boolean descendant = URIUtil.isDescendant(primary.toUri(), fileUri) || URIUtil.isDescendant(supplemental.toUri(), fileUri);
+                assertEquals("Disagrees with Path.toUri() for " + message, descendant, root.isUnderRoot(c.path()));
+            }
+        }
     }
 }

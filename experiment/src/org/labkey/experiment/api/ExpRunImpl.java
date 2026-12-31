@@ -76,6 +76,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.labkey.experiment.api.ExperimentServiceImpl.getExpSchema;
@@ -124,6 +125,12 @@ public class ExpRunImpl extends ExpIdentifiableEntityImpl<ExperimentRun> impleme
     @Override
     public @Nullable QueryRowReference getQueryRowReference()
     {
+        return getQueryRowReference(null, ExperimentService.get()::getExperimentRunType);
+    }
+
+    @Override
+    public @Nullable QueryRowReference getQueryRowReference(@Nullable User user, @NotNull Function<ExpProtocol, ExperimentRunType> runTypeLookup)
+    {
         ExpProtocol protocol = getProtocol();
         if (protocol != null)
         {
@@ -135,7 +142,7 @@ public class ExpRunImpl extends ExpIdentifiableEntityImpl<ExperimentRun> impleme
                     return ref;
             }
 
-            ExperimentRunType type = ExperimentService.get().getExperimentRunType(protocol);
+            ExperimentRunType type = runTypeLookup.apply(protocol);
             if (type != null)
             {
                 QueryRowReference ref = type.getQueryRowReference(protocol, this);

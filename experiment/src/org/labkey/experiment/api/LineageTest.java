@@ -37,10 +37,12 @@ import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.dataiterator.DataIteratorContext;
 import org.labkey.api.dataiterator.MapDataIterator;
+import org.labkey.api.exp.ExperimentRunType;
 import org.labkey.api.exp.Identifiable;
 import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.LsidManager;
 import org.labkey.api.exp.OntologyManager;
+import org.labkey.api.exp.api.DataType;
 import org.labkey.api.exp.api.ExpData;
 import org.labkey.api.exp.api.ExpLineage;
 import org.labkey.api.exp.api.ExpLineageEdge;
@@ -50,6 +52,7 @@ import org.labkey.api.exp.api.ExpMaterial;
 import org.labkey.api.exp.api.ExpProtocol;
 import org.labkey.api.exp.api.ExpRun;
 import org.labkey.api.exp.api.ExpSampleType;
+import org.labkey.api.exp.api.ExperimentJSONConverter;
 import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.exp.api.SampleTypeService;
 import org.labkey.api.exp.list.ListDefinition;
@@ -71,6 +74,7 @@ import org.labkey.api.reader.MapLoader;
 import org.labkey.api.security.User;
 import org.labkey.api.test.TestWhen;
 import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.Path;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.ViewBackgroundInfo;
@@ -90,6 +94,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static java.util.Collections.emptyList;
@@ -98,6 +103,8 @@ import static java.util.stream.Collectors.joining;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.labkey.api.exp.api.ExperimentService.SAMPLE_ALIQUOT_PROTOCOL_NAME;
@@ -824,6 +831,71 @@ public class LineageTest extends ExpProvisionedTableTestHelper
         // TODO: Logic is mostly correct but need to determine best date behavior for CI
         // expected:<Fri Sep 14 07:00:00 UTC 1990> but was:<1990-09-14 00:00:00.0>
         // assertEquals(gameDate, gameProperties.get(dateProperty.getPropertyURI()));
+    }
+
+    @Test
+    public void testLookupCache() throws Exception
+    {
+        var expSvc = ExperimentService.get();
+        PipeRoot pipeRoot = PipelineService.get().findPipelineRoot(c);
+        assertNotNull(pipeRoot);
+        ExpProtocol protocol = expSvc.ensureSampleDerivationProtocol(user);
+
+        // Chain two runs of the same protocol through data files in the same folder
+        List<ExpData> datas = new ArrayList<>();
+        for (int i = 0; i < 3; i++)
+        {
+            ExpData data = expSvc.createData(c, new DataType("LookupCacheTest"), "file" + i);
+            data.setDataFileURI(pipeRoot.getRootFileLike().resolveFile(Path.parse("lookupCache/file" + i + ".txt")).toURI());
+            data.save(user);
+            datas.add(data);
+        }
+        List<ExpRun> runs = new ArrayList<>();
+        for (int i = 0; i < 2; i++)
+        {
+            ExpRun run = expSvc.createExperimentRun(c, "lookupCache" + i);
+            run.setFilePathRoot(pipeRoot.getRootFileLike());
+            run.setProtocol(protocol);
+            runs.add(expSvc.saveSimpleExperimentRun(run, emptyMap(), Map.of(datas.get(i), "in"), emptyMap(), Map.of(datas.get(i + 1), "out"), emptyMap(), new ViewBackgroundInfo(c, user, null), null, false));
+        }
+
+        var options = new ExpLineageOptions(false, true, 10);
+        options.setLsid(datas.getFirst().getLSID());
+        var nodes = getLineageResponse(datas.getFirst(), options).getJSONObject("nodes");
+        assertEquals(5, nodes.length());
+        for (int i = 0; i < datas.size(); i++)
+            assertEquals("lookupCache/file" + i + ".txt", nodes.getJSONObject(datas.get(i).getLSID()).getString(ExperimentJSONConverter.PIPELINE_PATH));
+
+        // Caching must not change what's serialized
+        for (boolean includeAll : List.of(false, true))
+        {
+            var uncached = new ExperimentJSONConverter.Settings(includeAll, includeAll, includeAll);
+            var cached = uncached.withLookupCache();
+            for (Identifiable node : ListUtils.union(new ArrayList<Identifiable>(datas), runs))
+            {
+                var expected = new JSONObject(ExperimentJSONConverter.serialize(node, user, uncached).toString());
+                var actual = new JSONObject(ExperimentJSONConverter.serialize(node, user, cached).toString());
+                assertTrue("Expected " + expected + " but was " + actual, expected.similar(actual));
+            }
+        }
+
+        // Settings derived from a caching instance share its cache
+        var cached = new ExperimentJSONConverter.Settings(true, true, true).withLookupCache();
+        PipeRoot cachedRoot = cached.getPipelineRoot(c);
+        assertNotNull(cachedRoot);
+        assertSame(cachedRoot, cached.withIncludeProperties(false).getPipelineRoot(c));
+        assertNotSame(cachedRoot, ExperimentJSONConverter.DEFAULT_SETTINGS.getPipelineRoot(c));
+        assertEquals(expSvc.getExperimentRunType(protocol), cached.getExperimentRunType(protocol));
+
+        // Runs and protocols must resolve run types through the supplied lookup
+        List<ExpProtocol> lookups = new ArrayList<>();
+        Function<ExpProtocol, ExperimentRunType> countingLookup = p -> {
+            lookups.add(p);
+            return cached.getExperimentRunType(p);
+        };
+        assertNotNull(runs.getFirst().getQueryRowReference(user, countingLookup));
+        assertNotNull(protocol.getQueryRowReference(user, countingLookup));
+        assertEquals(List.of(protocol, protocol), lookups);
     }
 
     private JSONObject getLineageResponse(Identifiable seed, ExpLineageOptions options) throws IOException
