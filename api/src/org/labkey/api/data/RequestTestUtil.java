@@ -21,6 +21,7 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.function.ThrowingRunnable;
 import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.TestContext;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -35,6 +36,17 @@ public class RequestTestUtil
     public static void runOnRequestThread(ThrowingRunnable body) throws Exception
     {
         JunitUtil.runOnNewThread("Test request", body);
+    }
+
+    /** Builds a request from the test user that TransactionFilter.cancelRequests() can find by its session, tab, and request IDs */
+    public static MockHttpServletRequest cancellableRequest(String method, String sessionId, String tabId, String requestId)
+    {
+        MockHttpServletRequest request = new MockHttpServletRequest(method, "/test");
+        request.setUserPrincipal(TestContext.get().getUser());
+        request.setRequestedSessionId(sessionId);
+        request.addHeader(RequestCancellation.TAB_ID_HEADER, tabId);
+        request.addHeader(RequestCancellation.REQUEST_ID_HEADER, requestId);
+        return request;
     }
 
     /** Runs body inside a TransactionFilter request on the current thread, cancelled first if cancelledBy is set */

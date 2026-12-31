@@ -440,6 +440,7 @@ abstract public class DomainKind<T> implements Handler<String>
     public boolean allowTimepointProperties() { return false; }
     public boolean allowUniqueConstraintProperties() { return false; }
     public boolean allowCalculatedFields() { return false; }
+    public boolean allowDefaultValues() { return true; }
     public boolean showDefaultValueSettings() { return false; }
 
     public List<String> getDisabledSystemFields(List<String> disabledSystemFields)
@@ -463,11 +464,15 @@ abstract public class DomainKind<T> implements Handler<String>
 
     public DefaultValueType[] getDefaultValueOptions(Domain domain)
     {
+        if (!allowDefaultValues())
+            return new DefaultValueType[0];
         return new DefaultValueType[] { DefaultValueType.FIXED_EDITABLE, DefaultValueType.LAST_ENTERED };
     }
 
     public DefaultValueType getDefaultDefaultType(Domain domain)
     {
+        if (!allowDefaultValues())
+            return null;
         return DefaultValueType.FIXED_EDITABLE;
     }
 

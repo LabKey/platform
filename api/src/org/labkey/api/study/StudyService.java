@@ -82,6 +82,10 @@ public interface StudyService
 
     Study createStudy(Container container, User user, String name, TimepointType timepointType, boolean editableDatasets);
 
+    /** @throws IllegalArgumentException if a subject noun or the subject column name is invalid */
+    Study createStudy(Container container, User user, String name, TimepointType timepointType, boolean editableDatasets,
+                      String subjectNounSingular, String subjectNounPlural, String subjectColumnName);
+
     /**
      * Create new Dataset in the Study container.
      */

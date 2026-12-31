@@ -977,7 +977,7 @@ public class StudyQuerySchema extends AbstractStudyQuerySchema implements Visual
 
         // NOTE: we don't want VisitId/VisitRowId, this will get joined in by caller
         CaseInsensitiveHashSet columnNames = new CaseInsensitiveHashSet("Container", "DatasetId", "SequenceNum", DatasetTableImpl.QCSTATE_ID_COLNAME, "ParticipantId", "CurrentCohortId", "InitialCohortId", study.getSubjectColumnName());
-        TableInfo unionTable = StudyServiceImpl.get().createUnionTable(this, bst, columnNames, containers, "StudyData", null, Map.of(), false, false);
+        TableInfo unionTable = StudyServiceImpl.get().createUnionTable(this, bst, columnNames, containers, "StudyData", Map.of(), false, false);
         var ft = new FilteredTable<>(unionTable, this);
         String subjectColumnName = study.getSubjectColumnName();
         ColumnInfo subjectColumn = null;
