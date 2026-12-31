@@ -63,6 +63,11 @@ public enum SampleChangeNotify
         LISTENERS.add(listener);
     }
 
+    public static void removeListener(SampleCountsListener listener)
+    {
+        LISTENERS.remove(listener);
+    }
+
     /*
      * The commit tasks below are AccumulatingCommitTasks: every registration in a transaction contributes its "values"
      * to one set per container, which the task then processes once. Here a value is a sample type row id, and callers
