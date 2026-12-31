@@ -18,6 +18,7 @@ package org.labkey.core.analytics;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.analytics.AnalyticsService;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
@@ -39,6 +40,7 @@ import org.labkey.api.util.StringExpressionFactory;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.HttpView;
 import org.labkey.api.view.ViewContext;
+import org.labkey.core.webdav.DavController;
 import org.labkey.filters.ContentSecurityPolicyFilter;
 
 import java.util.Arrays;
@@ -212,14 +214,26 @@ public class AnalyticsServiceImpl implements AnalyticsService
         return getProperty(AnalyticsProperty.measurementId);
     }
 
+    /** Null if no container identifies the page. WebDAV requests always have the root container, not the listed folder. */
+    private static @Nullable Container getPageContainer(ViewContext context)
+    {
+        return DavController.name.equals(context.getActionURL().getController()) ? null : context.getContainer();
+    }
+
+    /** The page's URL with the container's entity ID, if there is a container, in place of its path, and without parameters */
+    private static ActionURL getRedactedUrl(ActionURL url, @Nullable Container c)
+    {
+        return new ActionURL(url.getController(), url.getAction(), null).setExtraPath(null == c ? "" : c.getId());
+    }
+
     /**
-     * Returns the page url that we will report to Analytics.
-     * For privacy reasons, we strip off the URL parameters if the container does not allow guest access.
+     * Returns the page URL, without the server name, that custom scripts get as ${PAGE_URL}.
+     * For privacy reasons, we strip off the URL parameters and replace the container path with its entity ID.
      * We append the serverGUID parameter to the URL.
      */
-    private String getSanitizedUrl(ViewContext context)
+    private static String getSanitizedUrl(ViewContext context)
     {
-        ActionURL actionUrl = context.cloneActionURL();
+        ActionURL actionUrl = getRedactedUrl(context.getActionURL(), getPageContainer(context));
 
         // Add the server GUID to the URL.  Remove the "-" because they are problematic for Google Analytics regular
         // expressions.
@@ -229,14 +243,46 @@ public class AnalyticsServiceImpl implements AnalyticsService
         return actionUrl.toString();
     }
 
+    /** Returns the JavaScript properties that replace what the browser reports to Google Analytics 4 */
+    private static String getRedactedPageFields(ViewContext context)
+    {
+        ActionURL url = context.getActionURL();
+        String title = url.getController() + "-" + url.getAction();
+        return "page_location: window.location.origin + " + PageFlowUtil.jsString(getRedactedUrl(url, getPageContainer(context))) +
+            ", page_title: " + PageFlowUtil.jsString(title) +
+            ", page_referrer: document.referrer.split(/[/?#]/, 3).join('/')";
+    }
 
+
+    /**
+     * Overrides the page fields in every event and config command, since an event's own values win over the config's.
+     * The exception is the title of an app's page_view, which is the generic analyticsTitle from @labkey/premium's Page.
+     * gtag.js only processes dataLayer entries that are arguments objects, hence push().
+     * Object.assign isn't available in the Rhino engine that AnalyticsTrackingScriptTestCase runs this in.
+     */
     private static final String GA4_TRACKING_SCRIPT_TEMPLATE =
             """
                     <!-- Global site tag (gtag.js) - Google Analytics -->
                     <script async src="${GA4_JS:htmlEncode}" nonce="${SCRIPT_NONCE:htmlEncode}"></script>
                     <script nonce="${SCRIPT_NONCE:htmlEncode}">
                       window.dataLayer = window.dataLayer || [];
-                      function gtag(){dataLayer.push(arguments);}
+                      var gtag = (function() {
+                        var pageFields = { ${PAGE_FIELDS} };
+                        function push(){dataLayer.push(arguments);}
+                        return function(command, target, params) {
+                          if (command !== 'event' && command !== 'config') {
+                            push.apply(null, arguments);
+                            return;
+                          }
+                          var merged = {};
+                          [params || {}, pageFields].forEach(function(source) {
+                            Object.keys(source).forEach(function(key) { merged[key] = source[key]; });
+                          });
+                          if (${APP_VIEW} && command === 'event' && target === 'page_view' && params && params.page_title)
+                            merged.page_title = params.page_title;
+                          push(command, target, merged);
+                        };
+                      })();
                       gtag('js', new Date());
                       gtag('config', ${MEASUREMENT_ID:jsString}, { 'send_page_view': ${SEND_PAGE_VIEW} });
                     </script>
@@ -274,6 +320,8 @@ public class AnalyticsServiceImpl implements AnalyticsService
                     "GA4_JS", ga4JS,
                     "MEASUREMENT_ID", getMeasurementId(),
                     "SEND_PAGE_VIEW", sendPageView,
+                    "APP_VIEW", context.isAppView(),
+                    "PAGE_FIELDS", getRedactedPageFields(context),
                     "SCRIPT_NONCE", HttpView.currentPageConfig().getScriptNonce())));
         }
         return sb.toString();
