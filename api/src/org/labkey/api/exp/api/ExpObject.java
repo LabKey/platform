@@ -16,20 +16,24 @@
 
 package org.labkey.api.exp.api;
 
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
+import org.labkey.api.exp.ExperimentRunType;
 import org.labkey.api.exp.Identifiable;
 import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.ObjectProperty;
 import org.labkey.api.exp.PropertyDescriptor;
 import org.labkey.api.exp.property.DomainProperty;
 import org.labkey.api.query.BatchValidationException;
+import org.labkey.api.query.QueryRowReference;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.view.ActionURL;
 
 import java.util.Date;
 import java.util.Map;
+import java.util.function.Function;
 
 /** Base interface for various experiment data model objects */
 public interface ExpObject extends Identifiable, Comparable<ExpObject>
@@ -98,6 +102,12 @@ public interface ExpObject extends Identifiable, Comparable<ExpObject>
     default ExpObject getExpObject()
     {
         return this;
+    }
+
+    /** @param runTypeLookup resolves a protocol's run type, which is expensive enough that bulk callers should cache it */
+    default @Nullable QueryRowReference getQueryRowReference(@Nullable User user, @NotNull Function<ExpProtocol, ExperimentRunType> runTypeLookup)
+    {
+        return getQueryRowReference(user);
     }
 
     default String getExpType()

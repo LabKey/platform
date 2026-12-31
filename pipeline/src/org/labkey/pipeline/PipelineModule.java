@@ -73,6 +73,7 @@ import org.labkey.pipeline.analysis.ProtocolManagementAuditProvider;
 import org.labkey.pipeline.analysis.ProtocolManagementWebPart;
 import org.labkey.pipeline.api.CommandLineTokenizer;
 import org.labkey.pipeline.api.ExecTaskFactory;
+import org.labkey.pipeline.api.PipeRootImpl;
 import org.labkey.pipeline.api.PipelineEmailPreferences;
 import org.labkey.pipeline.api.PipelineJacksonTyping;
 import org.labkey.pipeline.api.PipelineJobMarshaller;
@@ -338,6 +339,7 @@ public class PipelineModule extends SpringModule implements ContainerManager.Con
             PipelineJobMarshaller.TestCase.class,
             PipelineJacksonTyping.TestCase.class,
             PipelineJobServiceImpl.TestCase.class,
+            PipeRootImpl.TestCase.class,
             PipelineXStreamSecurity.TestCase.class,
             SimpleTaskFactory.ParseInputTests.class
         );

@@ -30,6 +30,7 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
+import org.labkey.api.exp.ExperimentRunType;
 import org.labkey.api.exp.Identifiable;
 import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.LsidManager;
@@ -61,6 +62,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -140,6 +142,7 @@ public class ExperimentJSONConverter
         private final boolean includeProperties;
         private final boolean includeInputsAndOutputs;
         private final boolean includeRunSteps;
+        private final @Nullable LookupCache lookupCache;
 
         private Settings()
         {
@@ -148,9 +151,15 @@ public class ExperimentJSONConverter
 
         public Settings(boolean includeProperties, boolean includeInputsAndOutputs, boolean includeRunSteps)
         {
+            this(includeProperties, includeInputsAndOutputs, includeRunSteps, null);
+        }
+
+        private Settings(boolean includeProperties, boolean includeInputsAndOutputs, boolean includeRunSteps, @Nullable LookupCache lookupCache)
+        {
             this.includeProperties = includeProperties;
             this.includeInputsAndOutputs = includeInputsAndOutputs;
             this.includeRunSteps = includeRunSteps;
+            this.lookupCache = lookupCache;
         }
 
         public Settings(ResolveLsidsForm form)
@@ -175,17 +184,49 @@ public class ExperimentJSONConverter
 
         public Settings withIncludeProperties(boolean b)
         {
-            return new Settings(b, includeInputsAndOutputs, includeRunSteps);
+            return new Settings(b, includeInputsAndOutputs, includeRunSteps, lookupCache);
         }
 
         public Settings withIncludeInputsAndOutputs(boolean b)
         {
-            return new Settings(includeProperties, b, includeRunSteps);
+            return new Settings(includeProperties, b, includeRunSteps, lookupCache);
         }
 
         public Settings withIncludeRunSteps(boolean b)
         {
-            return new Settings(includeProperties, includeInputsAndOutputs, b);
+            return new Settings(includeProperties, includeInputsAndOutputs, b, lookupCache);
+        }
+
+        /**
+         * Remember each container's pipeline root and each protocol's run type. Entries are never invalidated and the
+         * cache isn't thread-safe, so use the result only within a single request.
+         */
+        public Settings withLookupCache()
+        {
+            return new Settings(includeProperties, includeInputsAndOutputs, includeRunSteps, new LookupCache());
+        }
+
+        public @Nullable PipeRoot getPipelineRoot(Container container)
+        {
+            if (lookupCache == null)
+                return PipelineService.get().findPipelineRoot(container);
+
+            return lookupCache.pipelineRoots.computeIfAbsent(container, c -> Optional.ofNullable(PipelineService.get().findPipelineRoot(c))).orElse(null);
+        }
+
+        public @Nullable ExperimentRunType getExperimentRunType(@NotNull ExpProtocol protocol)
+        {
+            if (lookupCache == null)
+                return ExperimentService.get().getExperimentRunType(protocol);
+
+            return lookupCache.runTypes.computeIfAbsent(protocol.getLSID(), _ -> Optional.ofNullable(ExperimentService.get().getExperimentRunType(protocol))).orElse(null);
+        }
+
+        // Optional distinguishes a cached null from a missing entry
+        private static class LookupCache
+        {
+            private final Map<Container, Optional<PipeRoot>> pipelineRoots = new HashMap<>();
+            private final Map<String, Optional<ExperimentRunType>> runTypes = new HashMap<>();
         }
     }
 
@@ -219,7 +260,7 @@ public class ExperimentJSONConverter
         if (settings.isIncludeProperties())
         {
             jsonObject.put(COMMENT, runGroup.getComments());
-            jsonObject.put(PROTOCOL, serializeProtocol(protocol, user));
+            jsonObject.put(PROTOCOL, serializeProtocol(protocol, user, settings));
         }
 
         return jsonObject;
@@ -238,7 +279,7 @@ public class ExperimentJSONConverter
         if (settings.isIncludeProperties())
         {
             jsonObject.put(COMMENT, run.getComments());
-            jsonObject.put(PROTOCOL, serializeProtocol(protocol, user));
+            jsonObject.put(PROTOCOL, serializeProtocol(protocol, user, settings));
         }
 
         if (settings.isIncludeInputsAndOutputs())
@@ -290,14 +331,14 @@ public class ExperimentJSONConverter
         return jsonObject;
     }
 
-    public static @Nullable JSONObject serializeProtocol(ExpProtocol protocol, User user)
+    public static @Nullable JSONObject serializeProtocol(ExpProtocol protocol, User user, @NotNull Settings settings)
     {
         if (protocol == null || !protocol.getContainer().hasPermission(user, ReadPermission.class))
             return null;
 
         // Just include basic protocol properties for now.
         // See GetProtocolAction and GWTProtocol for serializing an assay protocol with domain fields.
-        return serializeExpObject(protocol, null, DEFAULT_SETTINGS.withIncludeProperties(false), user);
+        return serializeExpObject(protocol, null, settings.withIncludeProperties(false), user);
     }
 
     public static JSONObject serializeRunOutputs(Collection<ExpData> data, Collection<ExpMaterial> materials, User user, @NotNull Settings settings)
@@ -407,7 +448,7 @@ public class ExperimentJSONConverter
         if (protApp.getRecordCount() != null)
             json.put(RECORD_COUNT, protApp.getRecordCount());
 
-        json.put(PROTOCOL, serializeProtocol(protApp.getProtocol(), user));
+        json.put(PROTOCOL, serializeProtocol(protApp.getProtocol(), user, settings));
 
         if (settings.isIncludeInputsAndOutputs())
         {
@@ -500,7 +541,7 @@ public class ExperimentJSONConverter
             if (obj == null)
                 return null;
 
-            return serializeIdentifiableBean(obj, null);
+            return serializeIdentifiableBean(obj, null, DEFAULT_SETTINGS);
         }
 
         return objectUri;
@@ -509,7 +550,7 @@ public class ExperimentJSONConverter
     /**
      * Serialize {@link Identifiable} java bean properties (Name, LSID, URL, and schema/query/pkFilters)
      */
-    private static JSONObject serializeIdentifiableBean(@NotNull Identifiable obj, @Nullable User user)
+    private static JSONObject serializeIdentifiableBean(@NotNull Identifiable obj, @Nullable User user, @NotNull Settings settings)
     {
         JSONObject json = new JSONObject();
 
@@ -522,7 +563,9 @@ public class ExperimentJSONConverter
         json.put(CONTAINER, obj.getContainer().getId());
         json.put(CONTAINER_PATH, obj.getContainer().getPath());
 
-        QueryRowReference rowRef = obj.getQueryRowReference(user);
+        QueryRowReference rowRef = obj instanceof ExpObject expObject ?
+            expObject.getQueryRowReference(user, settings::getExperimentRunType) :
+            obj.getQueryRowReference(user);
         if (rowRef != null)
         {
             json.put(SCHEMA_NAME, rowRef.getSchemaKey().toString());
@@ -539,7 +582,7 @@ public class ExperimentJSONConverter
     @NotNull
     public static JSONObject serializeIdentifiable(@NotNull Identifiable obj, Settings settings, @Nullable User user)
     {
-        JSONObject json = serializeIdentifiableBean(obj, user);
+        JSONObject json = serializeIdentifiableBean(obj, user, settings);
         json.put(ExperimentJSONConverter.EXP_TYPE, (Object) null);
 
         if (settings.isIncludeProperties())
@@ -569,7 +612,7 @@ public class ExperimentJSONConverter
         // While serializeIdentifiable can include object properties, we call serializeIdentifiableBean
         // instead and use serializeOntologyProperties(ExpObject) so the object properties will be
         // fetched using ExpObject.getProperty().
-        JSONObject jsonObject = serializeIdentifiableBean(object, user);
+        JSONObject jsonObject = serializeIdentifiableBean(object, user, settings);
         jsonObject.put(ExperimentJSONConverter.EXP_TYPE, object.getExpType());
 
         long rowId = object.getRowId();
@@ -671,7 +714,7 @@ public class ExperimentJSONConverter
                 // Otherwise, return a subset of all the data fields that we know about
                 JSONObject jsonFile = new JSONObject();
                 jsonFile.put(ABSOLUTE_PATH, f.getAbsolutePath());
-                PipeRoot pipeRoot = PipelineService.get().findPipelineRoot(container);
+                PipeRoot pipeRoot = settings.getPipelineRoot(container);
                 if (pipeRoot != null)
                 {
                     jsonFile.put(PIPELINE_PATH, pipeRoot.relativePath(f));
@@ -709,7 +752,7 @@ public class ExperimentJSONConverter
         if (f != null)
         {
             jsonObject.put(ABSOLUTE_PATH, f.getAbsolutePath());
-            PipeRoot pipeRoot = PipelineService.get().findPipelineRoot(data.getContainer());
+            PipeRoot pipeRoot = settings.getPipelineRoot(data.getContainer());
             if (pipeRoot != null)
             {
                 jsonObject.put(PIPELINE_PATH, pipeRoot.relativePath(f));

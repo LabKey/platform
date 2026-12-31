@@ -287,7 +287,7 @@ public class ExpLineageServiceImpl implements ExpLineageService
         var context = new StreamContext(
             user,
             new ApiJsonWriter(response),
-            new ExperimentJSONConverter.Settings(options),
+            new ExperimentJSONConverter.Settings(options).withLookupCache(),
             ExpLineage.processEdges(lineage.edges()),
             new HashMap<>()
         );

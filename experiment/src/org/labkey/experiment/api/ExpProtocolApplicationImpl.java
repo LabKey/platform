@@ -30,6 +30,7 @@ import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.dialect.SqlDialect;
+import org.labkey.api.exp.ExperimentRunType;
 import org.labkey.api.exp.OntologyManager;
 import org.labkey.api.exp.api.ExpData;
 import org.labkey.api.exp.api.ExpDataProtocolInput;
@@ -58,6 +59,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.Set;
 
 public class ExpProtocolApplicationImpl extends ExpIdentifiableBaseImpl<ProtocolApplication> implements ExpProtocolApplication
@@ -84,10 +86,16 @@ public class ExpProtocolApplicationImpl extends ExpIdentifiableBaseImpl<Protocol
     @Override
     public @Nullable QueryRowReference getQueryRowReference()
     {
+        return getQueryRowReference(null, ExperimentService.get()::getExperimentRunType);
+    }
+
+    @Override
+    public @Nullable QueryRowReference getQueryRowReference(@Nullable User user, @NotNull Function<ExpProtocol, ExperimentRunType> runTypeLookup)
+    {
         ExpProtocolImpl protocol = getProtocol();
         if (protocol != null)
         {
-            QueryRowReference ref = protocol.getCustomQueryRowReference();
+            QueryRowReference ref = protocol.getCustomQueryRowReference(runTypeLookup);
             if (ref != null)
                 return ref;
         }

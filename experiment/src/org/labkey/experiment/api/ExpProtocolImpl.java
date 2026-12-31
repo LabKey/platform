@@ -17,6 +17,7 @@
 package org.labkey.experiment.api;
 
 import org.apache.commons.lang3.StringUtils;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.assay.AssayProvider;
 import org.labkey.api.data.Container;
@@ -28,6 +29,7 @@ import org.labkey.api.data.Table;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.exp.ExperimentException;
 import org.labkey.api.exp.ExperimentProtocolHandler;
+import org.labkey.api.exp.ExperimentRunType;
 import org.labkey.api.exp.ObjectProperty;
 import org.labkey.api.exp.ProtocolParameter;
 import org.labkey.api.exp.api.ExpDataProtocolInput;
@@ -58,6 +60,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public class ExpProtocolImpl extends ExpIdentifiableEntityImpl<Protocol> implements ExpProtocol
@@ -81,7 +84,13 @@ public class ExpProtocolImpl extends ExpIdentifiableEntityImpl<Protocol> impleme
     @Override
     public @Nullable QueryRowReference getQueryRowReference()
     {
-        QueryRowReference ref = getCustomQueryRowReference();
+        return getQueryRowReference(null, ExperimentService.get()::getExperimentRunType);
+    }
+
+    @Override
+    public @Nullable QueryRowReference getQueryRowReference(@Nullable User user, @NotNull Function<ExpProtocol, ExperimentRunType> runTypeLookup)
+    {
+        QueryRowReference ref = getCustomQueryRowReference(runTypeLookup);
         if (ref != null)
             return ref;
 
@@ -91,7 +100,7 @@ public class ExpProtocolImpl extends ExpIdentifiableEntityImpl<Protocol> impleme
     /**
      * Return a protocol specific query row reference or null if the default should be used.
      */
-    /*package*/ @Nullable QueryRowReference getCustomQueryRowReference()
+    /*package*/ @Nullable QueryRowReference getCustomQueryRowReference(@NotNull Function<ExpProtocol, ExperimentRunType> runTypeLookup)
     {
         ProtocolImplementation impl = getImplementation();
         if (impl != null)
@@ -101,7 +110,9 @@ public class ExpProtocolImpl extends ExpIdentifiableEntityImpl<Protocol> impleme
                 return ref;
         }
 
-        ExperimentProtocolHandler handler = ExperimentService.get().getExperimentProtocolHandler(this);
+        ExperimentProtocolHandler handler = getApplicationType() == ApplicationType.ExperimentRun ?
+            runTypeLookup.apply(this) :
+            ExperimentService.get().getExperimentProtocolHandler(this);
         if (handler != null)
         {
             QueryRowReference ref = handler.getQueryRowReference(this);
