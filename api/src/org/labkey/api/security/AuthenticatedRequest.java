@@ -24,7 +24,6 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpSession;
 import jakarta.servlet.http.HttpSessionBindingEvent;
 import jakarta.servlet.http.HttpSessionBindingListener;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -494,7 +493,7 @@ public class AuthenticatedRequest extends HttpServletRequestWrapper implements A
         GuestSessionMarker(AuthenticatedRequest r)
         {
             // do not hold onto request
-            _ip = StringUtils.defaultIfBlank(r.getHeader("X-Forwarded-For"), r.getRemoteAddr());
+            _ip = r.getRemoteAddr();
             _info = new TreeMap<>();
             Enumeration<String> e = r.getHeaderNames();
             while (e.hasMoreElements())

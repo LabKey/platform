@@ -1248,12 +1248,12 @@ public class AuthenticationManager
                     user = firstFailure.getFailureOwner();
 
                 String details = firstFailure.getFailureDetails();
-                String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + (StringUtils.isNotBlank(details) ? " (\"" + details + "\")" : "") + " (" + getReportedAddr(request) + ")";
+                String message = " failed to login: " + firstFailure.getFailureReason().getMessage() + (StringUtils.isNotBlank(details) ? " (\"" + details + "\")" : "") + " (" + request.getRemoteAddr() + ")";
                 String displayName = null != user ? user.getEmail() : null != emailAddress ? emailAddress : "Unknown user";
 
                 // When the user doesn't exist, there's no user to associate with the event, so use guest
                 addAuditEvent(null != user ? user : User.guest, request, displayName + message);
-                logFailure(request, firstFailure.getFailureReason(), displayName);
+                LoginFailureLogger.log(request.getRemoteAddr(), firstFailure.getFailureReason(), displayName);
 
                 // If labkey db authentication determines password has expired or does not meet requirements then return
                 // result with appropriate status. Same with a bad API key.
@@ -1379,17 +1379,6 @@ public class AuthenticationManager
         return apiKeyAddrLimiter.get(getIntCacheKey(request.getRemoteAddr()), request, apiKeyAddrLoader).tryAdd(1) > MAX_LOGIN_DELAY;
     }
 
-    // For display only: any client can set X-Forwarded-For, so never key a limiter or throttle on it
-    private static String getReportedAddr(HttpServletRequest request)
-    {
-        return StringUtils.defaultIfBlank(request.getHeader("X-Forwarded-For"), request.getRemoteAddr());
-    }
-
-    private static void logFailure(HttpServletRequest request, FailureReason reason, String user)
-    {
-        LoginFailureLogger.log(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), reason, user);
-    }
-
     /**
      * Checks a credential presented outside of login, such as the current password on a change-password form, under
      * login's rate limits, lockout, and failure audit. Only a caller signed in as {@code user} adds to that account's
@@ -1410,8 +1399,8 @@ public class AuthenticationManager
         if (check.test(password))
             return new PrimaryAuthenticationResult(AuthenticationStatus.Success);
 
-        addAuditEvent(user, request, id + " failed to verify current password (" + getReportedAddr(request) + ")");
-        logFailure(request, FailureReason.badPassword, id);
+        addAuditEvent(user, request, id + " failed to verify current password (" + request.getRemoteAddr() + ")");
+        LoginFailureLogger.log(request.getRemoteAddr(), FailureReason.badPassword, id);
         boolean signedInAsUser = request.getUserPrincipal() instanceof User caller && caller.getUserId() == user.getUserId();
         addFailedAttempt(request, id, password, signedInAsUser);
 

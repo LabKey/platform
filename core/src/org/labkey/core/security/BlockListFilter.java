@@ -21,18 +21,22 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.cache.Cache;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.security.User;
 import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.FileUtil;
-import org.labkey.api.util.HttpUtil;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.PageFlowUtil;
 import org.labkey.api.util.Pair;
 import org.labkey.api.util.Path;
 import org.labkey.api.view.BadRequestException;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -51,15 +55,14 @@ public class BlockListFilter
 
     private static String getBrowserKey(HttpServletRequest req)
     {
-        var addr = HttpUtil.getRemoteAddr(req);
-        return addr + '|' + req.getHeader("User-Agent");
+        return req.getRemoteAddr() + '|' + req.getHeader("User-Agent");
     }
 
 
     static void registerBadRequest(HttpServletRequest req)
     {
         String key = getBrowserKey(req);
-        final String host = req.getRemoteHost();
+        final String host = req.getRemoteAddr();
         final String userAgent = req.getHeader("User-Agent");
         Suspicious s = suspiciousMap.get(key, null, (k, a) -> new Suspicious(host,userAgent));
         int count = s.add(req);
@@ -269,6 +272,40 @@ public class BlockListFilter
             if (u != null && !u.isGuest())
                  this.user = u.getEmail();
             return count;
+        }
+    }
+
+    public static class ClientAddressTestCase extends Assert
+    {
+        @Test
+        public void testForgedHeaderNeitherEvadesNorShiftsBlame()
+        {
+            String userAgent = "BlockListFilter test " + GUID.makeGUID();
+            try
+            {
+                // A new forged address on each request must not reset the count
+                for (int i = 0; i <= 20; i++)
+                    registerBadRequest(request("192.0.2.1", "203.0.113." + i, userAgent));
+
+                assertTrue(isOnBlockList(request("192.0.2.1", null, userAgent)));
+                assertFalse("Another client was blocked", isOnBlockList(request("192.0.2.2", "192.0.2.1", userAgent)));
+                assertEquals(List.of("192.0.2.1"), reportSuspicious().stream().filter(s -> userAgent.equals(s.userAgent)).map(s -> s.host).toList());
+            }
+            finally
+            {
+                suspiciousMap.removeUsingFilter(key -> key.endsWith(userAgent));
+            }
+        }
+
+        private static HttpServletRequest request(String remoteAddr, String forwardedFor, String userAgent)
+        {
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/wp-login.php");
+            request.setRemoteAddr(remoteAddr);
+            request.setRemoteHost("proxy.labkey.test");
+            request.addHeader("User-Agent", userAgent);
+            if (null != forwardedFor)
+                request.addHeader("X-Forwarded-For", forwardedFor);
+            return request;
         }
     }
 

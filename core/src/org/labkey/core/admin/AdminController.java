@@ -12419,10 +12419,7 @@ public class AdminController extends SpringActionController
                                 if (null == email)
                                     email = user.getEmail();
                                 jsonObj.put("user", email);
-                                String ipAddress = request.getHeader("X-FORWARDED-FOR");
-                                if (ipAddress == null)
-                                    ipAddress = request.getRemoteAddr();
-                                jsonObj.put("ip", ipAddress);
+                                jsonObj.put("ip", request.getRemoteAddr());
                                 if (isNotBlank(userAgent) && !jsonObj.has("user_agent"))
                                     jsonObj.put("user_agent", userAgent);
                             }

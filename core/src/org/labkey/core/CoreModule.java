@@ -303,6 +303,7 @@ import org.labkey.core.script.RhinoService;
 import org.labkey.core.secrets.SecretServiceImpl;
 import org.labkey.core.security.AllowedExternalResourceHosts;
 import org.labkey.core.security.ApiKeyViewProvider;
+import org.labkey.core.security.BlockListFilter;
 import org.labkey.core.security.PasswordExpiration;
 import org.labkey.core.security.SecurityApiActions;
 import org.labkey.core.security.SecurityController;
@@ -1574,6 +1575,7 @@ public class CoreModule extends SpringModule implements SearchService.DocumentPr
         return Set.of(
             AdminController.FileRootPermissionTestCase.class,
             ApiJsonWriter.TestCase.class,
+            BlockListFilter.ClientAddressTestCase.class,
             ClassLoaderTestCase.class,
             CopyFileRootPipelineJob.TestCase.class,
             DeploymentMetrics.TestCase.class,
