@@ -1109,7 +1109,7 @@ public interface ExperimentService extends ExperimentRunTypeSource
 
     HttpView<?> createRunExportView(Container container, String defaultFilenamePrefix);
 
-    HttpView<?> createFileExportView(Container container, User user, String defaultFilenamePrefix);
+    HttpView<?> createFileExportView(Container container, String defaultFilenamePrefix);
 
     void auditRunEvent(User user, ExpProtocol protocol, ExpRun run, @Nullable ExpExperiment runGroup, String comment);
     void auditRunEvent(User user, ExpProtocol protocol, ExpRun run, @Nullable ExpExperiment runGroup, String comment, String userComment);

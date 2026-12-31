@@ -454,19 +454,14 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
     public HttpView<?> createRunExportView(Container container, String defaultFilenamePrefix)
     {
         ActionURL postURL = new ActionURL(ExperimentController.ExportRunsAction.class, container);
-        return new JspView<>("/org/labkey/experiment/XARExportOptions.jsp", new ExperimentController.ExportBean(LSIDRelativizer.FOLDER_RELATIVE, XarExportType.BROWSER_DOWNLOAD, defaultFilenamePrefix + ".xar", new ExperimentController.ExportOptionsForm(), null, postURL));
+        return new JspView<>("/org/labkey/experiment/XARExportOptions.jsp", new ExperimentController.ExportBean(LSIDRelativizer.FOLDER_RELATIVE, XarExportType.BROWSER_DOWNLOAD, defaultFilenamePrefix + ".xar", new ExperimentController.ExportOptionsForm(), postURL));
     }
 
     @Override
-    public HttpView<?> createFileExportView(Container container, User user, String defaultFilenamePrefix)
+    public HttpView<?> createFileExportView(Container container, String defaultFilenamePrefix)
     {
-        Set<String> roles = getDataInputRoles(container, ContainerFilter.current(container, user));
-        // Remove case-only dupes
-        Set<String> dedupedRoles = new CaseInsensitiveHashSet();
-        roles.removeIf(role -> !dedupedRoles.add(role));
-
         ActionURL postURL = new ActionURL(ExperimentController.ExportRunFilesAction.class, container);
-        return new JspView<>("/org/labkey/experiment/fileExportOptions.jsp", new ExperimentController.ExportBean(LSIDRelativizer.FOLDER_RELATIVE, XarExportType.BROWSER_DOWNLOAD, defaultFilenamePrefix + ".zip", new ExperimentController.ExportOptionsForm(), roles, postURL));
+        return new JspView<>("/org/labkey/experiment/fileExportOptions.jsp", new ExperimentController.ExportBean(LSIDRelativizer.FOLDER_RELATIVE, XarExportType.BROWSER_DOWNLOAD, defaultFilenamePrefix + ".zip", new ExperimentController.ExportOptionsForm(), postURL));
     }
 
     @Override
@@ -6101,6 +6096,49 @@ public class ExperimentServiceImpl implements ExperimentService, ObjectReference
         }
 
         return ExpRunImpl.fromRuns(getRunsForMaterialList(getAppendInClause(ids)));
+    }
+
+    /**
+     * Get the runs that created or used a material, and those of every material descended from it. Queries once per
+     * generation, not per run.
+     * @param maxRuns don't look for another generation after finding more runs than this
+     */
+    public Set<ExpRun> getRunsUsingMaterialAndDescendants(long materialId, int maxRuns)
+    {
+        Set<ExpRun> runs = new HashSet<>();
+        Set<Long> investigatedIds = new HashSet<>();
+        Set<Long> idsToInvestigate = Set.of(materialId);
+
+        while (!idsToInvestigate.isEmpty() && runs.size() <= maxRuns)
+        {
+            investigatedIds.addAll(idsToInvestigate);
+
+            List<Long> newRunIds = new ArrayList<>();
+            for (ExpRunImpl run : getRunsUsingMaterials(idsToInvestigate))
+            {
+                if (runs.add(run))
+                    newRunIds.add(run.getRowId());
+            }
+
+            idsToInvestigate = getMaterialOutputIds(newRunIds);
+            idsToInvestigate.removeAll(investigatedIds);
+        }
+
+        return runs;
+    }
+
+    /** Get the RowIds of the runs' {@link ExpRun#getMaterialOutputs()}, without populating the runs */
+    private Set<Long> getMaterialOutputIds(Collection<Long> runIds)
+    {
+        if (runIds.isEmpty())
+            return new HashSet<>();
+
+        SQLFragment sql = SQLFragment.unsafe("SELECT DISTINCT mi.MaterialId FROM ").append(getTinfoMaterialInput(), "mi")
+                .unsafeAppend(" INNER JOIN ").append(getTinfoProtocolApplication(), "pa").unsafeAppend(" ON mi.TargetApplicationId = pa.RowId")
+                .unsafeAppend(" WHERE pa.CpasType = ").appendValue(ExperimentRunOutput)
+                .unsafeAppend(" AND pa.RunId ").append(getAppendInClause(runIds));
+
+        return new HashSet<>(new SqlSelector(getExpSchema(), sql).getArrayList(Long.class));
     }
 
     /**
