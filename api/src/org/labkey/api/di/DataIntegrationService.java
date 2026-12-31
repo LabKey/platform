@@ -39,7 +39,8 @@ import java.util.Set;
 import java.util.function.BiFunction;
 
 /**
- * Services provided for running ETLs within the server.
+ * Services provided for running ETLs within the server, and for incremental reimport of lists and datasets
+ * (see ReimportDataBuilder), which ETLs do not use.
  * User: matthewb
  * Date: 2013-04-03
  */
@@ -79,9 +80,8 @@ public interface DataIntegrationService
      * The provided DataIterator must be scrollable.  Usually it would be backed
      * by a file-based DataLoader, but that is not required.  It _must_ return the same data on each pass!
      *
-     * Target table must have columns diModified (TIMESTAMP) and/or diImportHash (VARCHAR)
-     *   if it exists diModified column will be matched to input column "modified"
-     *   if it exists diImportHash column will be matched against an MD5 hash of the raw (unconverted) data values from input dataiterator
+     * Target table must have a diImportHash (VARCHAR) column, which is matched against an MD5 hash of the raw (unconverted) data values from input dataiterator
+     * If the target has a diModified (TIMESTAMP) column, it is set to the import time; it is not compared to the input's "modified"
      * NOTE: if dataiterator contains generated data (e.g. LSID, they can be excluded form hash using setHashColumns)
      * NOTE: hash is column order sensitive
      *

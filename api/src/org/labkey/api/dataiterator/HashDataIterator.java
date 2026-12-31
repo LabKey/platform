@@ -36,6 +36,9 @@ public class HashDataIterator extends SimpleTranslator
     public static final String HASH_COLUMN_NAME = DataIntegrationService.Columns.TransformImportHash.getColumnName();
     public enum Option { generateInputHash }
 
+    // ASCII FS, keeps adjacent values distinct, e.g. ("1", "11") and ("11", "1")
+    private static final String FIELD_SEPARATOR = "\u001C";
+
     final Supplier<Object> inputHashColumn;
     final int outputHashColumnIndex;
 
@@ -126,6 +129,7 @@ public class HashDataIterator extends SimpleTranslator
                 // Unfortunately, dataset import still requires inferTypes, so we have to handle parsed types here.
                 // assert null == v || v instanceof String || v instanceof Number || v instanceof Boolean;
                 sharedDigest.update(String.valueOf(v));
+                sharedDigest.update(FIELD_SEPARATOR);
             }
             return sharedDigest.base64Digest();
         }
