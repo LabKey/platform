@@ -23,6 +23,7 @@ import org.labkey.api.cache.Cache;
 import org.labkey.api.cache.CacheManager;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
+import org.labkey.api.files.FileContentService;
 import org.labkey.api.security.Group;
 import org.labkey.api.security.MutableSecurityPolicy;
 import org.labkey.api.security.SecurityManager;
@@ -39,6 +40,7 @@ import org.labkey.api.util.StringUtilsLabKey;
 import org.labkey.api.util.TestContext;
 
 import java.util.Collection;
+import java.util.List;
 
 public class WebdavResolverImpl extends AbstractWebdavResolver
 {
@@ -119,20 +121,6 @@ public class WebdavResolverImpl extends AbstractWebdavResolver
         }
     }
 
-    private class CacheArgument
-    {
-        WebFolderResource webFolderResource;
-        WebdavResolver resolver;
-        Container childContainer;
-
-        CacheArgument(WebFolderResource webFolderResource, WebdavResolver resolver, Container childContainer)
-        {
-            this.webFolderResource = webFolderResource;
-            this.resolver = resolver;
-            this.childContainer = childContainer;
-        }
-    }
-
     // Cache with short-lived entries to make webdav perform reasonably.  WebdavResolverImpl is a singleton, so we
     // end up with just one of these. Bounded because Ehcache drops an expired entry only when it's read again, so
     // crawling every container would otherwise keep one folder per container.
@@ -158,6 +146,11 @@ public class WebdavResolverImpl extends AbstractWebdavResolver
         public WebdavResource find(Path.Part childPart)
         {
             String child = childPart.toString();
+            Container container = getContainer();
+
+            // The container can be deleted while a caller, such as DavCrawler, still holds this resource
+            if (null == container)
+                return new UnboundResource(getPath().append(child));
 
             if (child.startsWith("@"))
             {
@@ -169,11 +162,11 @@ public class WebdavResolverImpl extends AbstractWebdavResolver
                 }
             }
 
-            Container c = getContainer().getChild(child);
+            Container c = container.getChild(child);
             if (null != c)
             {
                 Path path = getPath().append(c.getName());
-                return _folderCache.get(path, null, (p,a) -> new WebFolderResource(WebdavResolverImpl.this, c));
+                return _folderCache.get(path, null, (_,_) -> new WebFolderResource(WebdavResolverImpl.this, c));
             }
 
             return new UnboundResource(this.getPath().append(child));
@@ -185,6 +178,7 @@ public class WebdavResolverImpl extends AbstractWebdavResolver
     {
         private Container testContainer = null;
         
+        @SuppressWarnings("DataFlowIssue") // Don't worry about NPEs
         @Test
         public void testContainers()
         {
@@ -256,6 +250,24 @@ public class WebdavResolverImpl extends AbstractWebdavResolver
 
 
         @Test
+        public void testDeletedContainer()
+        {
+            testContainer = ContainerManager.createContainer(JunitUtil.getTestContainer(), "c" + StringUtilsLabKey.getPaddedUniquifier(9), TestContext.get().getUser());
+            WebdavResource folder = WebdavResolverImpl.get().lookup(WebdavResolverImpl.get().getRootPath().append(testContainer.getParsedPath()));
+            assertNotNull(folder);
+            assertTrue(folder.isCollection());
+            assertFalse(folder.listNames().isEmpty()); // Populates the folder's cached child names
+
+            deleteContainer(testContainer.getParsedPath());
+
+            for (String child : List.of(FileContentService.ASSAY_FILES, FileContentService.SCRIPTS_LINK, FileContentService.FILES_LINK, "child"))
+                assertFalse(child, folder.find(Path.toPathPart(child)).exists());
+            assertTrue(folder.listNames().isEmpty());
+        }
+
+
+        @SuppressWarnings("deprecation") // Testing a deprecated method
+        @Test
         public void testNormalize()
         {
             assertNull(FileUtil.normalize(".."));
@@ -287,10 +299,11 @@ public class WebdavResolverImpl extends AbstractWebdavResolver
         {
             if (null != testContainer)
             {
-                deleteContainer(testContainer.getParsedPath().append("dav"));
-                deleteContainer(testContainer.getParsedPath().append("webdav"));
-                deleteContainer(testContainer.getParsedPath());
+                Path parsedPath = testContainer.getParsedPath();
                 testContainer = null;
+                deleteContainer(parsedPath.append("dav"));
+                deleteContainer(parsedPath.append("webdav"));
+                deleteContainer(parsedPath);
             }
         }
         

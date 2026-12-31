@@ -217,9 +217,13 @@ public abstract class AbstractWebdavResolver implements WebdavResolver
 
         public synchronized List<String> getWebFoldersNames(boolean isListing)
         {
+            Container c = getContainer();
+            if (null == c)
+                return List.of();
+
             if (null == _children)
             {
-                List<Container> list = ContainerManager.getChildren(getContainer());
+                List<Container> list = ContainerManager.getChildren(c);
                 ArrayList<String> children = new ArrayList<>(list.size() + 2);
                 for (Container aList : list)
                     children.add(aList.getName());
