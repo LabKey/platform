@@ -18,6 +18,8 @@ package org.labkey.search.model;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.iterators.ArrayIterator;
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.io.file.CountingPathVisitor;
+import org.apache.commons.io.file.PathUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.logging.log4j.Logger;
@@ -145,10 +147,13 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
+import java.io.UncheckedIOException;
 import java.lang.ref.SoftReference;
 import java.nio.ByteBuffer;
 import java.nio.file.FileSystemException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -414,6 +419,58 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
         // In dev mode, put the full-text-search index in a Lucene-version-specific subfolder (/Lucene8, /Lucene9, /Lucene10, etc.).
         // This prevents full index rebuilds when switching between branches with different major Lucene versions.
         return AppProps.getInstance().isDevMode() ? FileUtil.appendName(substitutedDirectory, "Lucene" + Version.LATEST.major) : substitutedDirectory;
+    }
+
+    @Override
+    public @Nullable java.nio.file.Path getIndexPath()
+    {
+        File indexDir = getIndexDirectory();
+        try
+        {
+            return null == indexDir ? null : indexDir.toPath();
+        }
+        catch (InvalidPathException e)
+        {
+            return null;
+        }
+    }
+
+    /** @return the index's size on disk in bytes, or null if it doesn't exist */
+    public static @Nullable Long getIndexSize()
+    {
+        File indexDir = getIndexDirectory();
+        return null == indexDir ? null : getIndexSize(indexDir.toPath());
+    }
+
+    private static @Nullable Long getIndexSize(java.nio.file.Path indexPath)
+    {
+        if (!Files.isDirectory(indexPath))
+            return null;
+
+        CountingPathVisitor.Builder builder = new CountingPathVisitor.Builder();
+        // Lucene merges and commits can delete files during the walk
+        builder.setVisitFileFailedFunction(LuceneSearchServiceImpl::skipIfMissing);
+
+        try
+        {
+            // The walk doesn't follow links, so resolve an index directory that is itself a symlink
+            return PathUtils.visitFileTree(builder.get(), indexPath.toRealPath()).getPathCounters().getByteCounter().getLong();
+        }
+        catch (NoSuchFileException e)
+        {
+            return null;
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static FileVisitResult skipIfMissing(java.nio.file.Path path, IOException e) throws IOException
+    {
+        if (e instanceof NoSuchFileException)
+            return FileVisitResult.CONTINUE;
+        throw e;
     }
 
     // Create a Map of system properties with file-system escaped values
@@ -2708,6 +2765,34 @@ public class LuceneSearchServiceImpl extends AbstractSearchService implements Se
             _manager.index("test:after", newDocument("test:after"));
             _manager.commit();
             assertEquals(4, _manager.getIndexWriter().getDocStats().numDocs);
+        }
+
+        @Test
+        public void testIndexSize() throws IOException
+        {
+            _manager.index("test:size", newDocument("test:size"));
+            _manager.commit();
+            long expected = 0;
+            for (String name : _manager.getIndexWriter().getDirectory().listAll())
+                expected += Files.size(_indexPath.resolve(name));
+            assertTrue(expected > 0);
+            assertEquals(Long.valueOf(expected), getIndexSize(_indexPath));
+
+            java.nio.file.Path link = _indexPath.resolveSibling(_indexPath.getFileName() + "-link");
+            Files.createSymbolicLink(link, _indexPath);
+            try
+            {
+                assertEquals("Symlinked index directory", Long.valueOf(expected), getIndexSize(link));
+            }
+            finally
+            {
+                Files.delete(link);
+            }
+
+            java.nio.file.Path missing = _indexPath.resolve("missing");
+            assertNull(getIndexSize(missing));
+            assertEquals(FileVisitResult.CONTINUE, skipIfMissing(missing, new NoSuchFileException(missing.toString())));
+            assertThrows(FileSystemException.class, () -> skipIfMissing(missing, new FileSystemException(missing.toString())));
         }
 
         @Test
