@@ -30,7 +30,7 @@ import java.util.Set;
 public class PicklistDomainKind extends IntegerListDomainKind
 {
     public static final String NAMESPACE_PREFIX = "Picklist";
-    protected static final String PICK_OBJECT_COLUMN_NAME = "SampleID";
+    public static final String PICK_OBJECT_COLUMN_NAME = "SampleID";
 
     @Override
     public String getKindName()
