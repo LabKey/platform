@@ -15,7 +15,6 @@
  */
 package org.labkey.api.util;
 
-import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
@@ -283,22 +282,6 @@ public class HttpUtil
     public static @Nullable String getUserAgent(HttpServletRequest request)
     {
         return request.getHeader("User-Agent");
-    }
-
-    public static @Nullable String getRemoteAddr(HttpServletRequest request)
-    {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (!StringUtils.isBlank(xff))
-        {
-            var arr = xff.split(",");
-            if (arr.length > 0)
-            {
-                var ret = StringUtils.trimToNull(arr[arr.length - 1]);
-                if (null != ret)
-                    return ret;
-            }
-        }
-        return request.getRemoteAddr();
     }
 
     public static @Nullable String getProductNameFromReferer(HttpServletRequest request)
