@@ -549,6 +549,7 @@ public class ApiModule extends CodeOnlyModule
             SimpleFilter.InClauseTestCase.class,
             SimpleFilter.SqlClauseTestCase.class,
             SimpleKeyMappingCache.TestCase.class,
+            SpringActionController.TestCase.class,
             SqlExecutingSelector.TestCase.class,
             SqlDialect.ExecutionPlanTypeTestCase.class,
             SqlScanner.TestCase.class,

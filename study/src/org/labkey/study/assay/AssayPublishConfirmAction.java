@@ -16,6 +16,7 @@
 package org.labkey.study.assay;
 
 import org.jetbrains.annotations.NotNull;
+import org.labkey.api.action.SpringActionController;
 import org.labkey.api.assay.AbstractAssayProvider;
 import org.labkey.api.assay.AssayProtocolSchema;
 import org.labkey.api.assay.AssayProvider;
@@ -223,7 +224,7 @@ public class AssayPublishConfirmAction extends AbstractPublishConfirmAction<Assa
         Map<LinkToStudyKeys, FieldKey> additionalCols = new HashMap<>();
         AssayProvider provider = AssayService.get().getProvider(_protocol);
         String valueSource = form.getDefaultValueSource();
-        DefaultValueSource defaultValueSource = DefaultValueSource.valueOf(valueSource);
+        DefaultValueSource defaultValueSource = SpringActionController.parseEnumParameter(DefaultValueSource.class, valueSource, "defaultValueSource");
 
         Pair<ExpProtocol.AssayDomainTypes, DomainProperty> targetStudyDomainProperty = provider.findTargetStudyProperty(_protocol);
         AssayTableMetadata tableMetadata = provider.getTableMetadata(_protocol);

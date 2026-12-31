@@ -4101,17 +4101,8 @@ public class QueryController extends SpringActionController
             var result = super.createQuerySettings(schema);
             if (getContainerFilter() != null)
             {
-                // If the user specified an incorrect filter, throw an IllegalArgumentException
-                try
-                {
-                    ContainerFilter.Type containerFilterType = ContainerFilter.Type.valueOf(getContainerFilter());
-                    result.setContainerFilterName(containerFilterType.name());
-                }
-                catch (IllegalArgumentException e)
-                {
-                    // Remove bogus value from error message, Issue 45567
-                    throw new IllegalArgumentException("'containerFilter' parameter is not valid");
-                }
+                ContainerFilter.Type containerFilterType = parseEnumParameter(ContainerFilter.Type.class, getContainerFilter(), "containerFilter");
+                result.setContainerFilterName(containerFilterType.name());
             }
             return result;
         }
@@ -4546,7 +4537,7 @@ public class QueryController extends SpringActionController
             if (form.getContainerFilter() != null && !form.getContainerFilter().isEmpty())
             {
                 ContainerFilter.Type containerFilterType =
-                    ContainerFilter.Type.valueOf(form.getContainerFilter());
+                    parseEnumParameter(ContainerFilter.Type.class, form.getContainerFilter(), "containerFilter");
                 settings.setContainerFilterName(containerFilterType.name());
             }
 
@@ -5509,7 +5500,7 @@ public class QueryController extends SpringActionController
                     {
                         throw new ApiUsageException(PROP_COMMAND + " is required but was missing");
                     }
-                    CommandType command = CommandType.valueOf(commandName);
+                    CommandType command = parseEnumParameter(CommandType.class, commandName, PROP_COMMAND);
 
                     // Copy the top-level 'extraContext' and merge in the command-level extraContext.
                     Map<String, Object> commandExtraContext = new HashMap<>();

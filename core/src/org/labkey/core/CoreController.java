@@ -2799,7 +2799,7 @@ public class CoreController extends SpringActionController
 
             if (WikiRendererType.HTML.name().equals(form.getToFormat()))
             {
-                WikiRendererType fromType = WikiRendererType.valueOf(form.getFromFormat());
+                WikiRendererType fromType = parseEnumParameter(WikiRendererType.class, form.getFromFormat(), "fromFormat");
                 newBody = WikiRenderingService.get().getFormattedHtml(fromType, newBody, null).toString();
             }
 

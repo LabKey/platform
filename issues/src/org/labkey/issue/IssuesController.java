@@ -795,7 +795,7 @@ public class IssuesController extends SpringActionController
         Issue.action getAction(IssuesForm form)
         {
             if (form.getValuesToBind().containsKey("action"))
-                return Issue.action.valueOf(form.getAsString("action"));
+                return parseEnumParameter(Issue.action.class, form.getAsString("action"), "action");
             return null;
         }
     }
@@ -2266,7 +2266,7 @@ public class IssuesController extends SpringActionController
         public Issue.action getAction()
         {
             if (getValuesToBind().containsKey("action"))
-                return Issue.action.valueOf(getAsString("action"));
+                return parseEnumParameter(Issue.action.class, getAsString("action"), "action");
 
             throw new NotFoundException("No action specified");
         }

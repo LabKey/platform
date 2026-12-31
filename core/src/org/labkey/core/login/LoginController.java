@@ -35,7 +35,6 @@ import org.junit.Before;
 import org.junit.Test;
 import org.labkey.api.action.ApiResponse;
 import org.labkey.api.action.ApiSimpleResponse;
-import org.labkey.api.action.ApiUsageException;
 import org.labkey.api.action.FormHandlerAction;
 import org.labkey.api.action.FormViewAction;
 import org.labkey.api.action.MutatingApiAction;
@@ -2675,23 +2674,8 @@ public class LoginController extends SpringActionController
         @Override
         public void validateForm(SaveDbLoginPropertiesForm form, Errors errors)
         {
-            try
-            {
-                PasswordRule.valueOf(form.getStrength());
-            }
-            catch (IllegalArgumentException ex)
-            {
-                throw new ApiUsageException("Invalid password strength: " + form.getStrength());
-            }
-
-            try
-            {
-                PasswordExpiration.valueOf(form.getExpiration());
-            }
-            catch (IllegalArgumentException ex)
-            {
-                throw new ApiUsageException("Invalid password expiration: " + form.getExpiration());
-            }
+            parseEnumParameter(PasswordRule.class, form.getStrength(), "strength");
+            parseEnumParameter(PasswordExpiration.class, form.getExpiration(), "expiration");
         }
 
         @Override
