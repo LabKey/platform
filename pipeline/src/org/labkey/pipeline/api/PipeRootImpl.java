@@ -21,6 +21,7 @@ import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -814,6 +815,9 @@ public class PipeRootImpl implements PipeRoot
         @Test
         public void testRelativePath() throws IOException
         {
+            // Windows restricts symbolic link creation and disallows '?' in paths
+            Assume.assumeTrue("/".equals(FileSystems.getDefault().getSeparator()));
+
             Path temp = _temp.getRoot().toPath();
             Path primary = FileUtil.createDirectories(temp.resolve("root a%20b#\u00fc"), false);
             Path supplemental = FileUtil.createDirectories(temp.resolve("supplemental"), false);
