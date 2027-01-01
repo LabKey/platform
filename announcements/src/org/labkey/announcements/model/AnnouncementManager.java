@@ -257,6 +257,10 @@ public class AnnouncementManager
 
     public static AnnouncementModel insertAnnouncement(Container c, User user, AnnouncementModel insert, List<AttachmentFile> files, boolean sendEmailNotifications) throws IOException, RuntimeValidationException
     {
+        DiscussionSrcTypeProvider typeProvider = AnnouncementService.get().getDiscussionSrcTypeProvider(insert.getDiscussionSrcEntityType());
+        if (null != typeProvider)
+            typeProvider.validateInsert(c, insert.getDiscussionSrcIdentifier());
+
         insert = validateModelWithSideEffects(insert, c, user, true);
 
         // If no srcIdentifier is set and this is a parent message, set its source to the container

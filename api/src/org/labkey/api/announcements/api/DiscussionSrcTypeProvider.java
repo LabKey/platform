@@ -17,6 +17,7 @@ package org.labkey.api.announcements.api;
 
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
+import org.labkey.api.query.RuntimeValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.view.ActionURL;
 
@@ -46,6 +47,11 @@ public interface DiscussionSrcTypeProvider
     default Set<User> getRecipients(Container container, User user, String discussionSrcIdentifier)
     {
         return new HashSet<>();
+    }
+
+    /** Called before a comment is inserted; throw to reject it. discussionChanged() can't, since its exceptions are only logged. */
+    default void validateInsert(Container container, @Nullable String discussionSrcIdentifier) throws RuntimeValidationException
+    {
     }
 
     enum Change

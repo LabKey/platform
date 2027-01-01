@@ -946,12 +946,13 @@ public class ExpDataClassDataTableImpl extends ExpRunItemTableImpl<ExpDataClassD
             UserSchema userSchema = getUserSchema();
             builder = LoggingDataIterator.wrap(new AliasDataIteratorBuilder(builder, userSchema.getContainer(), userSchema.getUser(), ExperimentService.get().getTinfoDataAliasMap(), _dataClass, false));
             WorkflowService workService = WorkflowService.get();
-            if (workService != null && !context.getInsertOption().allowUpdate)
+            if (workService != null)
             {
-                if (context.getConfigParameter(WorkflowService.WorkflowConfigs.ActionId) != null)
+                Long actionId = (Long) context.getConfigParameter(WorkflowService.WorkflowConfigs.ActionId);
+                if (context.getInsertOption().allowUpdate)
+                    workService.checkSourceUpdate(actionId);
+                else if (actionId != null)
                 {
-                    Long actionId = (Long) context.getConfigParameter(WorkflowService.WorkflowConfigs.ActionId);
-
                     if (workService.actionWillAddSources(actionId))
                         builder = workService.getSourceCreationDataIteratorBuilder(builder, userSchema.getContainer(), userSchema.getUser());
 

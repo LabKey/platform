@@ -23,6 +23,7 @@ import org.labkey.api.dataiterator.DataIteratorBuilder;
 import org.labkey.api.exp.api.ExpRun;
 import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.query.QueryWorkflowHandler;
+import org.labkey.api.query.RuntimeValidationException;
 import org.labkey.api.query.ValidationException;
 import org.labkey.api.security.User;
 import org.labkey.api.services.ServiceRegistry;
@@ -107,6 +108,9 @@ public interface WorkflowService extends QueryWorkflowHandler
     void onActionComplete(@NotNull Container container, @NotNull User user, @NotNull Long taskId, @NotNull ActionType actionType);
     boolean actionWillAddSamples(Long actionId);
     boolean actionWillAddSources(Long actionId);
+
+    /** Rejects a source update or merge that sends an actionId: job actions only create sources. */
+    void checkSourceUpdate(@Nullable Long actionId) throws RuntimeValidationException;
 
     /**
      * Kanban 2260: rejects linking a run to a task that doesn't list its assay design, or a save that adds a run to a task
