@@ -20,12 +20,16 @@ import jakarta.servlet.MultipartConfigElement;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.Logger;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONObject;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.action.ApiResponseWriter.Format;
 import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
@@ -141,6 +145,22 @@ public abstract class SpringActionController implements Controller, HasViewConte
     public ActionResolver getActionResolver()
     {
         return _actionResolver;
+    }
+
+    /** Parses a client-supplied enum name, responding with a 400 if it's missing or unrecognized. Issue 45567: the message omits the bogus value. */
+    public static @NotNull <E extends Enum<E>> E parseEnumParameter(@NotNull Class<E> enumClass, @Nullable String value, @NotNull String parameterName)
+    {
+        E result = EnumUtils.getEnum(enumClass, value);
+        if (result == null)
+            throw new BadRequestException("Invalid " + parameterName + " parameter");
+        return result;
+    }
+
+    /** Parses an optional client-supplied enum name, returning defaultValue if it's blank and responding with a 400 if it's unrecognized. */
+    @Contract("_, _, _, !null -> !null")
+    public static <E extends Enum<E>> @Nullable E parseEnumParameter(@NotNull Class<E> enumClass, @Nullable String value, @NotNull String parameterName, @Nullable E defaultValue)
+    {
+        return StringUtils.isBlank(value) ? defaultValue : parseEnumParameter(enumClass, value, parameterName);
     }
 
     protected static void registerAction(ActionDescriptor ad)
@@ -1487,5 +1507,32 @@ public abstract class SpringActionController implements Controller, HasViewConte
         final Boolean prevValue = ignoreUpdates.get();
         ignoreUpdates.set(TRUE);
         return () -> ignoreUpdates.set(prevValue);
+    }
+
+    public static class TestCase extends Assert
+    {
+        @Test
+        public void testParseEnumParameter()
+        {
+            assertEquals(Format.JSON, parseEnumParameter(Format.class, Format.JSON.name(), "format"));
+
+            for (String bad : new String[]{null, "", " ", "json", "JSON' and extractvalue(1"})
+            {
+                BadRequestException e = assertThrows(bad, BadRequestException.class, () -> parseEnumParameter(Format.class, bad, "format"));
+                assertEquals(bad, HttpServletResponse.SC_BAD_REQUEST, e.getStatus());
+                assertEquals(bad, "Invalid format parameter", e.getMessage());
+
+                if (StringUtils.isBlank(bad))
+                {
+                    assertEquals(bad, Format.XML, parseEnumParameter(Format.class, bad, "format", Format.XML));
+                    assertNull(bad, parseEnumParameter(Format.class, bad, "format", null));
+                }
+                else
+                {
+                    assertThrows(bad, BadRequestException.class, () -> parseEnumParameter(Format.class, bad, "format", Format.XML));
+                }
+            }
+            assertEquals(Format.JSON, parseEnumParameter(Format.class, Format.JSON.name(), "format", Format.XML));
+        }
     }
 }

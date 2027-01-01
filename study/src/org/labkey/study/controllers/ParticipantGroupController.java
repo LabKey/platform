@@ -526,7 +526,7 @@ public class ParticipantGroupController extends BaseStudyController
 
             for (String type : form.getType())
             {
-                GroupType groupType = GroupType.valueOf(type);
+                GroupType groupType = parseEnumParameter(GroupType.class, type, "type");
                 Set<String> selectedParticipants = new HashSet<>();
                 switch (groupType)
                 {
@@ -844,7 +844,7 @@ public class ParticipantGroupController extends BaseStudyController
 
                     try
                     {
-                        GroupType type = GroupType.valueOf(group.getString("type"));
+                        GroupType type = parseEnumParameter(GroupType.class, group.getString("type"), "type");
 
                         int id = group.getInt("id");
                         int categoryId = id;
@@ -1417,7 +1417,7 @@ public class ParticipantGroupController extends BaseStudyController
             {
                 category.setLabel(getCategoryLabel());
             }
-            category.setType(getCategoryType());
+            category.setType(parseEnumParameter(ParticipantCategory.Type.class, getCategoryType(), "categoryType").name());
             category.setOwnerId(getCategoryOwnerId());
             category.setDescription(getDescription());
             category.setContainerId(getContainerId());

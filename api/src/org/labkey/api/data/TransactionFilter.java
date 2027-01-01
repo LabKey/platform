@@ -653,7 +653,7 @@ public class TransactionFilter implements Filter
             RequestTestUtil.runOnRequestThread(() -> {
                 Thread thread = Thread.currentThread();
 
-                RequestTestUtil.doRequest(cancellableRequest("GET", tabId, "r1"), null, () -> {
+                RequestTestUtil.doRequest(RequestTestUtil.cancellableRequest("GET", SESSION_ID, tabId, "r1"), null, () -> {
                     assertEquals(Outcome.WRONG_USER, cancelRequests(userId + 1, SESSION_ID, tabId, ids, RequestCancellation.Source.WS_MESSAGE).get("r1"));
                     assertEquals("Other tab", Outcome.NOT_FOUND, cancelRequests(userId, SESSION_ID, GUID.makeGUID(), ids, RequestCancellation.Source.WS_MESSAGE).get("r1"));
                     assertEquals("Other session", Outcome.NOT_FOUND, cancelRequests(userId, "OtherSession", tabId, ids, RequestCancellation.Source.WS_MESSAGE).get("r1"));
@@ -662,7 +662,7 @@ public class TransactionFilter implements Filter
                     assertNull("Refused cancel was applied", RequestCancellation.getSource(thread));
                 });
 
-                RequestTestUtil.doRequest(cancellableRequest("POST", tabId, "r1"), null, () ->
+                RequestTestUtil.doRequest(RequestTestUtil.cancellableRequest("POST", SESSION_ID, tabId, "r1"), null, () ->
                     assertEquals(Outcome.NOT_READ_ONLY, cancelRequests(userId, SESSION_ID, tabId, ids, RequestCancellation.Source.WS_MESSAGE).get("r1")));
             });
 
@@ -676,11 +676,11 @@ public class TransactionFilter implements Filter
             int userId = TestContext.get().getUser().getUserId();
             String tabId = GUID.makeGUID();
 
-            assertCancelledWhileQuerying(cancellableRequest("GET", tabId, "r1"),
+            assertCancelledWhileQuerying(RequestTestUtil.cancellableRequest("GET", SESSION_ID, tabId, "r1"),
                 () -> cancelRequests(userId, SESSION_ID, tabId, List.of("r1", "r2"), RequestCancellation.Source.WS_MESSAGE),
                 Map.of("r1", Outcome.CANCELLED, "r2", Outcome.NOT_FOUND), RequestCancellation.Source.WS_MESSAGE);
 
-            assertCancelledWhileQuerying(cancellableRequest("GET", tabId, "r3"),
+            assertCancelledWhileQuerying(RequestTestUtil.cancellableRequest("GET", SESSION_ID, tabId, "r3"),
                 () -> cancelRequests(userId, SESSION_ID, tabId, null, RequestCancellation.Source.WS_CLOSE),
                 Map.of("r3", Outcome.CANCELLED), RequestCancellation.Source.WS_CLOSE);
         }
@@ -732,16 +732,6 @@ public class TransactionFilter implements Filter
                 });
                 assertTrue("Connection wasn't released", ConnectionWrapper.getConnectionsByScopeForThread(thread).isEmpty());
             });
-        }
-
-        private static MockHttpServletRequest cancellableRequest(String method, String tabId, String requestId)
-        {
-            MockHttpServletRequest request = new MockHttpServletRequest(method, "/test");
-            request.setUserPrincipal(TestContext.get().getUser());
-            request.setRequestedSessionId(SESSION_ID);
-            request.addHeader(RequestCancellation.TAB_ID_HEADER, tabId);
-            request.addHeader(RequestCancellation.REQUEST_ID_HEADER, requestId);
-            return request;
         }
 
         /** Runs a query that only the database can stop, like selectDistinct's, and cancels it from another thread */

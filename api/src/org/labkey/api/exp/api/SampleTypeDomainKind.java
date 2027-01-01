@@ -48,7 +48,6 @@ import org.labkey.api.exp.query.ExpMaterialTable;
 import org.labkey.api.exp.query.ExpSampleTypeTable;
 import org.labkey.api.exp.query.ExpSchema;
 import org.labkey.api.exp.query.SamplesSchema;
-import org.labkey.api.gwt.client.DefaultValueType;
 import org.labkey.api.gwt.client.model.GWTDomain;
 import org.labkey.api.gwt.client.model.GWTIndex;
 import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
@@ -343,21 +342,15 @@ public class SampleTypeDomainKind extends AbstractDomainKind<SampleTypeDomainKin
     }
 
     @Override
-    public DefaultValueType getDefaultDefaultType(Domain domain)
-    {
-        return null;
-    }
-
-    @Override
     public Set<String> getNonDisablebleFields()
     {
         return FORCE_ENABLED_SYSTEM_FIELDS;
     }
 
     @Override
-    public DefaultValueType[] getDefaultValueOptions(Domain domain)
+    public boolean allowDefaultValues()
     {
-        return new DefaultValueType[0];
+        return false;
     }
 
     @Override

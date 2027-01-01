@@ -22,6 +22,7 @@ import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.api.action.ApiUsageException;
+import org.labkey.api.action.SpringActionController;
 import org.labkey.api.data.ColumnInfo;
 import org.labkey.api.data.CompareType;
 import org.labkey.api.data.Container;
@@ -352,10 +353,7 @@ public class FilterSuggestionService
     {
         if (StringUtils.isBlank(request.containerFilter()))
             return null;
-        ContainerFilter.Type type = ContainerFilter.getType(request.containerFilter());
-        if (type == null)
-            throw new ApiUsageException("'containerFilter' parameter is not valid");
-        return type.create(container, user);
+        return SpringActionController.parseEnumParameter(ContainerFilter.Type.class, request.containerFilter(), "containerFilter").create(container, user);
     }
 
     private static @Nullable CustomView getView(UserSchema schema, FilterSuggestionsRequest request, User user)

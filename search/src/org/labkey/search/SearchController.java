@@ -24,6 +24,8 @@ import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.json.JSONObject;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.action.ApiResponse;
 import org.labkey.api.action.ApiSimpleResponse;
 import org.labkey.api.action.ExportAction;
@@ -39,6 +41,9 @@ import org.labkey.api.admin.AdminUrls;
 import org.labkey.api.audit.AuditLogService;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
+import org.labkey.api.data.RequestCancellation;
+import org.labkey.api.data.RequestTestUtil;
+import org.labkey.api.data.TransactionFilter;
 import org.labkey.api.search.SearchResultTemplate;
 import org.labkey.api.search.SearchScope;
 import org.labkey.api.search.SearchService;
@@ -53,12 +58,16 @@ import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.ApplicationAdminPermission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.settings.LookAndFeelProperties;
+import org.labkey.api.util.AbortedRequestException;
 import org.labkey.api.util.ExceptionUtil;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.HtmlStringBuilder;
+import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.Path;
 import org.labkey.api.util.ResponseHelper;
 import org.labkey.api.util.StringUtilsLabKey;
+import org.labkey.api.util.TestContext;
 import org.labkey.api.util.URLHelper;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
@@ -81,6 +90,8 @@ import org.labkey.search.model.SearchIconState;
 import org.labkey.search.model.SearchPropertyManager;
 import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.PropertyValues;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 import org.springframework.web.servlet.ModelAndView;
@@ -597,7 +608,7 @@ public class SearchController extends SpringActionController
     public class JsonAction extends ReadOnlyApiAction<SearchForm>
     {
         @Override
-        public ApiResponse execute(SearchForm form, BindException errors)
+        public ApiResponse execute(SearchForm form, BindException errors) throws Exception
         {
             SearchService ss = SearchService.get();
 
@@ -629,6 +640,8 @@ public class SearchController extends SpringActionController
                 }
                 catch (Exception x)
                 {
+                    if (ExceptionUtil.isRequestTimeout(x))
+                        throw x;
                     errors.rejectValue("q", ERROR_MSG,x.getMessage());
                     return null;
                 }
@@ -1224,6 +1237,78 @@ public class SearchController extends SpringActionController
         {
             super.addNavTrail(root);
             setHelpTopic("searchAdmin");
+        }
+    }
+
+    public static class TestCase extends Assert
+    {
+        @Test
+        public void testJsonSearchTimeout() throws Exception
+        {
+            MockHttpServletResponse timedOut = abortJsonSearch(true);
+            assertEquals(HttpServletResponse.SC_SERVICE_UNAVAILABLE, timedOut.getStatus());
+            assertTrue(timedOut.getContentAsString(), timedOut.getContentAsString().contains(ExceptionUtil.REQUEST_TIMEOUT_MESSAGE));
+
+            // The same exception without a timeout is reported as a problem with the query
+            MockHttpServletResponse failed = abortJsonSearch(false);
+            assertEquals(HttpServletResponse.SC_BAD_REQUEST, failed.getStatus());
+            assertTrue(failed.getContentAsString(), failed.getContentAsString().contains(ABORT_MESSAGE));
+        }
+
+        private static final String ABORT_MESSAGE = "Search was aborted";
+
+        /** Runs JsonAction with a search that aborts, optionally after its request times out */
+        private static MockHttpServletResponse abortJsonSearch(boolean timeout) throws Exception
+        {
+            User user = TestContext.get().getUser();
+            String sessionId = GUID.makeGUID();
+            String tabId = GUID.makeGUID();
+            String requestId = GUID.makeGUID();
+            MockHttpServletRequest request = RequestTestUtil.cancellableRequest("GET", sessionId, tabId, requestId);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+
+            // JsonAction reads the sort field last before searching, inside the same error handling
+            SearchForm form = new SearchForm()
+            {
+                @Override
+                public String getSortField()
+                {
+                    if (timeout)
+                        assertEquals(Map.of(requestId, RequestCancellation.Outcome.CANCELLED), TransactionFilter.cancelRequests(user.getUserId(), sessionId, tabId, List.of(requestId), RequestCancellation.Source.TIMEOUT));
+                    throw new AbortedRequestException(ABORT_MESSAGE);
+                }
+            };
+            form.setQ("test");
+
+            SearchController controller = new SearchController();
+            JsonAction action = controller.new JsonAction()
+            {
+                @Override
+                public ApiResponse execute(SearchForm ignored, BindException errors) throws Exception
+                {
+                    return super.execute(form, errors);
+                }
+            };
+
+            Container c = JunitUtil.getTestContainer();
+            ViewContext context = new ViewContext(request, response, new ActionURL(JsonAction.class, c));
+            context.setContainer(c);
+            controller.setViewContext(context);
+            action.setViewContext(context);
+            action.setProperties(new MutablePropertyValues());
+
+            RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(request, null, () -> {
+                try
+                {
+                    action.handleRequest();
+                }
+                catch (Exception e)
+                {
+                    throw new RuntimeException(e);
+                }
+            }));
+
+            return response;
         }
     }
 }

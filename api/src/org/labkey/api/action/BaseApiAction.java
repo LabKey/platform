@@ -146,6 +146,10 @@ public abstract class BaseApiAction<FORM> extends BaseViewAction<FORM>
 
     private void writeResponse(Exception ex) throws IOException
     {
+        // Without this, BlockListFilter counts every 400 as suspicious
+        if (ex instanceof BadRequestException)
+            getViewContext().getRequest().setAttribute(ExceptionUtil.REQUEST_EXCEPTION_ATTRIBUTE, ex);
+
         try (var writer = createResponseWriter())
         {
             writer.writeResponse(ex);
@@ -168,18 +172,7 @@ public abstract class BaseApiAction<FORM> extends BaseViewAction<FORM>
 
         try
         {
-            FormAndErrors<FORM> pair;
-
-            try
-            {
-                pair = populateForm();
-            }
-            catch (BadRequestException bad)
-            {
-                getViewContext().getResponse().sendError(bad.getStatus(), bad.getMessage());
-                return null;
-            }
-
+            FormAndErrors<FORM> pair = populateForm();
             FORM form = pair.form;
             BindException errors = pair.errors;
 

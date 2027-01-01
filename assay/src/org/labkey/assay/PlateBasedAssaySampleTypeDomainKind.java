@@ -25,6 +25,7 @@ import org.labkey.api.exp.Lsid;
 import org.labkey.api.exp.TemplateInfo;
 import org.labkey.api.exp.api.SampleTypeDomainKindProperties;
 import org.labkey.api.exp.property.Domain;
+import org.labkey.api.gwt.client.DefaultValueType;
 import org.labkey.api.gwt.client.model.GWTDomain;
 import org.labkey.api.gwt.client.model.GWTPropertyDescriptor;
 import org.labkey.api.query.ValidationException;
@@ -129,6 +130,24 @@ public class PlateBasedAssaySampleTypeDomainKind extends SampleTypeDomainKind
     public boolean showDefaultValueSettings()
     {
         return true;
+    }
+
+    @Override
+    public boolean allowDefaultValues()
+    {
+        return true;
+    }
+
+    @Override
+    public DefaultValueType[] getDefaultValueOptions(Domain domain)
+    {
+        return _assayDelegate.getDefaultValueOptions(domain);
+    }
+
+    @Override
+    public DefaultValueType getDefaultDefaultType(Domain domain)
+    {
+        return _assayDelegate.getDefaultDefaultType(domain);
     }
 
     @Override

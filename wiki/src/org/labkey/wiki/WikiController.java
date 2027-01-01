@@ -2325,7 +2325,7 @@ public class WikiController extends SpringActionController
             }
 
             //if HTML body, must be valid according to tidy
-            if (null != form.getBody() && (null == form.getRendererType() || WikiRendererType.valueOf(form.getRendererType()) == WikiRendererType.HTML))
+            if (null != form.getBody() && (null == form.getRendererType() || parseEnumParameter(WikiRendererType.class, form.getRendererType(), "rendererType") == WikiRendererType.HTML))
             {
                 String body = form.getBody();
                 ArrayList<String> tidyErrors = new ArrayList<>();
@@ -2363,7 +2363,7 @@ public class WikiController extends SpringActionController
             String title = form.getTitle() == null ? wikiname : form.getTitle();
             wikiversion.setTitle(title);
             wikiversion.setBody(StringUtils.isEmpty(this.sanitizedHtml) ? form.getBody() : this.sanitizedHtml);
-            wikiversion.setRendererType(form.getRendererType());
+            wikiversion.setRendererTypeEnum(parseEnumParameter(WikiRendererType.class, form.getRendererType(), "rendererType"));
 
             //insert new wiki and new version
             User user = getUser();
@@ -2437,7 +2437,7 @@ public class WikiController extends SpringActionController
 
             //if title is null, use name
             String title = null == form.getTitle() || form.getTitle().isEmpty() ? form.getName() : form.getTitle();
-            WikiRendererType currentRendererType = WikiRendererType.valueOf(form.getRendererType());
+            WikiRendererType currentRendererType = parseEnumParameter(WikiRendererType.class, form.getRendererType(), "rendererType");
 
             //only insert new version if something has changed
             if (wikiUpdate.getName().trim().compareTo(form.getName()) != 0 ||

@@ -27,9 +27,11 @@ import org.apache.lucene.index.BinaryDocValues;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
-import org.apache.lucene.index.LeafReader;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.StoredFields;
+import org.apache.lucene.index.Term;
+import org.apache.lucene.search.BooleanClause;
+import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.ConstantScoreScorer;
 import org.apache.lucene.search.ConstantScoreWeight;
 import org.apache.lucene.search.IndexSearcher;
@@ -39,13 +41,13 @@ import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.ScoreMode;
 import org.apache.lucene.search.Scorer;
 import org.apache.lucene.search.ScorerSupplier;
+import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.search.TwoPhaseIterator;
 import org.apache.lucene.search.Weight;
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.store.Directory;
-import org.apache.lucene.util.BitSetIterator;
 import org.apache.lucene.util.BytesRef;
-import org.apache.lucene.util.FixedBitSet;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.junit.AfterClass;
@@ -54,6 +56,9 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerManager;
+import org.labkey.api.data.RequestCancellation;
+import org.labkey.api.data.RequestTestUtil;
+import org.labkey.api.data.TransactionFilter;
 import org.labkey.api.module.Module;
 import org.labkey.api.search.SearchScope;
 import org.labkey.api.search.SearchScope.SearchableContainers;
@@ -72,11 +77,14 @@ import org.labkey.api.security.permissions.Permission;
 import org.labkey.api.security.permissions.ReadPermission;
 import org.labkey.api.security.roles.EditorRole;
 import org.labkey.api.security.roles.ReaderRole;
+import org.labkey.api.util.AbortedRequestException;
+import org.labkey.api.util.ExceptionUtil;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.MultiPhaseCPUTimer;
 import org.labkey.api.util.MultiPhaseCPUTimer.InvocationTimer;
 import org.labkey.api.util.TestContext;
 import org.labkey.search.model.LuceneSearchServiceImpl.FIELD_NAME;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.io.IOException;
 import java.util.Collection;
@@ -86,19 +94,26 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
-
-import static org.apache.lucene.search.DocIdSetIterator.NO_MORE_DOCS;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 public class SecurityQuery extends Query
 {
+    /** Bounds each search's memory on servers with many containers; contexts past the limit are re-evaluated per document */
+    private static final int MAX_CACHED_CONTEXTS = 10_000;
+
     private final User _user;
     private final Container _currentContainer;
     private final boolean _recursive;
 
     private final HashMap<String, Set<String>> _categoryContainers = new HashMap<>();
     private final Map<String, Container> _containerIds;
+    /** Still needed for contexts past MAX_CACHED_CONTEXTS; not size-limited */
     private final HashMap<String, Boolean> _securableResourceIds = new HashMap<>();
+    private final HashMap<BytesRef, Boolean> _readableContexts = new HashMap<>();
     private final InvocationTimer<SearchService.SEARCH_PHASE> _iTimer;
 
     SecurityQuery(User user, SearchScope searchScope, Container currentContainer, InvocationTimer<SearchService.SEARCH_PHASE> iTimer)
@@ -134,6 +149,34 @@ public class SecurityQuery extends Query
             for (SearchCategory category : categories)
                 _categoryContainers.put(category.getName(), permittedContainerIds);
         });
+    }
+
+    /**
+     * What determines who can find a document. Indexed with each one as containerId|category[|resourceId], so changing
+     * the format requires a reindex. SecurityQuery checks a single category; a list of them would need only base Read.
+     */
+    record SecurityContext(String containerId, @Nullable String category, @Nullable String resourceId)
+    {
+        SecurityContext
+        {
+            category = StringUtils.trimToNull(category);
+            resourceId = StringUtils.trimToNull(resourceId);
+
+            // The container's own ID adds nothing to the container check
+            if (containerId.equalsIgnoreCase(resourceId))
+                resourceId = null;
+        }
+
+        static SecurityContext parse(String encoded)
+        {
+            String[] parts = StringUtils.splitPreserveAllTokens(encoded.trim(), '|');
+            return new SecurityContext(parts[0], parts.length > 1 ? parts[1] : null, parts.length > 2 ? parts[2] : null);
+        }
+
+        String encode()
+        {
+            return containerId + "|" + StringUtils.defaultString(category) + (null != resourceId ? "|" + resourceId : "");
+        }
     }
 
     record CategoryPermissions(Map<Class<? extends Permission>, Collection<SearchCategory>> categoriesByPermission, Set<String> baseReadCategoryNames){}
@@ -174,105 +217,98 @@ public class SecurityQuery extends Query
                 return false;
             }
 
-            private boolean isReadable(String containerId, String categories)
-            {
-                if (StringUtils.isEmpty(categories) || !_categoryContainers.containsKey(categories))
-                    return _containerIds.containsKey(containerId);
-                else
-                    return _categoryContainers.get(categories).contains(containerId);
-            }
-
             @Override
-            public ScorerSupplier scorerSupplier(LeafReaderContext context)
+            public @Nullable ScorerSupplier scorerSupplier(LeafReaderContext context) throws IOException
             {
+                BinaryDocValues securityContexts = context.reader().getBinaryDocValues(FIELD_NAME.securityContext.name());
+
+                // Can be null, if no documents (e.g., shortly after bootstrap or clear index)
+                if (null == securityContexts)
+                    return null;
+
                 return new ScorerSupplier()
                 {
-                    private final LeafReader _reader;
-                    private final @Nullable BinaryDocValues _securityContextDocValues;
-
-                    {
-                        SearchService.SEARCH_PHASE currentPhase = _iTimer.getCurrentPhase();
-
-                        try
-                        {
-                            _iTimer.setPhase(SearchService.SEARCH_PHASE.applySecurityFilter);
-                            _reader = context.reader();
-                            _securityContextDocValues = _reader.getBinaryDocValues(FIELD_NAME.securityContext.name());
-                        }
-                        catch (IOException e)
-                        {
-                            throw new RuntimeException(e);
-                        }
-                        finally
-                        {
-                            _iTimer.setPhase(currentPhase);
-                        }
-                    }
-
                     @Override
-                    public Scorer get(long leadCost) throws IOException
+                    public Scorer get(long leadCost)
                     {
-                        SearchService.SEARCH_PHASE currentPhase = _iTimer.getCurrentPhase();
-
-                        try
+                        // Two-phase, so a search checks permissions only on documents that match its other clauses
+                        return new ConstantScoreScorer(score(), scoreMode, new TwoPhaseIterator(securityContexts)
                         {
-                            _iTimer.setPhase(SearchService.SEARCH_PHASE.applySecurityFilter);
-                            int maxDoc = _reader.maxDoc();
-                            FixedBitSet bits = new FixedBitSet(maxDoc);
-                            int doc;
-
-                            // Can be null, if no documents (e.g., shortly after bootstrap or clear index)
-                            if (null != _securityContextDocValues)
+                            @Override
+                            public boolean matches() throws IOException
                             {
-                                while (NO_MORE_DOCS != (doc = _securityContextDocValues.nextDoc()))
-                                {
-                                    BytesRef bytesRef = _securityContextDocValues.binaryValue();
-                                    String securityContext = StringUtils.trimToNull(bytesRef.utf8ToString());
-
-                                    final String containerId;
-                                    final String resourceId;
-                                    final String categories;
-                                    String[] parts = StringUtils.split(securityContext, "|");
-                                    // SecurityContext is usually just a container ID and a string of categories, but in some cases it adds a resource ID.
-                                    containerId = parts[0];
-                                    if (parts.length > 1)
-                                        categories = parts[1];
-                                    else
-                                        categories = null;
-                                    if (parts.length > 2)
-                                        resourceId = parts[2];
-                                    else
-                                        resourceId = null;
-
-                                    // Must have read permission on the container (always). Must also have read permissions on resource ID, if non-null.
-                                    if (isReadable(containerId, categories) && (null == resourceId || canReadResource(resourceId, containerId)))
-                                        bits.set(doc);
-                                }
+                                throwIfCancelled();
+                                return isReadable(securityContexts.binaryValue());
                             }
 
-                            return new ConstantScoreScorer(score(), scoreMode, new BitSetIterator(bits, bits.approximateCardinality()));
-                        }
-                        finally
-                        {
-                            _iTimer.setPhase(currentPhase);
-                        }
+                            @Override
+                            public float matchCost()
+                            {
+                                return 100; // Rough count of simple operations to hash and look up a context
+                            }
+                        });
                     }
 
                     @Override
                     public long cost()
                     {
-                        return null == _securityContextDocValues ? 0 : _securityContextDocValues.cost();
+                        return securityContexts.cost();
                     }
                 };
             }
         };
     }
 
+    /** Cancelling a request interrupts its thread, which Lucene ignores */
+    private static void throwIfCancelled()
+    {
+        // Not an IOException, which search.jsp swallows
+        if (Thread.currentThread().isInterrupted())
+            throw new AbortedRequestException("Search was cancelled");
+    }
+
+    private boolean isReadable(BytesRef securityContext)
+    {
+        Boolean readable = _readableContexts.get(securityContext);
+
+        if (null == readable)
+        {
+            SearchService.SEARCH_PHASE currentPhase = _iTimer.getCurrentPhase();
+
+            try
+            {
+                _iTimer.setPhase(SearchService.SEARCH_PHASE.applySecurityFilter);
+                readable = isReadable(SecurityContext.parse(securityContext.utf8ToString()));
+            }
+            finally
+            {
+                _iTimer.setPhase(currentPhase);
+            }
+
+            // Lucene reuses the BytesRef for the next document, so the key must be a copy
+            if (_readableContexts.size() < MAX_CACHED_CONTEXTS)
+                _readableContexts.put(BytesRef.deepCopyOf(securityContext), readable);
+        }
+
+        return readable;
+    }
+
+    private boolean isReadable(SecurityContext context)
+    {
+        // Must have read permission on the container (always). Must also have read permissions on resource ID, if non-null.
+        return isReadable(context.containerId(), context.category()) && (null == context.resourceId() || canReadResource(context.resourceId(), context.containerId()));
+    }
+
+    private boolean isReadable(String containerId, @Nullable String category)
+    {
+        if (null == category || !_categoryContainers.containsKey(category))
+            return _containerIds.containsKey(containerId);
+        else
+            return _categoryContainers.get(category).contains(containerId);
+    }
+
     private boolean canReadResource(String resourceId, String containerId)
     {
-        if (resourceId.equalsIgnoreCase(containerId))
-            throw new IllegalStateException("ResourceId was specified when it equals ContainerId: " + resourceId);
-
         if (_containerIds.containsKey(resourceId))
             return true;
 
@@ -432,6 +468,24 @@ public class SecurityQuery extends Query
                 assertEquals(c.name(), c.byPermission(), byPermission);
             }
         }
+
+        /** Existing indexes hold these strings, so a change to them requires a reindex */
+        @Test
+        public void testSecurityContextFormat()
+        {
+            Map.of(
+                new SecurityContext("c", "wiki", null), "c|wiki",
+                new SecurityContext("c", "wiki", "r"), "c|wiki|r",
+                new SecurityContext("c", null, null), "c|",
+                new SecurityContext("c", null, "r"), "c||r"
+            ).forEach((context, encoded) -> {
+                assertEquals(encoded, context.encode());
+                assertEquals(encoded, context, SecurityContext.parse(encoded));
+            });
+            assertEquals("Redundant resource ID", "c|wiki", new SecurityContext("c", "wiki", "c").encode());
+            assertEquals("Redundant resource ID, different case", "c|wiki", new SecurityContext("c", "wiki", "C").encode());
+            assertEquals("No category", new SecurityContext("c", null, null), SecurityContext.parse("c"));
+        }
     }
 
     public static class FilterTestCase extends Assert
@@ -441,20 +495,22 @@ public class SecurityQuery extends Query
         private static final SearchCategory BASE_CATEGORY = new SearchCategory("securityQueryTestBase", "Base");
         private static final SearchCategory INSERT_CATEGORY = TestCase.categoryRequiring("securityQueryTestInsert", InsertPermission.class);
         private static final String ID_FIELD = "id";
+        /** Each copy is a separate segment, so later ones reuse decisions made for the first */
+        private static final int COPIES = 2;
 
         /** One document of each kind is indexed in every test folder */
         private enum DocKind
         {
-            BASE(c -> c.getId() + "|" + BASE_CATEGORY.getName()),
-            INSERT(c -> c.getId() + "|" + INSERT_CATEGORY.getName()),
-            UNKNOWN_CATEGORY(c -> c.getId() + "|notARegisteredCategory"),
-            NO_CATEGORY(Container::getId);
+            BASE(BASE_CATEGORY.getName()),
+            INSERT(INSERT_CATEGORY.getName()),
+            UNKNOWN_CATEGORY("notARegisteredCategory"),
+            NO_CATEGORY(null);
 
-            private final Function<Container, String> _securityContext;
+            private final String _category;
 
-            DocKind(Function<Container, String> securityContext)
+            DocKind(@Nullable String category)
             {
-                _securityContext = securityContext;
+                _category = category;
             }
 
             String getId(Container c)
@@ -510,19 +566,24 @@ public class SecurityQuery extends Query
 
             try (IndexWriter writer = new IndexWriter(_directory, new IndexWriterConfig()))
             {
-                for (Container c : getAllFolders())
-                    for (DocKind kind : DocKind.values())
-                        addDocument(writer, kind.getId(c), kind._securityContext.apply(c));
-
-                for (ResourceDoc doc : ResourceDoc.values())
+                for (int copy = 0; copy < COPIES; copy++)
                 {
-                    String resourceId = switch (doc)
+                    for (Container c : getAllFolders())
+                        for (DocKind kind : DocKind.values())
+                            addDocument(writer, kind.getId(c), new SecurityContext(c.getId(), kind._category, null));
+
+                    for (ResourceDoc doc : ResourceDoc.values())
                     {
-                        case READABLE_FOLDER_RESOURCE -> _editable.getId();
-                        case RESTRICTED_FOLDER_RESOURCE -> _restricted.getId();
-                        case NON_CONTAINER_RESOURCE -> GUID.makeGUID();
-                    };
-                    addDocument(writer, doc.name(), DocKind.BASE._securityContext.apply(_project) + "|" + resourceId);
+                        String resourceId = switch (doc)
+                        {
+                            case READABLE_FOLDER_RESOURCE -> _editable.getId();
+                            case RESTRICTED_FOLDER_RESOURCE -> _restricted.getId();
+                            case NON_CONTAINER_RESOURCE -> GUID.makeGUID();
+                        };
+                        addDocument(writer, doc.name(), new SecurityContext(_project.getId(), DocKind.BASE._category, resourceId));
+                    }
+
+                    writer.commit();
                 }
             }
 
@@ -534,11 +595,11 @@ public class SecurityQuery extends Query
             return List.of(_project, _inherited, _editable, _restricted);
         }
 
-        private static void addDocument(IndexWriter writer, String id, String securityContext) throws IOException
+        private static void addDocument(IndexWriter writer, String id, SecurityContext securityContext) throws IOException
         {
             Document doc = new Document();
             doc.add(new StringField(ID_FIELD, id, Field.Store.YES));
-            doc.add(new BinaryDocValuesField(FIELD_NAME.securityContext.name(), new BytesRef(securityContext)));
+            doc.add(new BinaryDocValuesField(FIELD_NAME.securityContext.name(), new BytesRef(securityContext.encode())));
             writer.addDocument(doc);
         }
 
@@ -594,6 +655,59 @@ public class SecurityQuery extends Query
             assertTrue(hits.contains(ResourceDoc.RESTRICTED_FOLDER_RESOURCE.name()));
         }
 
+        @Test
+        public void testCombinedWithOtherClause() throws IOException
+        {
+            for (Container c : getAllFolders())
+            {
+                for (DocKind kind : DocKind.values())
+                {
+                    String id = kind.getId(c);
+                    boolean readable = c.equals(_editable) || (!c.equals(_restricted) && READ_ONLY_KINDS.contains(kind));
+                    Query query = new BooleanQuery.Builder()
+                        .add(new TermQuery(new Term(ID_FIELD, id)), BooleanClause.Occur.MUST)
+                        .add(createQuery(_user, SearchScope.FolderAndSubfolders, _project), BooleanClause.Occur.FILTER)
+                        .build();
+                    assertEquals(id, readable ? Set.of(id) : Set.of(), search(query));
+                }
+            }
+        }
+
+        /** Cancels through the same path as the timeout sweep, while another thread is searching */
+        @Test
+        public void testCancelledSearchStops() throws Exception
+        {
+            Query query = createQuery(_user, SearchScope.FolderAndSubfolders, _project);
+            String sessionId = GUID.makeGUID();
+            String tabId = GUID.makeGUID();
+            String requestId = GUID.makeGUID();
+            MockHttpServletRequest request = RequestTestUtil.cancellableRequest("GET", sessionId, tabId, requestId);
+            CountDownLatch searching = new CountDownLatch(1);
+
+            try (ExecutorService executor = Executors.newSingleThreadExecutor())
+            {
+                Future<Map<String, RequestCancellation.Outcome>> outcomes = executor.submit(() -> {
+                    assertTrue("Search didn't start", searching.await(10, TimeUnit.SECONDS));
+                    return TransactionFilter.cancelRequests(_admin.getUserId(), sessionId, tabId, List.of(requestId), RequestCancellation.Source.TIMEOUT);
+                });
+
+                RequestTestUtil.runOnRequestThread(() -> RequestTestUtil.doRequest(request, null, () -> {
+                    long deadline = System.currentTimeMillis() + 15_000;
+                    RuntimeException e = assertThrows(RuntimeException.class, () -> {
+                        while (System.currentTimeMillis() < deadline)
+                        {
+                            search(query);
+                            searching.countDown();
+                        }
+                    });
+                    assertTrue("Not reported as a timeout: " + e, ExceptionUtil.isRequestTimeout(e));
+                    assertTrue("Would be logged as an error: " + e, ExceptionUtil.isIgnorable(e));
+                }));
+
+                assertEquals(Map.of(requestId, RequestCancellation.Outcome.CANCELLED), outcomes.get());
+            }
+        }
+
         private static Set<String> getIds(Collection<Container> folders, Set<DocKind> kinds)
         {
             Set<String> ids = new HashSet<>();
@@ -605,11 +719,20 @@ public class SecurityQuery extends Query
             return ids;
         }
 
+        private static Query createQuery(User user, SearchScope scope, Container current)
+        {
+            InvocationTimer<SearchService.SEARCH_PHASE> timer = new MultiPhaseCPUTimer<>(SearchService.SEARCH_PHASE.class, SearchService.SEARCH_PHASE.values()).getInvocationTimer();
+            return new SecurityQuery(user, scope, current, timer, List.of(BASE_CATEGORY, INSERT_CATEGORY));
+        }
+
         private Set<String> search(User user, SearchScope scope, Container current) throws IOException
         {
+            return search(createQuery(user, scope, current));
+        }
+
+        private Set<String> search(Query query) throws IOException
+        {
             IndexSearcher searcher = new IndexSearcher(_reader);
-            InvocationTimer<SearchService.SEARCH_PHASE> timer = new MultiPhaseCPUTimer<>(SearchService.SEARCH_PHASE.class, SearchService.SEARCH_PHASE.values()).getInvocationTimer();
-            Query query = new SecurityQuery(user, scope, current, timer, List.of(BASE_CATEGORY, INSERT_CATEGORY));
             TopDocs topDocs = searcher.search(query, _reader.maxDoc());
             StoredFields storedFields = searcher.storedFields();
             Set<String> ids = new HashSet<>();
@@ -617,6 +740,7 @@ public class SecurityQuery extends Query
             for (ScoreDoc scoreDoc : topDocs.scoreDocs)
                 ids.add(storedFields.document(scoreDoc.doc).get(ID_FIELD));
 
+            assertEquals("Copies of a document were filtered differently", ids.size() * COPIES, topDocs.scoreDocs.length);
             return ids;
         }
     }

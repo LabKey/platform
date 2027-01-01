@@ -220,7 +220,7 @@ public class FileContentModule extends DefaultModule
             SQLFragment select = SQLFragment.unsafe("SELECT SUM(FileRootSize) AS TotalSize, MIN(FileRootLastCrawled) EarliestCrawl, COUNT(*) AS AllFileRoots, COUNT(FileRootLastCrawled) AS FileRootsCrawled FROM ").append(containers);
             Supplier<Map<String, Object>> map = Suppliers.memoize(() -> new SqlSelector(containers.getSchema(), select)
                 .getMap());
-            metrics.put("fileRootsTotalSize", () -> map.get().get("TotalSize"), "Sum of all containers' file root sizes in bytes, as of each one's last system maintenance crawl; null if none crawled");
+            metrics.put("fileRootsTotalSize", () -> map.get().get("TotalSize"), "Sum of all containers' file root sizes in bytes, as of each one's last system maintenance crawl, excluding the full-text search index; null if none crawled");
             metrics.put("fileRootsEarliestCrawlTime", () -> map.get().get("EarliestCrawl"), "Oldest last-crawled time across containers' file roots, showing how stale fileRootsTotalSize may be; null if none crawled");
             metrics.put("fileRootsCrawled", () -> ((Number)map.get().get("FileRootsCrawled")).longValue(), "Containers whose file root has been crawled for size at least once, including invalid or missing roots");
             metrics.put("fileRootsNotYetCrawled", () -> ((Number)map.get().get("AllFileRoots")).longValue() - ((Number)map.get().get("FileRootsCrawled")).longValue(), "Containers whose file root has never been crawled for size");
@@ -266,6 +266,12 @@ public class FileContentModule extends DefaultModule
     public Set<String> getSchemaNames()
     {
         return PageFlowUtil.set(FileRootManager.FILE_CONTENT_SCHEMA_NAME);
+    }
+
+    @Override
+    public @NotNull Set<Class<?>> getUnitTests()
+    {
+        return Set.of(FileRootMaintenanceTask.TestCase.class);
     }
 
     @Override

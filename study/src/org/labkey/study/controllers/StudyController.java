@@ -20,6 +20,7 @@ import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import org.apache.commons.beanutils.ConversionException;
 import org.apache.commons.collections4.FactoryUtils;
@@ -34,6 +35,7 @@ import org.apache.logging.log4j.Logger;
 import org.apache.xmlbeans.XmlException;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.labkey.api.action.ApiJsonForm;
@@ -278,6 +280,7 @@ import org.labkey.study.visitmanager.VisitManager;
 import org.labkey.study.visitmanager.VisitManager.VisitStatistic;
 import org.labkey.study.xml.DatasetsDocument;
 import org.labkey.vfs.FileLike;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 import org.springframework.web.servlet.ModelAndView;
@@ -683,7 +686,7 @@ public class StudyController extends BaseStudyController
             Set<VisitStatistic> set = EnumSet.noneOf(VisitStatistic.class);
 
             for (String statName : _visitStatistic)
-                set.add(VisitStatistic.valueOf(statName));
+                set.add(parseEnumParameter(VisitStatistic.class, statName, "visitStatistic"));
 
             if (set.isEmpty())
                 set.add(VisitStatistic.values()[0]);
@@ -2063,6 +2066,15 @@ public class StudyController extends BaseStudyController
     }
 
 
+    /** @return the parsed status for each id, in order */
+    private static List<VisitDatasetType> parseVisitDatasetTypes(int @Nullable [] ids, String[] statuses, String parameterName)
+    {
+        List<VisitDatasetType> types = new ArrayList<>();
+        for (int i = 0; ids != null && i < ids.length; i++)
+            types.add(parseEnumParameter(VisitDatasetType.class, statuses[i], parameterName));
+        return types;
+    }
+
     @RequiresPermission(AdminPermission.class)
     public class VisitSummaryAction extends FormViewAction<VisitForm>
     {
@@ -2147,6 +2159,9 @@ public class StudyController extends BaseStudyController
                 return false;
             }
 
+            // Reject a bad status before saving anything
+            List<VisitDatasetType> datasetTypes = parseVisitDatasetTypes(form.getDatasetIds(), form.getDatasetStatus(), "datasetStatus");
+
             StudyManager.getInstance().updateVisit(getUser(), postedVisit);
 
             HashMap<Integer,VisitDatasetType> visitTypeMap = new IntHashMap<>();
@@ -2158,7 +2173,7 @@ public class StudyController extends BaseStudyController
                 for (int i = 0; i < form.getDatasetIds().length; i++)
                 {
                     int datasetId = form.getDatasetIds()[i];
-                    VisitDatasetType type = VisitDatasetType.valueOf(form.getDatasetStatus()[i]);
+                    VisitDatasetType type = datasetTypes.get(i);
                     VisitDatasetType oldType = visitTypeMap.get(datasetId);
                     if (oldType == null)
                         oldType = VisitDatasetType.NOT_ASSOCIATED;
@@ -2604,12 +2619,14 @@ public class StudyController extends BaseStudyController
         public boolean handlePost(DatasetForm form, BindException errors)
         {
             DatasetDefinition modified = _def.createMutable();
+            // Reject a bad status before saving anything
+            List<VisitDatasetType> visitTypes = parseVisitDatasetTypes(form.getVisitRowIds(), form.getVisitStatus(), "visitStatus");
             if (null != form.getVisitRowIds())
             {
                 for (int i = 0; i < form.getVisitRowIds().length; i++)
                 {
                     int visitRowId = form.getVisitRowIds()[i];
-                    VisitDatasetType type = VisitDatasetType.valueOf(form.getVisitStatus()[i]);
+                    VisitDatasetType type = visitTypes.get(i);
                     if (modified.getVisitType(visitRowId) != type)
                     {
                         StudyManager.getInstance().updateVisitDatasetMapping(getUser(), getContainer(),
@@ -7179,7 +7196,7 @@ public class StudyController extends BaseStudyController
 
             String type = json.optString("type", null);
             if (null != type)
-                _type = Type.valueOf(type);
+                _type = parseEnumParameter(Type.class, type, "type");
 
             _expectationDataset = asInteger(json.opt("expectationDataset"));
             _targetDataset = asInteger(json.opt("targetDataset"));
@@ -7613,6 +7630,32 @@ public class StudyController extends BaseStudyController
             // P1's group membership in folder B must survive a delete issued through folder A.
             assertEquals("P1's group membership in folder B must survive a cross-container participant delete",
                     1, groupMapCount(folderB, "P1"));
+        }
+
+        @Test
+        public void testInvalidEnumParameters() throws Exception
+        {
+            Container c = createContainer("A");
+            StudyService.get().createStudy(c, getAdmin(), "Study A", TimepointType.VISIT, true);
+            StudyImpl study = StudyManager.getInstance().getStudy(c);
+            VisitImpl visit = StudyManager.getInstance().createVisit(study, getAdmin(), new VisitImpl(c, BigDecimal.ONE, "Original", Visit.Type.BASELINE));
+
+            // A bad dataset status must be rejected before the visit is saved
+            ActionURL url = new ActionURL(VisitSummaryAction.class, c)
+                    .addParameter("id", visit.getRowId())
+                    .addParameter("label", "Changed")
+                    .addParameter("sequenceNumMin", "1")
+                    .addParameter("sequenceNumMax", "1")
+                    .addParameter("datasetIds", 1)
+                    .addParameter("datasetStatus", "bogus");
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, post(url, getAdmin()));
+            assertEquals("Original", StudyManager.getInstance().getVisitForRowId(study, visit.getRowId()).getLabel());
+
+            // A bad value found while binding a JSON body must produce a JSON error
+            JSONObject body = new JSONObject().put("groups", new JSONArray().put(new JSONObject().put("type", "bogus").put("id", 1)));
+            MockHttpServletResponse resp = postJson(new ActionURL(ParticipantGroupController.GetSubjectsFromGroups.class, c), getAdmin(), body);
+            assertStatus(HttpServletResponse.SC_BAD_REQUEST, resp);
+            assertEquals("Invalid type parameter", new JSONObject(resp.getContentAsString()).getString("exception"));
         }
 
         private void insertParticipant(Container c, String ptid)

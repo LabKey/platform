@@ -646,7 +646,7 @@ public class PipelineController extends SpringActionController
         public ApiResponse execute(Object form, BindException errors) throws Exception
         {
             ApiSimpleResponse resp = new ApiSimpleResponse();
-            FilesAdminOptions.fileConfig config = FilesAdminOptions.fileConfig.valueOf(getViewContext().getActionURL().getParameter("fileConfig"));
+            FilesAdminOptions.fileConfig config = parseEnumParameter(FilesAdminOptions.fileConfig.class, getViewContext().getActionURL().getParameter("fileConfig"), "fileConfig");
 
             resp.putBeanList("fileProperties", getFileProperties(getContainer(), config));
             resp.put("configOption", config.name());

@@ -1104,12 +1104,18 @@ public class ExpDataClassDataTableImpl extends ExpRunItemTableImpl<ExpDataClassD
                 {
                     step0.addNullColumn(Column.LSID.name(), JdbcType.VARCHAR);
                     step0.selectAll();
-                    var added = new DataClassUpdateAddColumnsDataIterator(new CachingDataIterator(step0), context, expData, c ,_dataClass.getRowId(), keyColumnAlias);
+                    DataIterator updateStep1 = applyDataClassTransformer(step0, columnNameMap, context);
+                    if (context.getErrors().hasErrors())
+                        return null;
+                    var added = new DataClassUpdateAddColumnsDataIterator(new CachingDataIterator(updateStep1), context, expData, c ,_dataClass.getRowId(), keyColumnAlias);
                     return LoggingDataIterator.wrap(added);
                 }
 
                 step0.selectAll();
-                return LoggingDataIterator.wrap(step0);
+                DataIterator updateStep1 = applyDataClassTransformer(step0, columnNameMap, context);
+                if (context.getErrors().hasErrors())
+                    return null;
+                return LoggingDataIterator.wrap(updateStep1);
             }
 
             step0.selectAll(Sets.newCaseInsensitiveHashSet("lsid", "dataClass", "genId")); //TODO can this be moved up?
@@ -1138,16 +1144,9 @@ public class ExpDataClassDataTableImpl extends ExpRunItemTableImpl<ExpDataClassD
             final int batchSize = _context.getInsertOption().batch ? BATCH_SIZE : 1;
             step0.addSequenceColumn(genIdCol, _dataClass.getContainer(), ExpDataClassImpl.SEQUENCE_PREFIX, _dataClass.getRowId(), batchSize, _dataClass.getMinGenId());
 
-            // Apply registered DataClass-specific DataIterator transformer (e.g., Molecule Component-N/X → components JSON)
-            DataIteratorBuilder step1 = step0;
-            DataClassDataIteratorTransformer transformer = ExperimentService.get().getDataClassDataIteratorTransformer(_dataClass.getName());
-            if (transformer != null)
-            {
-                if (transformer.prepareTranslator(step0, columnNameMap, context))
-                    step1 = LoggingDataIterator.wrap(transformer.wrapDataIterator(step0, context));
-                if (context.getErrors().hasErrors())
-                    return null;
-            }
+            DataIteratorBuilder step1 = applyDataClassTransformer(step0, columnNameMap, context);
+            if (context.getErrors().hasErrors())
+                return null;
 
             // Table Counters
             ExpDataClassDataTableImpl queryTable = ExpDataClassDataTableImpl.this;
@@ -1202,6 +1201,15 @@ public class ExpDataClassDataTableImpl extends ExpRunItemTableImpl<ExpDataClassD
             }
 
             return LoggingDataIterator.wrap(di.getDataIterator(context));
+        }
+
+        private DataIterator applyDataClassTransformer(SimpleTranslator step0, Map<String, Integer> columnNameMap, DataIteratorContext context)
+        {
+            DataClassDataIteratorTransformer transformer = ExperimentService.get().getDataClassDataIteratorTransformer(_dataClass.getName());
+            if (transformer == null || !transformer.prepareTranslator(step0, columnNameMap, context))
+                return step0;
+
+            return LoggingDataIterator.wrap(transformer.wrapDataIterator(step0, context));
         }
     }
 

@@ -2861,8 +2861,8 @@ public class ExperimentController extends SpringActionController
                     rowsArray = rootObject.getJSONArray("rows");
                 }
 
-                TSVWriter.DELIM delimType = (!rootObject.isNull("delim") ? TSVWriter.DELIM.valueOf(rootObject.getString("delim")) : TSVWriter.DELIM.TAB);
-                TSVWriter.QUOTE quoteType = (!rootObject.isNull("quoteChar") ? TSVWriter.QUOTE.valueOf(rootObject.getString("quoteChar")) : TSVWriter.QUOTE.NONE);
+                TSVWriter.DELIM delimType = (!rootObject.isNull("delim") ? parseEnumParameter(TSVWriter.DELIM.class, rootObject.getString("delim"), "delim") : TSVWriter.DELIM.TAB);
+                TSVWriter.QUOTE quoteType = (!rootObject.isNull("quoteChar") ? parseEnumParameter(TSVWriter.QUOTE.class, rootObject.getString("quoteChar"), "quoteChar") : TSVWriter.QUOTE.NONE);
                 String filenamePrefix = (!rootObject.isNull("fileNamePrefix") ? rootObject.getString("fileNamePrefix") : "Export");
                 String filename = filenamePrefix + "." + delimType.extension;
                 String newlineChar = !rootObject.isNull("newlineChar") ? rootObject.getString("newlineChar") : "\n";
