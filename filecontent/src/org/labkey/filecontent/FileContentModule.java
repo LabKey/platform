@@ -101,7 +101,7 @@ public class FileContentModule extends DefaultModule
     @Override
     public Double getSchemaVersion()
     {
-        return 26.000;
+        return 27.000;
     }
 
     @Override

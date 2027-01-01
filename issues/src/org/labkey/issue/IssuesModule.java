@@ -83,7 +83,7 @@ public class IssuesModule extends DefaultModule implements SearchService.Documen
     @Override
     public Double getSchemaVersion()
     {
-        return 26.001;
+        return 27.000;
     }
 
     @Override

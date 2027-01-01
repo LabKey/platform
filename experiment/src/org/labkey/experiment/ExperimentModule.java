@@ -226,7 +226,7 @@ public class ExperimentModule extends SpringModule
     @Override
     public Double getSchemaVersion()
     {
-        return 26.010;
+        return 27.000;
     }
 
     @Nullable

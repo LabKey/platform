@@ -38,7 +38,7 @@ public class Constants
      */
     public static double getLowestSchemaVersion()
     {
-        return 26.000;
+        return 27.000;
     }
 
     /**
@@ -157,7 +157,7 @@ public class Constants
         public void testLowestSchemaVersion()
         {
             double lowest = getLowestSchemaVersion();
-            double expected = Math.round(Year.now().getValue() / 100.0);
+            double expected = Year.now().getValue() % 100;
             assertTrue("It's time to update Constants.getLowestSchemaVersion() to " + expected + "!", expected <= lowest);
         }
 

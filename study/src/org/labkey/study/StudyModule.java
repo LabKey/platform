@@ -236,7 +236,7 @@ public class StudyModule extends SpringModule implements SearchService.DocumentP
     @Override
     public Double getSchemaVersion()
     {
-        return 26.001;
+        return 27.000;
     }
 
     @Override
